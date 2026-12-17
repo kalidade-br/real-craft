@@ -181,6 +181,16 @@ class SoundManager {
       this.playFilteredNoise(0.09, 480, 180, 0.09);
     }
   }
+
+  public playPlaster(): void {
+    this.playFilteredNoise(0.11, 1450, 620, 0.13, 'bandpass');
+    this.playTone(240, 175, 0.06, 'triangle', 0.06);
+  }
+
+  public playPaint(): void {
+    this.playFilteredNoise(0.09, 2100, 1150, 0.09, 'bandpass');
+    this.playTone(480, 560, 0.045, 'sine', 0.04);
+  }
 }
 
 export const soundManager = new SoundManager();

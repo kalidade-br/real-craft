@@ -3,6 +3,7 @@ import {
   Color4,
   DirectionalLight,
   DynamicTexture,
+  Effect,
   Engine,
   FreeCamera,
   HemisphericLight,
@@ -10,6 +11,7 @@ import {
   Mesh,
   MeshBuilder,
   Scene,
+  ShaderMaterial,
   StandardMaterial,
   Vector3,
 } from '@babylonjs/core';
@@ -18,14 +20,21 @@ import {
   BlockRotation,
   BlockShape,
   BlockShapeType,
+  FACE_DIR_LABELS,
   getClimbDirection,
+  normalToFaceDir,
   packMeta,
   SHAPE_MAP,
   unpackMeta,
   yawToRotation,
 } from './shapes';
 import { soundManager } from './sound';
-import { createCrackTextures, createVoxelAtlasTexture, getTileUVBounds } from './textures';
+import {
+  createCrackTextures,
+  createGrassTuftTexture,
+  createVoxelAtlasTexture,
+  getTileUVBounds,
+} from './textures';
 import {
   RaycastHit,
   VoxelWorld,
@@ -91,6 +100,8 @@ export class VoxelEngine {
   private opaqueMat: StandardMaterial;
   private cutoutMat: StandardMaterial;
   private transparentMat: StandardMaterial;
+  private grassMat: ShaderMaterial;
+  private windTime = 0;
   private targetBox: Mesh;
   private crackBox: Mesh;
   private crackMat: StandardMaterial;
@@ -118,6 +129,7 @@ export class VoxelEngine {
   private sculptShape: BlockShapeType = BlockShape.FULL;
   private sculptRotationMode: 'auto' | BlockRotation = 'auto';
   private adjustMode = false;
+  private paintColor = '#f8fafc';
 
   // Input state
   private keys = new Set<string>();
@@ -182,9 +194,10 @@ export class VoxelEngine {
     });
 
     this.scene = new Scene(this.engine);
+    this.scene.ambientColor = new Color3(0.32, 0.34, 0.36);
     this.scene.fogMode = Scene.FOGMODE_LINEAR;
-    this.scene.fogStart = 38;
-    this.scene.fogEnd = 66;
+    this.scene.fogStart = 44;
+    this.scene.fogEnd = 74;
 
     this.camera = new FreeCamera('player-cam', this.pos.clone(), this.scene);
     this.camera.minZ = 0.08;
@@ -195,34 +208,134 @@ export class VoxelEngine {
     this.dirLight = new DirectionalLight('sun-dir', new Vector3(-0.45, -1, -0.35), this.scene);
     this.dirLight.position = new Vector3(0, 62, 0);
 
+    const grassTuftTex = createGrassTuftTexture(this.scene);
     const atlasTex = createVoxelAtlasTexture(this.scene);
 
     this.opaqueMat = new StandardMaterial('voxel-opaque-mat', this.scene);
     this.opaqueMat.diffuseTexture = atlasTex;
     this.opaqueMat.specularColor = new Color3(0.03, 0.03, 0.03);
-    this.opaqueMat.emissiveColor = new Color3(0.08, 0.08, 0.08);
-    this.opaqueMat.ambientColor = new Color3(0.35, 0.35, 0.35);
+    this.opaqueMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
+    this.opaqueMat.ambientColor = new Color3(0.55, 0.55, 0.55);
     this.opaqueMat.backFaceCulling = true;
 
     this.cutoutMat = new StandardMaterial('voxel-cutout-mat', this.scene);
     this.cutoutMat.diffuseTexture = atlasTex;
     this.cutoutMat.specularColor = new Color3(0.02, 0.02, 0.02);
-    this.cutoutMat.emissiveColor = new Color3(0.08, 0.08, 0.08);
-    this.cutoutMat.ambientColor = new Color3(0.35, 0.35, 0.35);
+    this.cutoutMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
+    this.cutoutMat.ambientColor = new Color3(0.55, 0.55, 0.55);
     this.cutoutMat.backFaceCulling = true;
     this.cutoutMat.useAlphaFromDiffuseTexture = true;
     this.cutoutMat.transparencyMode = StandardMaterial.MATERIAL_ALPHATEST;
-    this.cutoutMat.alphaCutOff = 0.5;
+    this.cutoutMat.alphaCutOff = 0.42;
 
     this.transparentMat = new StandardMaterial('voxel-trans-mat', this.scene);
     this.transparentMat.diffuseTexture = atlasTex;
     this.transparentMat.specularColor = new Color3(0.08, 0.08, 0.08);
-    this.transparentMat.emissiveColor = new Color3(0.08, 0.08, 0.08);
+    this.transparentMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
+    this.transparentMat.ambientColor = new Color3(0.55, 0.55, 0.55);
     this.transparentMat.backFaceCulling = true;
     this.transparentMat.useAlphaFromDiffuseTexture = true;
     this.transparentMat.transparencyMode = StandardMaterial.MATERIAL_ALPHABLEND;
 
-    this.world = new VoxelWorld(this.scene, this.opaqueMat, this.transparentMat, this.cutoutMat);
+    Effect.ShadersStore['grassWindVertexShader'] = `
+      precision highp float;
+      attribute vec3 position;
+      attribute vec3 normal;
+      attribute vec2 uv;
+      attribute vec4 color;
+
+      uniform mat4 worldViewProjection;
+      uniform float time;
+
+      varying vec2 vUV;
+      varying vec4 vColor;
+      varying vec3 vWorldPos;
+
+      void main(void) {
+        float bend = uv.y * uv.y;
+        float gust = sin(position.x * 0.30 + position.z * 0.18 + time * 1.75) * 0.5 + 0.5;
+        float wave = sin(position.x * 0.85 - position.z * 0.55 + time * 2.35);
+        float flutter = sin(position.x * 2.1 + position.z * 1.7 + time * 4.1) * 0.018;
+        float swayX = (0.032 + gust * 0.075 + wave * 0.025 + flutter) * bend;
+        float swayZ = (0.018 + gust * 0.040 + cos(position.z * 1.6 + time * 2.8) * 0.020) * bend;
+
+        vec3 displaced = position;
+        displaced.x += swayX;
+        displaced.z += swayZ;
+        displaced.y -= (abs(swayX) + abs(swayZ)) * 0.16 * bend;
+
+        vUV = uv;
+        vColor = color;
+        vWorldPos = displaced;
+        gl_Position = worldViewProjection * vec4(displaced, 1.0);
+      }
+    `;
+
+    Effect.ShadersStore['grassWindFragmentShader'] = `
+      precision highp float;
+      varying vec2 vUV;
+      varying vec4 vColor;
+      varying vec3 vWorldPos;
+
+      uniform sampler2D textureSampler;
+      uniform vec3 hemiDiffuse;
+      uniform vec3 hemiGround;
+      uniform vec3 dirDiffuse;
+      uniform vec3 fogColor;
+      uniform float fogStart;
+      uniform float fogEnd;
+      uniform vec3 cameraPos;
+
+      void main(void) {
+        vec4 tex = texture2D(textureSampler, vUV);
+        if (tex.a < 0.42) discard;
+
+        vec3 hemiLight = mix(hemiGround, hemiDiffuse, 0.65 + vUV.y * 0.35);
+        vec3 totalLight = hemiLight * 0.90 + dirDiffuse * (0.56 + vUV.y * 0.34) + vec3(0.16);
+        vec3 lit = tex.rgb * vColor.rgb * totalLight;
+
+        float dist = length(vWorldPos - cameraPos);
+        float fogFactor = clamp((dist - fogStart) / max(1.0, fogEnd - fogStart), 0.0, 1.0);
+        vec3 finalColor = mix(lit, fogColor, fogFactor);
+        gl_FragColor = vec4(finalColor, 1.0);
+      }
+    `;
+
+    this.grassMat = new ShaderMaterial(
+      'grass-wind-mat',
+      this.scene,
+      { vertex: 'grassWind', fragment: 'grassWind' },
+      {
+        attributes: ['position', 'normal', 'uv', 'color'],
+        uniforms: [
+          'worldViewProjection',
+          'time',
+          'hemiDiffuse',
+          'hemiGround',
+          'dirDiffuse',
+          'fogColor',
+          'fogStart',
+          'fogEnd',
+          'cameraPos',
+        ],
+        samplers: ['textureSampler'],
+        needAlphaTesting: true,
+      }
+    );
+    this.grassMat.setTexture('textureSampler', grassTuftTex);
+    this.grassMat.setFloat('time', 0);
+    this.grassMat.setFloat('fogStart', this.scene.fogStart);
+    this.grassMat.setFloat('fogEnd', this.scene.fogEnd);
+    this.grassMat.setVector3('cameraPos', this.pos);
+    this.grassMat.backFaceCulling = false;
+
+    this.world = new VoxelWorld(
+      this.scene,
+      this.opaqueMat,
+      this.transparentMat,
+      this.cutoutMat,
+      this.grassMat
+    );
     if (this.world.savedPlayer) {
       const sp = this.world.savedPlayer;
       this.pos.set(sp.x, Math.max(2, Math.min(WORLD_SIZE_Y - 1, sp.y)), sp.z);
@@ -387,6 +500,10 @@ export class VoxelEngine {
       this.handMesh.scaling.set(0.85, 1.45, 0.22);
     } else if (def.specialShape === 'window') {
       this.handMesh.scaling.set(0.95, 0.95, 0.25);
+    } else if (def.specialShape === 'ceramic') {
+      this.handMesh.scaling.set(1.0, 0.18, 1.0);
+    } else if (def.isTool && def.alphaCutout) {
+      this.handMesh.scaling.set(0.95, 0.95, 0.12);
     } else if (def.sculptable && this.sculptShape !== BlockShape.FULL) {
       switch (this.sculptShape) {
         case BlockShape.SLAB_BOTTOM:
@@ -402,6 +519,9 @@ export class VoxelEngine {
           break;
         case BlockShape.BEAM:
           this.handMesh.scaling.set(0.54, 0.45, 1);
+          break;
+        case BlockShape.THIN_RAMP:
+          this.handMesh.scaling.set(1, 0.45, 1);
           break;
         case BlockShape.ROOF_TIMBER:
         case BlockShape.ROOF_RIDGE:
@@ -460,6 +580,10 @@ export class VoxelEngine {
 
   public setAdjustMode(enabled: boolean): void {
     this.adjustMode = enabled;
+  }
+
+  public setPaintColor(hex: string): void {
+    this.paintColor = hex;
   }
 
   public setModalOpen(open: boolean): void {
@@ -554,39 +678,45 @@ export class VoxelEngine {
   public setTimeOfDay(tod: TimeOfDay): void {
     this.timeOfDay = tod;
     if (tod === 'day') {
-      const sky = new Color4(0.51, 0.77, 0.98, 1);
+      const sky = new Color4(0.58, 0.82, 1.0, 1);
       this.scene.clearColor = sky;
       this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
-      this.hemiLight.diffuse = new Color3(0.95, 0.97, 1.0);
-      this.hemiLight.groundColor = new Color3(0.38, 0.43, 0.36);
-      this.hemiLight.intensity = 0.85;
-      this.dirLight.diffuse = new Color3(1.0, 0.96, 0.86);
-      this.dirLight.intensity = 0.75;
+      this.hemiLight.diffuse = new Color3(1.0, 1.0, 1.0);
+      this.hemiLight.groundColor = new Color3(0.72, 0.76, 0.70);
+      this.hemiLight.intensity = 1.12;
+      this.dirLight.diffuse = new Color3(1.0, 0.98, 0.92);
+      this.dirLight.intensity = 0.92;
       this.dirLight.direction = new Vector3(-0.45, -1, -0.35);
-      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.94, 0.7);
+      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.96, 0.76);
     } else if (tod === 'sunset') {
-      const sky = new Color4(0.84, 0.48, 0.36, 1);
+      const sky = new Color4(0.88, 0.54, 0.42, 1);
       this.scene.clearColor = sky;
       this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
-      this.hemiLight.diffuse = new Color3(1.0, 0.74, 0.56);
-      this.hemiLight.groundColor = new Color3(0.28, 0.2, 0.24);
-      this.hemiLight.intensity = 0.72;
-      this.dirLight.diffuse = new Color3(1.0, 0.62, 0.32);
-      this.dirLight.intensity = 0.85;
+      this.hemiLight.diffuse = new Color3(1.0, 0.80, 0.64);
+      this.hemiLight.groundColor = new Color3(0.48, 0.36, 0.38);
+      this.hemiLight.intensity = 0.92;
+      this.dirLight.diffuse = new Color3(1.0, 0.68, 0.38);
+      this.dirLight.intensity = 0.98;
       this.dirLight.direction = new Vector3(-0.85, -0.35, -0.25);
-      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.55, 0.24);
+      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.58, 0.28);
     } else {
-      const sky = new Color4(0.05, 0.08, 0.16, 1);
+      const sky = new Color4(0.08, 0.12, 0.22, 1);
       this.scene.clearColor = sky;
       this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
-      this.hemiLight.diffuse = new Color3(0.32, 0.4, 0.64);
-      this.hemiLight.groundColor = new Color3(0.08, 0.1, 0.15);
-      this.hemiLight.intensity = 0.48;
-      this.dirLight.diffuse = new Color3(0.55, 0.68, 0.96);
-      this.dirLight.intensity = 0.4;
+      this.hemiLight.diffuse = new Color3(0.42, 0.52, 0.78);
+      this.hemiLight.groundColor = new Color3(0.16, 0.20, 0.28);
+      this.hemiLight.intensity = 0.62;
+      this.dirLight.diffuse = new Color3(0.64, 0.76, 1.0);
+      this.dirLight.intensity = 0.52;
       this.dirLight.direction = new Vector3(0.4, -0.8, 0.3);
-      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(0.86, 0.91, 1);
+      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(0.90, 0.94, 1);
     }
+    this.grassMat.setColor3('hemiDiffuse', this.hemiLight.diffuse.scale(this.hemiLight.intensity));
+    this.grassMat.setColor3('hemiGround', this.hemiLight.groundColor.scale(this.hemiLight.intensity));
+    this.grassMat.setColor3('dirDiffuse', this.dirLight.diffuse.scale(this.dirLight.intensity));
+    this.grassMat.setColor3('fogColor', this.scene.fogColor);
+    this.grassMat.setFloat('fogStart', this.scene.fogStart);
+    this.grassMat.setFloat('fogEnd', this.scene.fogEnd);
     this.updateSunPosition();
   }
 
@@ -836,6 +966,16 @@ export class VoxelEngine {
   private handleContextUseOrPlace(hit: RaycastHit, bypassInteract: boolean): void {
     if (!hit.hit) return;
 
+    if (this.selectedBlock === BlockId.TROWEL) {
+      this.useTrowelAtHit(hit);
+      return;
+    }
+
+    if (this.selectedBlock === BlockId.PAINT_ROLLER) {
+      this.usePaintRollerAtHit(hit);
+      return;
+    }
+
     if (this.adjustMode || bypassInteract) {
       if (this.adjustBlockAtHit(hit)) {
         return;
@@ -851,6 +991,43 @@ export class VoxelEngine {
       return;
     }
     this.placeBlockAtHit(hit);
+  }
+
+  private useTrowelAtHit(hit: RaycastHit): void {
+    const faceDir = normalToFaceDir(hit.nx, hit.ny, hit.nz);
+    const res = this.world.plasterBlockFace(hit.bx, hit.by, hit.bz, faceDir);
+    if (res === 'plastered' || res === 'replastered') {
+      this.swingTimer = 1.0;
+      soundManager.playPlaster();
+      this.spawnBreakParticles(hit.bx, hit.by, hit.bz, '#cbc5b9');
+      this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      this.callbacks.onToast?.(
+        res === 'replastered'
+          ? `Reboco reaplicado (${FACE_DIR_LABELS[faceDir]})`
+          : `Reboco aplicado (${FACE_DIR_LABELS[faceDir]})`
+      );
+    } else if (res === 'already') {
+      this.callbacks.onToast?.(`Este lado (${FACE_DIR_LABELS[faceDir]}) já está rebocado`);
+    } else {
+      this.callbacks.onToast?.('Não é possível rebocar este bloco');
+    }
+  }
+
+  private usePaintRollerAtHit(hit: RaycastHit): void {
+    const faceDir = normalToFaceDir(hit.nx, hit.ny, hit.nz);
+    const res = this.world.paintBlockFace(hit.bx, hit.by, hit.bz, faceDir, this.paintColor);
+    if (res === 'painted') {
+      this.swingTimer = 1.0;
+      soundManager.playPaint();
+      this.spawnBreakParticles(hit.bx, hit.by, hit.bz, this.paintColor);
+      this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      this.callbacks.onToast?.(`Lado pintado (${FACE_DIR_LABELS[faceDir]})`);
+    } else if (res === 'needs_plaster') {
+      soundManager.playClick();
+      this.callbacks.onToast?.('Reboque esse lado primeiro com a Colher de Pedreiro!');
+    } else {
+      this.callbacks.onToast?.('Não é possível pintar este bloco');
+    }
   }
 
   private adjustBlockAtHit(hit: RaycastHit): boolean {
@@ -1209,6 +1386,20 @@ export class VoxelEngine {
     if (!this.world.inYBounds(ty)) return;
 
     const def = BLOCKS[this.selectedBlock];
+    const hitDef = BLOCKS[hit.blockId];
+    const clickingCeramicTop = hit.ny === 1 && hitDef?.specialShape === 'ceramic';
+    const placeShape: BlockShapeType = def.sculptable ? this.sculptShape : BlockShape.FULL;
+    const shouldGroundOnCeramic =
+      clickingCeramicTop &&
+      (def.specialShape === 'door' ||
+        placeShape === BlockShape.WALL_EDGE ||
+        placeShape === BlockShape.WALL_CENTER ||
+        placeShape === BlockShape.PILLAR ||
+        (placeShape === BlockShape.FULL && def.solid && !def.interactive && !def.specialShape));
+
+    if (shouldGroundOnCeramic) {
+      ty = hit.by;
+    }
 
     // Special 2-block realistic Door placement (auto-aligned to adjacent thin or full walls)
     if (def.specialShape === 'door') {
@@ -1244,7 +1435,36 @@ export class VoxelEngine {
       return;
     }
 
-    const targetShape: BlockShapeType = def.sculptable ? this.sculptShape : BlockShape.FULL;
+    // Special Thin Ceramic Floor Tile placement (allows tiling right around player's feet without double-stacking)
+    if (def.specialShape === 'ceramic') {
+      if (BLOCKS[hit.blockId]?.specialShape === 'ceramic' && hit.ny === 1) return;
+      const pMinX = this.pos.x - PLAYER_HALF_W;
+      const pMaxX = this.pos.x + PLAYER_HALF_W;
+      const pMinZ = this.pos.z - PLAYER_HALF_W;
+      const pMaxZ = this.pos.z + PLAYER_HALF_W;
+      const overlapsFloor =
+        pMinX < tx + 1 &&
+        pMaxX > tx &&
+        pMinZ < tz + 1 &&
+        pMaxZ > tz &&
+        this.pos.y < ty + 0.082 &&
+        this.pos.y + PLAYER_HEIGHT > ty;
+      if (overlapsFloor) {
+        if (!this.flyMode && Math.abs(this.pos.y - ty) < 0.14 && !this.collidesAt(this.pos.x, ty + 0.086, this.pos.z)) {
+          this.pos.y = ty + 0.086;
+        } else {
+          return;
+        }
+      }
+      if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, 0)) {
+        this.swingTimer = 1.0;
+        soundManager.playPlace(this.selectedBlock);
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      }
+      return;
+    }
+
+    const targetShape: BlockShapeType = placeShape;
     const shapeDef = SHAPE_MAP[targetShape];
     const hitState = this.world.getBlockState(hit.bx, hit.by, hit.bz);
 
@@ -1564,13 +1784,46 @@ export class VoxelEngine {
 
     if (hit.hit && (this.controlMode === 'pc' || isTouchHolding)) {
       this.targetBox.setEnabled(true);
-      this.targetBox.position.set(hit.bx + 0.5, hit.by + 0.5, hit.bz + 0.5);
+      const st = this.world.getBlockState(hit.bx, hit.by, hit.bz);
+      const def = BLOCKS[hit.blockId];
+      if (st.shape === BlockShape.FULL && !def?.specialShape) {
+        this.targetBox.scaling.set(1, 1, 1);
+        this.targetBox.position.set(hit.bx + 0.5, hit.by + 0.5, hit.bz + 0.5);
+      } else {
+        const colliders = this.world.getBlockColliders(hit.bx, hit.by, hit.bz);
+        if (colliders.length > 0) {
+          let minX = Infinity, minY = Infinity, minZ = Infinity;
+          let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+          for (const c of colliders) {
+            if (c.minX < minX) minX = c.minX;
+            if (c.minY < minY) minY = c.minY;
+            if (c.minZ < minZ) minZ = c.minZ;
+            if (c.maxX > maxX) maxX = c.maxX;
+            if (c.maxY > maxY) maxY = c.maxY;
+            if (c.maxZ > maxZ) maxZ = c.maxZ;
+          }
+          const sx = Math.max(0.085, maxX - minX);
+          const sy = Math.max(0.085, maxY - minY);
+          const sz = Math.max(0.085, maxZ - minZ);
+          this.targetBox.scaling.set(sx, sy, sz);
+          this.targetBox.position.set((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+        } else {
+          this.targetBox.scaling.set(1, 1, 1);
+          this.targetBox.position.set(hit.bx + 0.5, hit.by + 0.5, hit.bz + 0.5);
+        }
+      }
     } else {
       this.targetBox.setEnabled(false);
     }
 
     if (hit.hit) {
-      const name = BLOCKS[hit.blockId]?.name ?? null;
+      const baseName = BLOCKS[hit.blockId]?.name ?? null;
+      const isFinishTool =
+        this.selectedBlock === BlockId.TROWEL || this.selectedBlock === BlockId.PAINT_ROLLER;
+      const name =
+        baseName && isFinishTool
+          ? `${baseName} · ${FACE_DIR_LABELS[normalToFaceDir(hit.nx, hit.ny, hit.nz)]}`
+          : baseName;
       if (name !== this.lastTargetName) {
         this.lastTargetName = name;
         this.callbacks.onTargetChange?.(name);
@@ -1588,7 +1841,13 @@ export class VoxelEngine {
         const stage = Math.min(4, Math.floor(progress * 5));
 
         this.crackBox.setEnabled(true);
-        this.crackBox.position.set(hit.bx + 0.5, hit.by + 0.5, hit.bz + 0.5);
+        if (BLOCKS[hit.blockId]?.specialShape === 'ceramic') {
+          this.crackBox.scaling.set(1, 0.085, 1);
+          this.crackBox.position.set(hit.bx + 0.5, hit.by + 0.0425, hit.bz + 0.5);
+        } else {
+          this.crackBox.scaling.set(1, 1, 1);
+          this.crackBox.position.set(hit.bx + 0.5, hit.by + 0.5, hit.bz + 0.5);
+        }
         if (stage !== this.lastCrackStage) {
           this.lastCrackStage = stage;
           this.crackMat.diffuseTexture = this.crackTextures[stage];
@@ -1643,6 +1902,9 @@ export class VoxelEngine {
   }
 
   private update(dt: number): void {
+    this.windTime += dt;
+    this.grassMat.setFloat('time', this.windTime);
+
     // Stream infinite chunks around player (throttled per frame to prevent lag)
     this.world.updateStreaming(this.pos.x, this.pos.z);
 
@@ -1666,6 +1928,7 @@ export class VoxelEngine {
       const cz = this.pos.z + Math.sin(this.orbitAngle) * 18;
       this.camera.position.set(cx, this.pos.y + 8.5, cz);
       this.camera.setTarget(new Vector3(this.pos.x, this.pos.y + 1.0, this.pos.z));
+      this.grassMat.setVector3('cameraPos', this.camera.position);
       this.targetBox.setEnabled(false);
       this.crackBox.setEnabled(false);
       this.handMesh.setEnabled(false);
@@ -1673,6 +1936,7 @@ export class VoxelEngine {
     }
 
     this.updatePlayer(dt);
+    this.grassMat.setVector3('cameraPos', this.camera.position);
   }
 
   public dispose(): void {

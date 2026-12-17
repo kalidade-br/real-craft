@@ -1,19 +1,26 @@
-import { Mesh, Scene, StandardMaterial, VertexData } from '@babylonjs/core';
+import { Mesh, Scene, ShaderMaterial, StandardMaterial, VertexData } from '@babylonjs/core';
 import { BLOCKS, BlockId, BlockIdType, TileIndex } from './blocks';
 import {
   AABB,
+  BlockFaceOverrides,
   BlockRotation,
   BlockShape,
+  BlockShapeType,
   BoxFaceUVs,
   emitCornerRampMesh,
   emitInnerCornerRampMesh,
   emitQuad,
   emitSculptedShapeMesh,
   emitSubBox,
+  emitThinCornerRampMesh,
+  emitThinInnerCornerRampMesh,
+  FaceDirection,
   getDoorBoundsForAlignment,
   getLocalColliders,
   MeshBuffers,
+  normalToFaceDir,
   rotateLocalDir,
+  rotateLocalPoint,
   SHAPE_MAP,
   unpackMeta,
   WallAlignment,
@@ -28,6 +35,13 @@ export const MAX_GEN_PER_FRAME = 2; // throttle terrain generation per frame
 export const MAX_MESH_PER_FRAME = 2; // throttle mesh building per frame
 
 const STORAGE_KEY = 'blococraft_infinite_v1';
+
+export interface FaceFinish {
+  plastered: boolean;
+  paintColor?: string;
+}
+
+export type BlockFaceFinishes = Partial<Record<FaceDirection, FaceFinish>>;
 
 export interface RaycastHit {
   hit: boolean;
@@ -59,6 +73,7 @@ interface ChunkData {
   opaqueMesh: Mesh | null;
   cutoutMesh: Mesh | null;
   transparentMesh: Mesh | null;
+  grassMesh: Mesh | null;
   dirty: boolean;
 }
 
@@ -110,7 +125,7 @@ const FACES: FaceDef[] = [
   // -Y Bottom
   {
     dir: [0, -1, 0],
-    shade: 0.56,
+    shade: 0.74,
     faceType: 'bottom',
     corners: [
       [0, 0, 1],
@@ -132,7 +147,7 @@ const FACES: FaceDef[] = [
   // +Z North
   {
     dir: [0, 0, 1],
-    shade: 0.86,
+    shade: 0.92,
     faceType: 'side',
     corners: [
       [1, 0, 1],
@@ -154,7 +169,7 @@ const FACES: FaceDef[] = [
   // -Z South (Front face toward default spawn camera)
   {
     dir: [0, 0, -1],
-    shade: 0.88,
+    shade: 0.94,
     faceType: 'front',
     corners: [
       [0, 0, 0],
@@ -176,7 +191,7 @@ const FACES: FaceDef[] = [
   // +X East
   {
     dir: [1, 0, 0],
-    shade: 0.76,
+    shade: 0.87,
     faceType: 'side',
     corners: [
       [1, 0, 0],
@@ -198,7 +213,7 @@ const FACES: FaceDef[] = [
   // -X West
   {
     dir: [-1, 0, 0],
-    shade: 0.76,
+    shade: 0.87,
     faceType: 'side',
     corners: [
       [0, 0, 1],
@@ -259,16 +274,28 @@ function fbm2D(x: number, z: number, seed: number, octaves = 3): number {
   return sum / norm;
 }
 
+function hexToRgb01(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return [1, 1, 1];
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return [1, 1, 1];
+  return [r / 255, g / 255, b / 255];
+}
+
 export class VoxelWorld {
   private chunks = new Map<string, ChunkData>();
   private deltas = new Map<string, BlockIdType>();
   private metaDeltas = new Map<string, number>();
+  private faceFinishes = new Map<string, BlockFaceFinishes>();
   private chunkDeltaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in deltas
   private chunkMetaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in metaDeltas
   private scene: Scene;
   private opaqueMat: StandardMaterial;
   private transparentMat: StandardMaterial;
   private cutoutMat: StandardMaterial;
+  private grassMat: ShaderMaterial | null;
   private saveTimer: number | null = null;
 
   public seed: number;
@@ -280,12 +307,14 @@ export class VoxelWorld {
     scene: Scene,
     opaqueMat: StandardMaterial,
     transparentMat: StandardMaterial,
-    cutoutMat: StandardMaterial
+    cutoutMat: StandardMaterial,
+    grassMat: ShaderMaterial | null = null
   ) {
     this.scene = scene;
     this.opaqueMat = opaqueMat;
     this.transparentMat = transparentMat;
     this.cutoutMat = cutoutMat;
+    this.grassMat = grassMat;
     this.seed = 42197;
 
     this.loadFromStorage();
@@ -467,6 +496,7 @@ export class VoxelWorld {
       opaqueMesh: null,
       cutoutMesh: null,
       transparentMesh: null,
+      grassMesh: null,
       dirty: true,
     };
   }
@@ -515,6 +545,7 @@ export class VoxelWorld {
         chunk.opaqueMesh?.dispose();
         chunk.cutoutMesh?.dispose();
         chunk.transparentMesh?.dispose();
+        chunk.grassMesh?.dispose();
         this.chunks.delete(key);
       }
     }
@@ -644,8 +675,9 @@ export class VoxelWorld {
     const st = this.getBlockState(wx, wy, wz);
     if (st.id === BlockId.AIR) return false;
     const def = BLOCKS[st.id];
-    if (!def.solid) return false;
+    if (!def.solid || def.interactive) return false;
     if (def.specialShape === 'door' || def.specialShape === 'window') return true;
+    if (def.specialShape) return false;
     if (
       st.shape === BlockShape.WALL_CENTER ||
       st.shape === BlockShape.WALL_EDGE ||
@@ -796,7 +828,7 @@ export class VoxelWorld {
     if (st.shape === BlockShape.WALL_CENTER || st.shape === BlockShape.PILLAR) {
       return 'C';
     }
-    if (st.shape === BlockShape.FULL && !def.transparent) return 'FULL';
+    if (st.shape === BlockShape.FULL && !def.transparent && !def.specialShape && !def.interactive) return 'FULL';
     return null;
   }
 
@@ -818,7 +850,7 @@ export class VoxelWorld {
     if (st.shape === BlockShape.WALL_CENTER || st.shape === BlockShape.PILLAR) {
       return 'C';
     }
-    if (st.shape === BlockShape.FULL && !def.transparent) return 'FULL';
+    if (st.shape === BlockShape.FULL && !def.transparent && !def.specialShape && !def.interactive) return 'FULL';
     return null;
   }
 
@@ -945,6 +977,10 @@ export class VoxelWorld {
       return [{ minX: wx, minY: wy, minZ: wz, maxX: wx + 1, maxY: wy + 1, maxZ: wz + 1 }];
     }
 
+    if (def.specialShape === 'ceramic') {
+      return [{ minX: wx, minY: wy, minZ: wz, maxX: wx + 1, maxY: wy + 0.082, maxZ: wz + 1 }];
+    }
+
     if (def.specialShape === 'door' || def.specialShape === 'window') {
       const wallAlignment = this.getWallAlignmentForOpening(
         wx,
@@ -1063,8 +1099,11 @@ export class VoxelWorld {
       this.chunkDeltaIndex.set(chunk.key, list);
     }
     this.deltas.set(bKey, id);
+    if (id === BlockId.AIR || !this.canPlasterBlock(id)) {
+      this.faceFinishes.delete(bKey);
+    }
     this.recordMetaDelta(chunk, wx, wy, wz, finalMeta);
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size;
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
 
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
@@ -1084,11 +1123,119 @@ export class VoxelWorld {
 
     chunk.meta[idx] = metaVal;
     this.recordMetaDelta(chunk, wx, wy, wz, metaVal);
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size;
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
 
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
     return true;
+  }
+
+  public canPlasterBlock(id: BlockIdType): boolean {
+    if (id === BlockId.AIR || id === BlockId.BEDROCK) return false;
+    const def = BLOCKS[id];
+    if (!def) return false;
+    return def.solid && !def.transparent && !def.specialShape && !def.interactive;
+  }
+
+  public getFaceFinish(wx: number, wy: number, wz: number, face: FaceDirection): FaceFinish | undefined {
+    return this.faceFinishes.get(this.blockKey(wx, wy, wz))?.[face];
+  }
+
+  public getBlockFaceOverrides(wx: number, wy: number, wz: number): BlockFaceOverrides | undefined {
+    const finishes = this.faceFinishes.get(this.blockKey(wx, wy, wz));
+    if (!finishes) return undefined;
+    const overrides: BlockFaceOverrides = {};
+    let hasAny = false;
+    const plasterUv = getTileUVBounds(TileIndex.PLASTER);
+    const paintBaseUv = getTileUVBounds(TileIndex.PLASTER_PAINT_BASE);
+
+    for (let f = 0; f < 6; f++) {
+      const faceDir = f as FaceDirection;
+      const fin = finishes[faceDir];
+      if (!fin?.plastered) continue;
+      hasAny = true;
+      if (fin.paintColor) {
+        overrides[faceDir] = {
+          tileBounds: paintBaseUv,
+          rgb: hexToRgb01(fin.paintColor),
+        };
+      } else {
+        overrides[faceDir] = {
+          tileBounds: plasterUv,
+          rgb: [1, 1, 1],
+        };
+      }
+    }
+    return hasAny ? overrides : undefined;
+  }
+
+  public plasterBlockFace(
+    wx: number,
+    wy: number,
+    wz: number,
+    face: FaceDirection
+  ): 'plastered' | 'replastered' | 'already' | 'invalid' {
+    if (wy < 0 || wy >= WORLD_SIZE_Y) return 'invalid';
+    const id = this.getBlock(wx, wy, wz);
+    if (!this.canPlasterBlock(id)) return 'invalid';
+
+    const bKey = this.blockKey(wx, wy, wz);
+    const existing = this.faceFinishes.get(bKey) ?? {};
+    const curFace = existing[face];
+
+    if (curFace?.plastered && !curFace.paintColor) {
+      return 'already';
+    }
+
+    const wasPainted = Boolean(curFace?.paintColor);
+    this.faceFinishes.set(bKey, {
+      ...existing,
+      [face]: { plastered: true },
+    });
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
+
+    const cx = Math.floor(wx / CHUNK_SIZE);
+    const cz = Math.floor(wz / CHUNK_SIZE);
+    const chunk = this.getOrCreateChunk(cx, cz);
+    const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
+    this.scheduleSave();
+    return wasPainted ? 'replastered' : 'plastered';
+  }
+
+  public paintBlockFace(
+    wx: number,
+    wy: number,
+    wz: number,
+    face: FaceDirection,
+    colorHex: string
+  ): 'painted' | 'needs_plaster' | 'invalid' {
+    if (wy < 0 || wy >= WORLD_SIZE_Y) return 'invalid';
+    const id = this.getBlock(wx, wy, wz);
+    if (!this.canPlasterBlock(id)) return 'invalid';
+
+    const bKey = this.blockKey(wx, wy, wz);
+    const existing = this.faceFinishes.get(bKey);
+    const curFace = existing?.[face];
+    if (!curFace?.plastered) {
+      return 'needs_plaster';
+    }
+
+    this.faceFinishes.set(bKey, {
+      ...existing,
+      [face]: { plastered: true, paintColor: colorHex },
+    });
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
+
+    const cx = Math.floor(wx / CHUNK_SIZE);
+    const cz = Math.floor(wz / CHUNK_SIZE);
+    const chunk = this.getOrCreateChunk(cx, cz);
+    const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
+    this.scheduleSave();
+    return 'painted';
   }
 
   public setBlocksBatch(
@@ -1124,6 +1271,7 @@ export class VoxelWorld {
       }
       this.deltas.set(bKey, id);
       this.metaDeltas.delete(bKey);
+      this.faceFinishes.delete(bKey);
 
       dirtyChunks.add(chunk);
       if (lx === 0) {
@@ -1143,7 +1291,7 @@ export class VoxelWorld {
     }
 
     if (applied.length > 0) {
-      this.modifiedCount = this.deltas.size + this.metaDeltas.size;
+      this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
       for (const c of dirtyChunks) {
         this.rebuildChunkMesh(c);
       }
@@ -1154,11 +1302,11 @@ export class VoxelWorld {
   }
 
   private vertexAO(side1: boolean, side2: boolean, corner: boolean): number {
-    if (side1 && side2) return 0.62;
+    if (side1 && side2) return 0.78;
     const count = (side1 ? 1 : 0) + (side2 ? 1 : 0) + (corner ? 1 : 0);
     if (count === 0) return 1.0;
-    if (count === 1) return 0.87;
-    return 0.74;
+    if (count === 1) return 0.92;
+    return 0.85;
   }
 
   private rebuildChunkMesh(chunk: ChunkData): void {
@@ -1169,6 +1317,8 @@ export class VoxelWorld {
     chunk.cutoutMesh = null;
     chunk.transparentMesh?.dispose();
     chunk.transparentMesh = null;
+    chunk.grassMesh?.dispose();
+    chunk.grassMesh = null;
 
     const opPos: number[] = [];
     const opNorm: number[] = [];
@@ -1188,9 +1338,16 @@ export class VoxelWorld {
     const trCol: number[] = [];
     const trIdx: number[] = [];
 
+    const grPos: number[] = [];
+    const grNorm: number[] = [];
+    const grUv: number[] = [];
+    const grCol: number[] = [];
+    const grIdx: number[] = [];
+
     const opBuf: MeshBuffers = { pos: opPos, norm: opNorm, uv: opUv, col: opCol, idx: opIdx };
     const cuBuf: MeshBuffers = { pos: cuPos, norm: cuNorm, uv: cuUv, col: cuCol, idx: cuIdx };
     const trBuf: MeshBuffers = { pos: trPos, norm: trNorm, uv: trUv, col: trCol, idx: trIdx };
+    const grBuf: MeshBuffers = { pos: grPos, norm: grNorm, uv: grUv, col: grCol, idx: grIdx };
 
     const startX = chunk.cx * CHUNK_SIZE;
     const startZ = chunk.cz * CHUNK_SIZE;
@@ -1224,9 +1381,51 @@ export class VoxelWorld {
             continue;
           }
 
+          // Special Ceramic Floor Tiles with Grout Joints & Auto Wall Baseboards (Rodapé)
+          if (def.specialShape === 'ceramic') {
+            if (blockId === BlockId.DIAGONAL_CERAMIC) {
+              this.emitDiagonalCeramicFloorAndBaseboard(opBuf, wx, y, wz);
+            } else {
+              this.emitCeramicFloorAndBaseboard(opBuf, wx, y, wz);
+            }
+            continue;
+          }
+
           const isCutout = Boolean(def.alphaCutout);
           const isTrans = def.transparent && !isCutout;
           const targetBuf = isCutout ? cuBuf : isTrans ? trBuf : opBuf;
+          const faceOverrides = this.getBlockFaceOverrides(wx, y, wz);
+
+          // Emit natural wind-swaying 3D grass tufts on top of unplastered full grass blocks
+          if (
+            this.grassMat &&
+            blockId === BlockId.GRASS &&
+            shape === BlockShape.FULL &&
+            !faceOverrides?.[0] &&
+            y + 1 < WORLD_SIZE_Y &&
+            chunk.blocks[this.localIdx(lx, y + 1, lz)] === BlockId.AIR &&
+            !(Math.abs(wx) <= 1 && Math.abs(wz) <= 1)
+          ) {
+            const tuftChance = hash2D(wx, wz, this.seed + 911);
+            if (tuftChance < 0.28) {
+              const ox = 0.24 + hash2D(wx, wz, this.seed + 912) * 0.52;
+              const oz = 0.24 + hash2D(wx, wz, this.seed + 913) * 0.52;
+              const w = 0.58 + hash2D(wx, wz, this.seed + 914) * 0.34;
+              const h = 0.36 + hash2D(wx, wz, this.seed + 915) * 0.30;
+              const ang = hash2D(wx, wz, this.seed + 916) * Math.PI;
+              const tint = 0.90 + hash2D(wx, wz, this.seed + 917) * 0.18;
+              this.emitGrassTuft(grBuf, wx + ox, y + 1, wz + oz, w, h, ang, tint);
+
+              if (hash2D(wx, wz, this.seed + 918) < 0.38) {
+                const ox2 = ox > 0.5 ? 0.18 + hash2D(wx, wz, this.seed + 919) * 0.24 : 0.58 + hash2D(wx, wz, this.seed + 919) * 0.24;
+                const oz2 = oz > 0.5 ? 0.18 + hash2D(wx, wz, this.seed + 920) * 0.24 : 0.58 + hash2D(wx, wz, this.seed + 920) * 0.24;
+                const w2 = 0.40 + hash2D(wx, wz, this.seed + 921) * 0.20;
+                const h2 = 0.25 + hash2D(wx, wz, this.seed + 922) * 0.18;
+                const ang2 = hash2D(wx, wz, this.seed + 923) * Math.PI;
+                this.emitGrassTuft(grBuf, wx + ox2, y + 1, wz + oz2, w2, h2, ang2, tint * 0.96);
+              }
+            }
+          }
 
           // Custom Architectural Sculpted Shapes (auto-connecting corners, walls, roofs & timber trims)
           if (shape !== BlockShape.FULL) {
@@ -1237,17 +1436,18 @@ export class VoxelWorld {
               side: getTileUVBounds(def.faces.side),
             };
             if (shape === BlockShape.WALL_CENTER) {
-              this.emitAutoWallCenter(targetBuf, wx, y, wz, rot, faces, def.emissive);
+              this.emitAutoWallCenter(targetBuf, wx, y, wz, rot, faces, def.emissive, faceOverrides);
             } else if (shape === BlockShape.WALL_EDGE) {
-              this.emitAutoWallEdge(targetBuf, wx, y, wz, rot, faces, def.emissive);
+              this.emitAutoWallEdge(targetBuf, wx, y, wz, rot, faces, def.emissive, faceOverrides);
             } else if (
               shape === BlockShape.RAMP ||
+              shape === BlockShape.THIN_RAMP ||
               shape === BlockShape.ROOF_TIMBER ||
               shape === BlockShape.STAIRS
             ) {
-              this.emitAutoRoofOrStair(targetBuf, wx, y, wz, shape, rot, faces, woodFaces, def.emissive);
+              this.emitAutoRoofOrStair(targetBuf, wx, y, wz, shape, rot, faces, woodFaces, def.emissive, faceOverrides);
             } else {
-              emitSculptedShapeMesh(targetBuf, wx, y, wz, shape, rot, faces, woodFaces, def.emissive);
+              emitSculptedShapeMesh(targetBuf, wx, y, wz, shape, rot, faces, woodFaces, def.emissive, faceOverrides);
             }
             continue;
           }
@@ -1298,7 +1498,11 @@ export class VoxelWorld {
                   : face.faceType === 'front'
                     ? (def.faces.front ?? def.faces.side)
                     : def.faces.side;
-            const [u0, v0, u1, v1] = getTileUVBounds(tileIdx);
+            const ov = faceOverrides?.[normalToFaceDir(face.dir[0], face.dir[1], face.dir[2])];
+            const [u0, v0, u1, v1] = ov ? ov.tileBounds : getTileUVBounds(tileIdx);
+            const ovR = ov ? ov.rgb[0] : 1;
+            const ovG = ov ? ov.rgb[1] : 1;
+            const ovB = ov ? ov.rgb[2] : 1;
 
             const baseVertex = pos.length / 3;
             const aoVals: number[] = [1, 1, 1, 1];
@@ -1325,7 +1529,7 @@ export class VoxelWorld {
               aoVals[c] = ao;
 
               const light = def.emissive ? 1.15 : face.shade * ao;
-              col.push(light, light, light, 1.0);
+              col.push(light * ovR, light * ovG, light * ovB, 1.0);
             }
 
             uv.push(u0, v0, u0, v1, u1, v1, u1, v0);
@@ -1399,6 +1603,71 @@ export class VoxelWorld {
       mesh.freezeWorldMatrix();
       chunk.transparentMesh = mesh;
     }
+
+    if (grPos.length > 0 && this.grassMat) {
+      const mesh = new Mesh(`chunk_gr_${chunk.key}`, this.scene);
+      const vd = new VertexData();
+      vd.positions = grPos;
+      vd.normals = grNorm;
+      vd.uvs = grUv;
+      vd.colors = grCol;
+      vd.indices = grIdx;
+      vd.applyToMesh(mesh);
+      mesh.material = this.grassMat;
+      mesh.isPickable = false;
+      mesh.freezeWorldMatrix();
+      chunk.grassMesh = mesh;
+    }
+  }
+
+  private emitGrassTuft(
+    buf: MeshBuffers,
+    gx: number,
+    gy: number,
+    gz: number,
+    width: number,
+    height: number,
+    baseAngle: number,
+    tint: number
+  ): void {
+    const halfW = width * 0.5;
+    const baseY = gy - 0.025;
+    const topY = gy + height;
+    const rootShade = 0.88 * tint;
+    const tipShade = 1.08 * tint;
+
+    for (let p = 0; p < 3; p++) {
+      const theta = baseAngle + (p * Math.PI) / 3;
+      const dx = Math.cos(theta) * halfW;
+      const dz = Math.sin(theta) * halfW;
+      const base = buf.pos.length / 3;
+
+      buf.pos.push(
+        gx - dx, baseY, gz - dz,
+        gx + dx, baseY, gz + dz,
+        gx + dx, topY, gz + dz,
+        gx - dx, topY, gz - dz
+      );
+      buf.norm.push(
+        0, 1, 0,
+        0, 1, 0,
+        0, 1, 0,
+        0, 1, 0
+      );
+      buf.uv.push(
+        0, 0,
+        1, 0,
+        1, 1,
+        0, 1
+      );
+      buf.col.push(
+        rootShade, rootShade, rootShade, 1,
+        rootShade, rootShade, rootShade, 1,
+        tipShade, tipShade, tipShade, 1,
+        tipShade, tipShade, tipShade, 1
+      );
+      buf.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
   }
 
   private makeUniformFaces(tileIdx: number): BoxFaceUVs {
@@ -1413,15 +1682,16 @@ export class VoxelWorld {
     wz: number,
     rot: BlockRotation,
     faces: BoxFaceUVs,
-    emissive: boolean
+    emissive: boolean,
+    faceOverrides?: BlockFaceOverrides
   ): void {
     const conn = this.getWallCenterConnections(wx, wy, wz, rot);
     // Center core
-    emitSubBox(buf, wx, wy, wz, 0, 0.37, 0.0, 0.37, 0.63, 1.0, 0.63, faces, emissive);
-    if (conn.negX) emitSubBox(buf, wx, wy, wz, 0, 0.0, 0.0, 0.37, 0.37, 1.0, 0.63, faces, emissive);
-    if (conn.posX) emitSubBox(buf, wx, wy, wz, 0, 0.63, 0.0, 0.37, 1.0, 1.0, 0.63, faces, emissive);
-    if (conn.negZ) emitSubBox(buf, wx, wy, wz, 0, 0.37, 0.0, 0.0, 0.63, 1.0, 0.37, faces, emissive);
-    if (conn.posZ) emitSubBox(buf, wx, wy, wz, 0, 0.37, 0.0, 0.63, 0.63, 1.0, 1.0, faces, emissive);
+    emitSubBox(buf, wx, wy, wz, 0, 0.37, 0.0, 0.37, 0.63, 1.0, 0.63, faces, emissive, 1.0, faceOverrides);
+    if (conn.negX) emitSubBox(buf, wx, wy, wz, 0, 0.0, 0.0, 0.37, 0.37, 1.0, 0.63, faces, emissive, 1.0, faceOverrides);
+    if (conn.posX) emitSubBox(buf, wx, wy, wz, 0, 0.63, 0.0, 0.37, 1.0, 1.0, 0.63, faces, emissive, 1.0, faceOverrides);
+    if (conn.negZ) emitSubBox(buf, wx, wy, wz, 0, 0.37, 0.0, 0.0, 0.63, 1.0, 0.37, faces, emissive, 1.0, faceOverrides);
+    if (conn.posZ) emitSubBox(buf, wx, wy, wz, 0, 0.37, 0.0, 0.63, 0.63, 1.0, 1.0, faces, emissive, 1.0, faceOverrides);
   }
 
   private emitAutoWallEdge(
@@ -1431,11 +1701,12 @@ export class VoxelWorld {
     wz: number,
     rot: BlockRotation,
     faces: BoxFaceUVs,
-    emissive: boolean
+    emissive: boolean,
+    faceOverrides?: BlockFaceOverrides
   ): void {
     const rects = this.getWallEdgeRects(wx, wy, wz, rot);
     for (const [x0, z0, x1, z1] of rects) {
-      emitSubBox(buf, wx, wy, wz, 0, x0, 0.0, z0, x1, 1.0, z1, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, 0, x0, 0.0, z0, x1, 1.0, z1, faces, emissive, 1.0, faceOverrides);
     }
   }
 
@@ -1477,7 +1748,8 @@ export class VoxelWorld {
     rot: BlockRotation,
     faces: BoxFaceUVs,
     woodFaces: BoxFaceUVs,
-    emissive: boolean
+    emissive: boolean,
+    faceOverrides?: BlockFaceOverrides
   ): void {
     // World-space neighbor directions (independent of corner block's own rot!)
     // +Z: rot 0 rises +Z, rot 1 rises +X, rot 2 rises -Z, rot 3 rises -X
@@ -1494,7 +1766,11 @@ export class VoxelWorld {
     else if (rE === 2 && rS === 1 && rW !== 2 && rN !== 1) outerCornerRot = 1;
 
     if (outerCornerRot !== null) {
-      emitCornerRampMesh(buf, wx, wy, wz, outerCornerRot, faces, emissive);
+      if (shape === BlockShape.THIN_RAMP) {
+        emitThinCornerRampMesh(buf, wx, wy, wz, outerCornerRot, faces, emissive, faceOverrides);
+      } else {
+        emitCornerRampMesh(buf, wx, wy, wz, outerCornerRot, faces, emissive, faceOverrides);
+      }
       if (shape === BlockShape.ROOF_TIMBER) {
         this.emitTimberCornerFascia(buf, wx, wy, wz, outerCornerRot, woodFaces, false);
       }
@@ -1509,14 +1785,18 @@ export class VoxelWorld {
     else if (rS === 3 && rE === 0 && rN !== 3 && rW !== 0) innerCornerRot = 3;
 
     if (innerCornerRot !== null) {
-      emitInnerCornerRampMesh(buf, wx, wy, wz, innerCornerRot, faces, emissive);
+      if (shape === BlockShape.THIN_RAMP) {
+        emitThinInnerCornerRampMesh(buf, wx, wy, wz, innerCornerRot, faces, emissive, faceOverrides);
+      } else {
+        emitInnerCornerRampMesh(buf, wx, wy, wz, innerCornerRot, faces, emissive, faceOverrides);
+      }
       if (shape === BlockShape.ROOF_TIMBER) {
         this.emitTimberCornerFascia(buf, wx, wy, wz, innerCornerRot, woodFaces, true);
       }
       return;
     }
 
-    emitSculptedShapeMesh(buf, wx, wy, wz, shape, rot, faces, woodFaces, emissive);
+    emitSculptedShapeMesh(buf, wx, wy, wz, shape, rot, faces, woodFaces, emissive, faceOverrides);
   }
 
   /**
@@ -1713,8 +1993,1071 @@ export class VoxelWorld {
     }
   }
 
+  private isCeramicBaseboardWall(id: BlockIdType, shape: BlockShapeType): boolean {
+    if (id === BlockId.AIR) return false;
+    const def = BLOCKS[id];
+    if (!def || !def.solid || def.transparent || def.specialShape || def.interactive) return false;
+    if (
+      id === BlockId.GRASS ||
+      id === BlockId.DIRT ||
+      id === BlockId.SAND ||
+      id === BlockId.BEDROCK ||
+      id === BlockId.SNOW ||
+      id === BlockId.LEAVES
+    ) {
+      return false;
+    }
+    return (
+      shape === BlockShape.FULL ||
+      shape === BlockShape.WALL_EDGE ||
+      shape === BlockShape.WALL_CENTER ||
+      shape === BlockShape.PILLAR
+    );
+  }
+
+  private getWallCollidersForCeramic(
+    cx: number,
+    wy: number,
+    cz: number
+  ): { colliders: AABB[]; isOpening: boolean; isWall: boolean } {
+    const st = this.getBlockState(cx, wy, cz);
+    if (st.id === BlockId.AIR) return { colliders: [], isOpening: false, isWall: false };
+    const def = BLOCKS[st.id];
+    if (!def) return { colliders: [], isOpening: false, isWall: false };
+
+    if (def.specialShape === 'door' || def.specialShape === 'window') {
+      const alignment = this.getWallAlignmentForOpening(
+        cx,
+        wy,
+        cz,
+        st.rot,
+        def.specialShape === 'door',
+        st.topHalf
+      );
+      const locals = getLocalColliders(st.shape, st.rot, def.specialShape, false, alignment);
+      return {
+        colliders: locals.map((b) => ({
+          minX: cx + b.minX,
+          minY: wy + b.minY,
+          minZ: cz + b.minZ,
+          maxX: cx + b.maxX,
+          maxY: wy + b.maxY,
+          maxZ: cz + b.maxZ,
+        })),
+        isOpening: true,
+        isWall: true,
+      };
+    }
+
+    if (!this.isCeramicBaseboardWall(st.id, st.shape)) {
+      return { colliders: [], isOpening: false, isWall: false };
+    }
+
+    if (st.shape === BlockShape.FULL) {
+      return {
+        colliders: [{ minX: cx, minY: wy, minZ: cz, maxX: cx + 1, maxY: wy + 1, maxZ: cz + 1 }],
+        isOpening: false,
+        isWall: true,
+      };
+    }
+
+    if (st.shape === BlockShape.WALL_CENTER) {
+      const conn = this.getWallCenterConnections(cx, wy, cz, st.rot);
+      const boxes: AABB[] = [];
+      if (conn.negX || conn.posX) {
+        boxes.push({
+          minX: cx + (conn.negX ? 0 : 0.37),
+          minY: wy,
+          minZ: cz + 0.37,
+          maxX: cx + (conn.posX ? 1 : 0.63),
+          maxY: wy + 1,
+          maxZ: cz + 0.63,
+        });
+      }
+      if (conn.negZ || conn.posZ) {
+        boxes.push({
+          minX: cx + 0.37,
+          minY: wy,
+          minZ: cz + (conn.negZ ? 0 : 0.37),
+          maxX: cx + 0.63,
+          maxY: wy + 1,
+          maxZ: cz + (conn.posZ ? 1 : 0.63),
+        });
+      }
+      if (boxes.length === 0) {
+        boxes.push({ minX: cx + 0.37, minY: wy, minZ: cz + 0.37, maxX: cx + 0.63, maxY: wy + 1, maxZ: cz + 0.63 });
+      }
+      return { colliders: boxes, isOpening: false, isWall: true };
+    }
+
+    return { colliders: this.getBlockColliders(cx, wy, cz), isOpening: false, isWall: true };
+  }
+
+  private getWallContactOnSide(
+    wx: number,
+    wy: number,
+    wz: number,
+    dx: number,
+    dz: number
+  ): {
+    extGap: number;
+    extSpanMin: number;
+    extSpanMax: number;
+    isOpening: boolean;
+    wallSegs: { pos: number; min: number; max: number; isOpening: boolean }[];
+    sideWalls: { axisPos: number; inwardDir: 1 | -1; alongMin: number; alongMax: number }[];
+  } {
+    const empty = {
+      extGap: 0,
+      extSpanMin: 0,
+      extSpanMax: 1,
+      isOpening: false,
+      wallSegs: [],
+      sideWalls: [],
+    };
+    const nx = wx + dx;
+    const nz = wz + dz;
+    const info = this.getWallCollidersForCeramic(nx, wy, nz);
+    if (!info.isWall || info.colliders.length === 0) return empty;
+
+    // Convert colliders to local (wx, wy, wz) coords & measure facing span
+    type LocalBox = { perp0: number; perp1: number; depthNear: number; depthFar: number };
+    const boxes: LocalBox[] = [];
+    for (const c of info.colliders) {
+      if (c.maxY - c.minY < 0.9) continue;
+      if (dz === -1) {
+        boxes.push({ perp0: c.minX - wx, perp1: c.maxX - wx, depthNear: wz - c.maxZ, depthFar: wz - c.minZ });
+      } else if (dz === 1) {
+        boxes.push({ perp0: c.minX - wx, perp1: c.maxX - wx, depthNear: c.minZ - (wz + 1), depthFar: c.maxZ - (wz + 1) });
+      } else if (dx === -1) {
+        boxes.push({ perp0: c.minZ - wz, perp1: c.maxZ - wz, depthNear: wx - c.maxX, depthFar: wx - c.minX });
+      } else {
+        boxes.push({ perp0: c.minZ - wz, perp1: c.maxZ - wz, depthNear: c.minX - (wx + 1), depthFar: c.maxX - (wx + 1) });
+      }
+    }
+    if (boxes.length === 0) return empty;
+
+    // Find wide continuous wall/opening parallel to this edge (width >= 0.60 inside [0..1])
+    let bestWide: LocalBox | null = null;
+    for (const b of boxes) {
+      const clippedW = Math.min(1, b.perp1) - Math.max(0, b.perp0);
+      if (clippedW >= 0.60 && b.depthNear >= -0.005 && b.depthNear <= 0.80) {
+        if (!bestWide || b.depthNear < bestWide.depthNear) {
+          bestWide = b;
+        }
+      }
+    }
+
+    if (bestWide) {
+      const extGap = Math.max(0, bestWide.depthNear);
+      let extSpanMin = Math.max(0, bestWide.perp0);
+      let extSpanMax = Math.min(1, bestWide.perp1);
+      const wallSegs: { pos: number; min: number; max: number; isOpening: boolean }[] = [];
+      const sideWalls: { axisPos: number; inwardDir: 1 | -1; alongMin: number; alongMax: number }[] = [];
+
+      if (extGap > 0.01) {
+        for (const b of boxes) {
+          if (b === bestWide) continue;
+          if (b.depthNear < extGap - 0.02 && b.depthFar > 0.02) {
+            // Side arm blocking edge [0..0.45] or [0.55..1]
+            if (b.perp0 <= 0.02 && b.perp1 < 0.45) {
+              const cut = Math.max(0, b.perp1);
+              if (cut >= extSpanMin - 0.005) {
+                extSpanMin = Math.max(extSpanMin, cut);
+                if (!info.isOpening) {
+                  const a0 = dz === -1 || dx === -1 ? -extGap : 1;
+                  const a1 = dz === -1 || dx === -1 ? 0 : 1 + extGap;
+                  sideWalls.push({ axisPos: cut, inwardDir: 1, alongMin: a0, alongMax: a1 });
+                }
+              }
+            } else if (b.perp1 >= 0.98 && b.perp0 > 0.55) {
+              const cut = Math.min(1, b.perp0);
+              if (cut <= extSpanMax + 0.005) {
+                extSpanMax = Math.min(extSpanMax, cut);
+                if (!info.isOpening) {
+                  const a0 = dz === -1 || dx === -1 ? -extGap : 1;
+                  const a1 = dz === -1 || dx === -1 ? 0 : 1 + extGap;
+                  sideWalls.push({ axisPos: cut, inwardDir: -1, alongMin: a0, alongMax: a1 });
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (extSpanMax - extSpanMin >= 0.20) {
+        const wallPos = dz === -1 || dx === -1 ? -extGap : 1 + extGap;
+        wallSegs.push({ pos: wallPos, min: extSpanMin, max: extSpanMax, isOpening: info.isOpening });
+      } else {
+        return empty;
+      }
+
+      return { extGap, extSpanMin, extSpanMax, isOpening: info.isOpening, wallSegs, sideWalls };
+    }
+
+    // No wide parallel wall: check if narrow perpendicular wall touches the [0..1] boundary flush (gap <= 0.015)
+    if (!info.isOpening) {
+      const wallPos = dz === -1 || dx === -1 ? 0 : 1;
+      const flushSegs: { pos: number; min: number; max: number; isOpening: boolean }[] = [];
+      for (const b of boxes) {
+        if (Math.abs(b.depthNear) <= 0.015) {
+          const s0 = Math.max(0, b.perp0);
+          const s1 = Math.min(1, b.perp1);
+          if (s1 - s0 >= 0.22) {
+            flushSegs.push({ pos: wallPos, min: s0, max: s1, isOpening: false });
+          }
+        }
+      }
+      if (flushSegs.length > 0) {
+        return { ...empty, wallSegs: flushSegs };
+      }
+    }
+
+    return empty;
+  }
+
+  private getCornerCeramicState(
+    wx: number,
+    wy: number,
+    wz: number,
+    sx: -1 | 1,
+    sz: -1 | 1,
+    extX: number,
+    extZ: number
+  ): {
+    openPocket: boolean;
+    isOpening: boolean;
+    blockedTouchesXFace: boolean;
+    blockedTouchesZFace: boolean;
+  } {
+    const cx = wx + sx;
+    const cz = wz + sz;
+    const info = this.getWallCollidersForCeramic(cx, wy, cz);
+    if (!info.isWall || info.colliders.length === 0) {
+      return { openPocket: false, isOpening: false, blockedTouchesXFace: false, blockedTouchesZFace: false };
+    }
+
+    const px0 = sx < 0 ? wx - extX : wx + 1;
+    const px1 = sx < 0 ? wx : wx + 1 + extX;
+    const pz0 = sz < 0 ? wz - extZ : wz + 1;
+    const pz1 = sz < 0 ? wz : wz + 1 + extZ;
+
+    let overlapsPocket = false;
+    let touchesXFace = false;
+    let touchesZFace = false;
+
+    for (const c of info.colliders) {
+      if (c.maxY - c.minY < 0.9) continue;
+      if (c.maxX > px0 + 0.02 && c.minX < px1 - 0.02 && c.maxZ > pz0 + 0.02 && c.minZ < pz1 - 0.02) {
+        overlapsPocket = true;
+      }
+      const xBoundary = sx < 0 ? wx : wx + 1;
+      const zBoundary = sz < 0 ? wz : wz + 1;
+      if (
+        (sx < 0 ? Math.abs(c.maxX - xBoundary) <= 0.015 : Math.abs(c.minX - xBoundary) <= 0.015) &&
+        c.maxZ > pz0 + 0.05 &&
+        c.minZ < pz1 - 0.05
+      ) {
+        touchesXFace = true;
+      }
+      if (
+        (sz < 0 ? Math.abs(c.maxZ - zBoundary) <= 0.015 : Math.abs(c.minZ - zBoundary) <= 0.015) &&
+        c.maxX > px0 + 0.05 &&
+        c.minX < px1 - 0.05
+      ) {
+        touchesZFace = true;
+      }
+    }
+
+    return {
+      openPocket: !overlapsPocket,
+      isOpening: info.isOpening,
+      blockedTouchesXFace: overlapsPocket && !info.isOpening && touchesXFace,
+      blockedTouchesZFace: overlapsPocket && !info.isOpening && touchesZFace,
+    };
+  }
+
+  private buildCeramicFloorAndBaseboardPlan(
+    wx: number,
+    wy: number,
+    wz: number
+  ): {
+    floorRects: [number, number, number, number][];
+    mergedSingleRect: [number, number, number, number] | null;
+    hBaseboards: { zWall: number; inwardDir: 1 | -1; x0: number; x1: number }[];
+    vBaseboards: { xWall: number; inwardDir: 1 | -1; z0: number; z1: number }[];
+  } {
+    const cNegZ = this.getWallContactOnSide(wx, wy, wz, 0, -1);
+    const cPosZ = this.getWallContactOnSide(wx, wy, wz, 0, 1);
+    const cNegX = this.getWallContactOnSide(wx, wy, wz, -1, 0);
+    const cPosX = this.getWallContactOnSide(wx, wy, wz, 1, 0);
+
+    const floorRects: [number, number, number, number][] = [[0, 0, 1, 1]];
+    const hBaseboards: { zWall: number; inwardDir: 1 | -1; x0: number; x1: number }[] = [];
+    const vBaseboards: { xWall: number; inwardDir: 1 | -1; z0: number; z1: number }[] = [];
+
+    if (cNegZ.extGap > 0.01) {
+      floorRects.push([cNegZ.extSpanMin, -cNegZ.extGap, cNegZ.extSpanMax, 0]);
+    }
+    if (cPosZ.extGap > 0.01) {
+      floorRects.push([cPosZ.extSpanMin, 1, cPosZ.extSpanMax, 1 + cPosZ.extGap]);
+    }
+    if (cNegX.extGap > 0.01) {
+      floorRects.push([-cNegX.extGap, cNegX.extSpanMin, 0, cNegX.extSpanMax]);
+    }
+    if (cPosX.extGap > 0.01) {
+      floorRects.push([1, cPosX.extSpanMin, 1 + cPosX.extGap, cPosX.extSpanMax]);
+    }
+
+    for (const s of cNegZ.wallSegs) {
+      if (!s.isOpening) hBaseboards.push({ zWall: s.pos, inwardDir: 1, x0: s.min, x1: s.max });
+    }
+    for (const sw of cNegZ.sideWalls) {
+      vBaseboards.push({ xWall: sw.axisPos, inwardDir: sw.inwardDir, z0: sw.alongMin, z1: sw.alongMax });
+    }
+
+    for (const s of cPosZ.wallSegs) {
+      if (!s.isOpening) hBaseboards.push({ zWall: s.pos, inwardDir: -1, x0: s.min, x1: s.max });
+    }
+    for (const sw of cPosZ.sideWalls) {
+      vBaseboards.push({ xWall: sw.axisPos, inwardDir: sw.inwardDir, z0: sw.alongMin, z1: sw.alongMax });
+    }
+
+    for (const s of cNegX.wallSegs) {
+      if (!s.isOpening) vBaseboards.push({ xWall: s.pos, inwardDir: 1, z0: s.min, z1: s.max });
+    }
+    for (const sw of cNegX.sideWalls) {
+      hBaseboards.push({ zWall: sw.axisPos, inwardDir: sw.inwardDir, x0: sw.alongMin, x1: sw.alongMax });
+    }
+
+    for (const s of cPosX.wallSegs) {
+      if (!s.isOpening) vBaseboards.push({ xWall: s.pos, inwardDir: -1, z0: s.min, z1: s.max });
+    }
+    for (const sw of cPosX.sideWalls) {
+      hBaseboards.push({ zWall: sw.axisPos, inwardDir: sw.inwardDir, x0: sw.alongMin, x1: sw.alongMax });
+    }
+
+    // Check the 4 diagonal corner pockets when adjacent side strips meet at a corner
+    const corners: Array<{
+      sx: -1 | 1;
+      sz: -1 | 1;
+      hasX: boolean;
+      hasZ: boolean;
+      extX: number;
+      extZ: number;
+    }> = [
+      {
+        sx: -1,
+        sz: -1,
+        hasX: cNegX.extGap > 0.01 && cNegX.extSpanMin <= 0.01,
+        hasZ: cNegZ.extGap > 0.01 && cNegZ.extSpanMin <= 0.01,
+        extX: cNegX.extGap,
+        extZ: cNegZ.extGap,
+      },
+      {
+        sx: 1,
+        sz: -1,
+        hasX: cPosX.extGap > 0.01 && cPosX.extSpanMin <= 0.01,
+        hasZ: cNegZ.extGap > 0.01 && cNegZ.extSpanMax >= 0.99,
+        extX: cPosX.extGap,
+        extZ: cNegZ.extGap,
+      },
+      {
+        sx: -1,
+        sz: 1,
+        hasX: cNegX.extGap > 0.01 && cNegX.extSpanMax >= 0.99,
+        hasZ: cPosZ.extGap > 0.01 && cPosZ.extSpanMin <= 0.01,
+        extX: cNegX.extGap,
+        extZ: cPosZ.extGap,
+      },
+      {
+        sx: 1,
+        sz: 1,
+        hasX: cPosX.extGap > 0.01 && cPosX.extSpanMax >= 0.99,
+        hasZ: cPosZ.extGap > 0.01 && cPosZ.extSpanMax >= 0.99,
+        extX: cPosX.extGap,
+        extZ: cPosZ.extGap,
+      },
+    ];
+
+    for (const cn of corners) {
+      if (!cn.hasX && !cn.hasZ) continue;
+      const extX = cn.hasX ? cn.extX : 0;
+      const extZ = cn.hasZ ? cn.extZ : 0;
+      const x0 = cn.sx < 0 ? -extX : 1;
+      const x1 = cn.sx < 0 ? 0 : 1 + extX;
+      const z0 = cn.sz < 0 ? -extZ : 1;
+      const z1 = cn.sz < 0 ? 0 : 1 + extZ;
+
+      if (cn.hasX && cn.hasZ) {
+        const cs = this.getCornerCeramicState(wx, wy, wz, cn.sx, cn.sz, extX, extZ);
+        if (cs.openPocket) {
+          floorRects.push([x0, z0, x1, z1]);
+          if (!cs.isOpening) {
+            hBaseboards.push({
+              zWall: cn.sz < 0 ? z0 : z1,
+              inwardDir: cn.sz < 0 ? 1 : -1,
+              x0,
+              x1,
+            });
+            vBaseboards.push({
+              xWall: cn.sx < 0 ? x0 : x1,
+              inwardDir: cn.sx < 0 ? 1 : -1,
+              z0,
+              z1,
+            });
+          }
+        } else {
+          if (cs.blockedTouchesZFace) {
+            hBaseboards.push({
+              zWall: cn.sz < 0 ? 0 : 1,
+              inwardDir: cn.sz < 0 ? 1 : -1,
+              x0,
+              x1,
+            });
+          }
+          if (cs.blockedTouchesXFace) {
+            vBaseboards.push({
+              xWall: cn.sx < 0 ? 0 : 1,
+              inwardDir: cn.sx < 0 ? 1 : -1,
+              z0,
+              z1,
+            });
+          }
+        }
+      } else if (cn.hasX) {
+        const cs = this.getCornerCeramicState(wx, wy, wz, cn.sx, cn.sz, extX, 0.24);
+        if (cs.blockedTouchesZFace) {
+          hBaseboards.push({
+            zWall: cn.sz < 0 ? 0 : 1,
+            inwardDir: cn.sz < 0 ? 1 : -1,
+            x0,
+            x1,
+          });
+        }
+      } else if (cn.hasZ) {
+        const cs = this.getCornerCeramicState(wx, wy, wz, cn.sx, cn.sz, 0.24, extZ);
+        if (cs.blockedTouchesXFace) {
+          vBaseboards.push({
+            xWall: cn.sx < 0 ? 0 : 1,
+            inwardDir: cn.sx < 0 ? 1 : -1,
+            z0,
+            z1,
+          });
+        }
+      }
+    }
+
+    // Check if floorRects form a single seamless bounding rectangle
+    let minX = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxZ = -Infinity;
+    let totalArea = 0;
+    for (const [rx0, rz0, rx1, rz1] of floorRects) {
+      if (rx0 < minX) minX = rx0;
+      if (rz0 < minZ) minZ = rz0;
+      if (rx1 > maxX) maxX = rx1;
+      if (rz1 > maxZ) maxZ = rz1;
+      totalArea += (rx1 - rx0) * (rz1 - rz0);
+    }
+    const bboxArea = (maxX - minX) * (maxZ - minZ);
+    const mergedSingleRect: [number, number, number, number] | null =
+      Math.abs(bboxArea - totalArea) < 1e-4 ? [minX, minZ, maxX, maxZ] : null;
+
+    return { floorRects, mergedSingleRect, hBaseboards, vBaseboards };
+  }
+
+  private emitSleekBaseboards(
+    buf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number,
+    hBaseboards: { zWall: number; inwardDir: 1 | -1; x0: number; x1: number }[],
+    vBaseboards: { xWall: number; inwardDir: 1 | -1; z0: number; z1: number }[],
+    tileFaces: BoxFaceUVs,
+    groutFaces: BoxFaceUVs,
+    perMeterCount: 2 | 3
+  ): void {
+    const BASE_H = 0.172;
+    const GROUT_H = 0.175;
+    const BASE_T = 0.014;
+    const GROUT_T = 0.009;
+    const JOINT_HALF = perMeterCount === 3 ? 0.007 : 0.011;
+
+    const buildSegs = (start: number, end: number): [number, number][] => {
+      const segs: [number, number][] = [];
+      const kMin = Math.floor(start * perMeterCount + 1e-5);
+      const kMax = Math.floor(end * perMeterCount - 1e-5);
+      for (let k = kMin; k <= kMax; k++) {
+        const s0 = Math.max(start, k / perMeterCount + JOINT_HALF);
+        const s1 = Math.min(end, (k + 1) / perMeterCount - JOINT_HALF);
+        if (s1 - s0 > 0.025) {
+          segs.push([s0, s1]);
+        }
+      }
+      return segs;
+    };
+
+    for (const hb of hBaseboards) {
+      let xStart = hb.x0;
+      let xEnd = hb.x1;
+      for (const vb of vBaseboards) {
+        if (vb.z0 <= hb.zWall + 0.02 && vb.z1 >= hb.zWall - 0.02) {
+          if (Math.abs(vb.xWall - xStart) < 0.02 && vb.inwardDir === 1) {
+            xStart += BASE_T;
+          }
+          if (Math.abs(vb.xWall - xEnd) < 0.02 && vb.inwardDir === -1) {
+            xEnd -= BASE_T;
+          }
+        }
+      }
+      if (xEnd - xStart <= 0.025) continue;
+
+      const zG0 = hb.inwardDir === 1 ? hb.zWall : hb.zWall - GROUT_T;
+      const zG1 = hb.inwardDir === 1 ? hb.zWall + GROUT_T : hb.zWall;
+      emitSubBox(buf, wx, wy, wz, 0, xStart, 0.082, zG0, xEnd, GROUT_H, zG1, groutFaces, false, 0.96);
+
+      const zB0 = hb.inwardDir === 1 ? hb.zWall : hb.zWall - BASE_T;
+      const zB1 = hb.inwardDir === 1 ? hb.zWall + BASE_T : hb.zWall;
+      const segs = buildSegs(xStart, xEnd);
+      for (let i = 0; i < segs.length; i++) {
+        const [cx0, cx1] = segs[i];
+        const shade = perMeterCount === 3 ? 0.95 + hash2D(wx * 3 + i, wz, 513) * 0.05 : 1.0;
+        emitSubBox(buf, wx, wy, wz, 0, cx0, 0.082, zB0, cx1, BASE_H, zB1, tileFaces, false, shade);
+      }
+    }
+
+    for (const vb of vBaseboards) {
+      const zStart = vb.z0;
+      const zEnd = vb.z1;
+      if (zEnd - zStart <= 0.025) continue;
+
+      const xG0 = vb.inwardDir === 1 ? vb.xWall : vb.xWall - GROUT_T;
+      const xG1 = vb.inwardDir === 1 ? vb.xWall + GROUT_T : vb.xWall;
+      emitSubBox(buf, wx, wy, wz, 0, xG0, 0.082, zStart, xG1, GROUT_H, zEnd, groutFaces, false, 0.96);
+
+      const xB0 = vb.inwardDir === 1 ? vb.xWall : vb.xWall - BASE_T;
+      const xB1 = vb.inwardDir === 1 ? vb.xWall + BASE_T : vb.xWall;
+      const segs = buildSegs(zStart, zEnd);
+      for (let i = 0; i < segs.length; i++) {
+        const [cz0, cz1] = segs[i];
+        const shade = perMeterCount === 3 ? 0.95 + hash2D(wx, wz * 3 + i, 521) * 0.05 : 1.0;
+        emitSubBox(buf, wx, wy, wz, 0, xB0, 0.082, cz0, xB1, BASE_H, cz1, tileFaces, false, shade);
+      }
+    }
+  }
+
   /**
-   * Exact 3D DDA Voxel Raycast (Amanatides & Woo)
+   * Emits white porcelain floor tiles over a cementitious grout bed ("massa de divisão")
+   * plus sleek, flush rectangular ceramic wall baseboards ("rodapé") strictly against valid wall faces.
+   */
+  private emitCeramicFloorAndBaseboard(
+    buf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number
+  ): void {
+    const ceramicFaces = this.makeUniformFaces(TileIndex.CERAMIC_WHITE);
+    const groutFaces = this.makeUniformFaces(TileIndex.CERAMIC_GROUT);
+    const plan = this.buildCeramicFloorAndBaseboardPlan(wx, wy, wz);
+    const activeRects = plan.mergedSingleRect ? [plan.mergedSingleRect] : plan.floorRects;
+
+    const buildTileSegs = (start: number, end: number): [number, number][] => {
+      const segs: [number, number][] = [];
+      const kMin = Math.floor(start * 2 + 1e-5);
+      const kMax = Math.floor(end * 2 - 1e-5);
+      for (let k = kMin; k <= kMax; k++) {
+        const t0 = Math.max(start, k * 0.5 + 0.018);
+        const t1 = Math.min(end, (k + 1) * 0.5 - 0.018);
+        if (t1 - t0 > 0.03) {
+          segs.push([t0, t1]);
+        }
+      }
+      return segs;
+    };
+
+    // 1 & 2. Grout mortar bed + 2x2 white porcelain floor plaques clipped strictly to valid floor rects
+    for (const [rx0, rz0, rx1, rz1] of activeRects) {
+      if (rx1 - rx0 <= 0.01 || rz1 - rz0 <= 0.01) continue;
+      emitSubBox(buf, wx, wy, wz, 0, rx0, 0.0, rz0, rx1, 0.076, rz1, groutFaces, false, 0.96);
+
+      const xSegs = buildTileSegs(rx0, rx1);
+      const zSegs = buildTileSegs(rz0, rz1);
+      for (const [tx0, tx1] of xSegs) {
+        for (const [tz0, tz1] of zSegs) {
+          emitSubBox(buf, wx, wy, wz, 0, tx0, 0.074, tz0, tx1, 0.082, tz1, ceramicFaces, false, 1.0);
+        }
+      }
+    }
+
+    // 3. Sleek wall-flush baseboards ("rodapé")
+    this.emitSleekBaseboards(buf, wx, wy, wz, plan.hBaseboards, plan.vBaseboards, ceramicFaces, groutFaces, 2);
+  }
+
+  private clipPolyHalfPlane(
+    poly: [number, number][],
+    axis: 'x' | 'z',
+    limit: number,
+    keepGreater: boolean
+  ): [number, number][] {
+    if (poly.length === 0) return [];
+    const out: [number, number][] = [];
+    const isInside = (p: [number, number]): boolean => {
+      const val = axis === 'x' ? p[0] : p[1];
+      return keepGreater ? val >= limit - 1e-6 : val <= limit + 1e-6;
+    };
+    const intersect = (a: [number, number], b: [number, number]): [number, number] => {
+      const va = axis === 'x' ? a[0] : a[1];
+      const vb = axis === 'x' ? b[0] : b[1];
+      const denom = vb - va;
+      const t = Math.abs(denom) < 1e-9 ? 0 : (limit - va) / denom;
+      return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    };
+
+    let prev = poly[poly.length - 1];
+    let prevIn = isInside(prev);
+    for (const curr of poly) {
+      const currIn = isInside(curr);
+      if (currIn) {
+        if (!prevIn) out.push(intersect(prev, curr));
+        out.push(curr);
+      } else if (prevIn) {
+        out.push(intersect(prev, curr));
+      }
+      prev = curr;
+      prevIn = currIn;
+    }
+    return out;
+  }
+
+  /**
+   * Emits 45°-rotated standing-on-tip marbled porcelain diamond tiles over dark charcoal
+   * cementitious grout ("massa de divisão") that seamlessly complete whole diamonds across
+   * adjacent blocks, plus sleek wall-flush baseboards ("rodapé").
+   */
+  private emitDiagonalCeramicFloorAndBaseboard(
+    buf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number
+  ): void {
+    const marbleFaces = this.makeUniformFaces(TileIndex.CERAMIC_MARBLE);
+    const groutFaces = this.makeUniformFaces(TileIndex.CERAMIC_GROUT_DARK);
+    const [tu0, tv0, tu1, tv1] = getTileUVBounds(TileIndex.CERAMIC_MARBLE);
+    const uSpan = tu1 - tu0;
+    const vSpan = tv1 - tv0;
+
+    const adjNegX = this.getBlock(wx - 1, wy, wz) === BlockId.DIAGONAL_CERAMIC;
+    const adjPosX = this.getBlock(wx + 1, wy, wz) === BlockId.DIAGONAL_CERAMIC;
+    const adjNegZ = this.getBlock(wx, wy, wz - 1) === BlockId.DIAGONAL_CERAMIC;
+    const adjPosZ = this.getBlock(wx, wy, wz + 1) === BlockId.DIAGONAL_CERAMIC;
+
+    const plan = this.buildCeramicFloorAndBaseboardPlan(wx, wy, wz);
+    const activeRects = plan.mergedSingleRect ? [plan.mergedSingleRect] : plan.floorRects;
+
+    const S = 0.5;
+    const G = 0.019; // ~2.7cm crisp charcoal grout joint between diamonds
+    const yGrout = 0.076;
+    const yBot = 0.074;
+    const yTop = 0.082;
+
+    for (let rIdx = 0; rIdx < activeRects.length; rIdx++) {
+      const [rx0, rz0, rx1, rz1] = activeRects[rIdx];
+      if (rx1 - rx0 <= 0.01 || rz1 - rz0 <= 0.01) continue;
+
+      // 1. Continuous cementitious mortar / grout bed filling all joints between diamonds
+      emitSubBox(buf, wx, wy, wz, 0, rx0, 0.0, rz0, rx1, yGrout, rz1, groutFaces, false, 0.98);
+
+      // 2. 45-degree rotated diamond porcelain plaques aligned in world diagonal (u, v) space
+      const uMin = rx0 + rz0;
+      const uMax = rx1 + rz1;
+      const vMin = rx0 - rz1;
+      const vMax = rx1 - rz0;
+      const iuStart = Math.floor(uMin / S) - 1;
+      const iuEnd = Math.floor(uMax / S) + 1;
+      const ivStart = Math.floor(vMin / S) - 1;
+      const ivEnd = Math.floor(vMax / S) + 1;
+
+      for (let iu = iuStart; iu <= iuEnd; iu++) {
+        const u0 = iu * S + G;
+        const u1 = (iu + 1) * S - G;
+        const iuWorld = (wx + wz) * 2 + iu;
+        for (let iv = ivStart; iv <= ivEnd; iv++) {
+          const v0 = iv * S + G;
+          const v1 = (iv + 1) * S - G;
+          const ivWorld = (wx - wz) * 2 + iv;
+
+          let poly: [number, number][] = [
+            [(u0 + v0) * 0.5, (u0 - v0) * 0.5],
+            [(u0 + v1) * 0.5, (u0 - v1) * 0.5],
+            [(u1 + v1) * 0.5, (u1 - v1) * 0.5],
+            [(u1 + v0) * 0.5, (u1 - v0) * 0.5],
+          ];
+
+          poly = this.clipPolyHalfPlane(poly, 'x', rx0, true);
+          poly = this.clipPolyHalfPlane(poly, 'x', rx1, false);
+          poly = this.clipPolyHalfPlane(poly, 'z', rz0, true);
+          poly = this.clipPolyHalfPlane(poly, 'z', rz1, false);
+
+          if (poly.length < 3) continue;
+
+          const cleaned: [number, number][] = [];
+          for (const p of poly) {
+            const prev = cleaned[cleaned.length - 1];
+            if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-4) {
+              cleaned.push(p);
+            }
+          }
+          if (
+            cleaned.length >= 3 &&
+            Math.hypot(cleaned[0][0] - cleaned[cleaned.length - 1][0], cleaned[0][1] - cleaned[cleaned.length - 1][1]) <=
+              1e-4
+          ) {
+            cleaned.pop();
+          }
+          if (cleaned.length < 3) continue;
+
+          let area2 = 0;
+          for (let i = 0; i < cleaned.length; i++) {
+            const [ax, az] = cleaned[i];
+            const [bx, bz] = cleaned[(i + 1) % cleaned.length];
+            area2 += ax * bz - bx * az;
+          }
+          if (Math.abs(area2) < 1e-5) continue;
+          if (area2 < 0) cleaned.reverse();
+
+          const tileShade = 0.945 + hash2D(iuWorld, ivWorld, 771) * 0.055;
+          const flipU = (iuWorld & 1) !== 0;
+          const flipV = (ivWorld & 1) !== 0;
+          const invDSpanU = 1 / (u1 - u0);
+          const invDSpanV = 1 / (v1 - v0);
+
+          const topBase = buf.pos.length / 3;
+          for (const [lx, lz] of cleaned) {
+            const uCoord = lx + lz;
+            const vCoord = lx - lz;
+            let fu = Math.max(0, Math.min(1, (uCoord - u0) * invDSpanU));
+            let fv = Math.max(0, Math.min(1, (vCoord - v0) * invDSpanV));
+            if (flipU) fu = 1 - fu;
+            if (flipV) fv = 1 - fv;
+
+            buf.pos.push(wx + lx, wy + yTop, wz + lz);
+            buf.norm.push(0, 1, 0);
+            buf.uv.push(tu0 + uSpan * fu, tv0 + vSpan * fv);
+            buf.col.push(tileShade, tileShade, tileShade, 1);
+          }
+          for (let i = 1; i < cleaned.length - 1; i++) {
+            buf.idx.push(topBase, topBase + i, topBase + i + 1);
+          }
+
+          for (let i = 0; i < cleaned.length; i++) {
+            const [ax, az] = cleaned[i];
+            const [bx, bz] = cleaned[(i + 1) % cleaned.length];
+            const edgeLen = Math.hypot(bx - ax, bz - az);
+            if (edgeLen < 1e-4) continue;
+
+            // Suppress vertical thickness faces along shared neighbor block borders or internal multi-rect seams
+            if (adjNegX && Math.abs(ax) < 1e-4 && Math.abs(bx) < 1e-4) continue;
+            if (adjPosX && Math.abs(ax - 1) < 1e-4 && Math.abs(bx - 1) < 1e-4) continue;
+            if (adjNegZ && Math.abs(az) < 1e-4 && Math.abs(bz) < 1e-4) continue;
+            if (adjPosZ && Math.abs(az - 1) < 1e-4 && Math.abs(bz - 1) < 1e-4) continue;
+            if (activeRects.length > 1) {
+              const midX = (ax + bx) * 0.5;
+              const midZ = (az + bz) * 0.5;
+              const sharedInternal = activeRects.some((o, oIdx) => {
+                if (oIdx === rIdx) return false;
+                if (Math.abs(ax - bx) < 1e-4) {
+                  return (
+                    (Math.abs(ax - o[0]) < 1e-4 || Math.abs(ax - o[2]) < 1e-4) &&
+                    midZ >= o[1] - 1e-4 &&
+                    midZ <= o[3] + 1e-4
+                  );
+                }
+                if (Math.abs(az - bz) < 1e-4) {
+                  return (
+                    (Math.abs(az - o[1]) < 1e-4 || Math.abs(az - o[3]) < 1e-4) &&
+                    midX >= o[0] - 1e-4 &&
+                    midX <= o[2] + 1e-4
+                  );
+                }
+                return false;
+              });
+              if (sharedInternal) continue;
+            }
+
+            const nx = (bz - az) / edgeLen;
+            const nz = -(bx - ax) / edgeLen;
+            const dirShade = (Math.abs(nz) > Math.abs(nx) ? (nz < 0 ? 0.94 : 0.91) : 0.87) * tileShade;
+            const uLen = Math.min(1, edgeLen);
+
+            const eBase = buf.pos.length / 3;
+            buf.pos.push(
+              wx + ax, wy + yBot, wz + az,
+              wx + ax, wy + yTop, wz + az,
+              wx + bx, wy + yTop, wz + bz,
+              wx + bx, wy + yBot, wz + bz
+            );
+            for (let v = 0; v < 4; v++) {
+              buf.norm.push(nx, 0, nz);
+              buf.col.push(dirShade, dirShade, dirShade, 1);
+            }
+            buf.uv.push(
+              tu0, tv0,
+              tu0, tv0 + vSpan * 0.04,
+              tu0 + uSpan * uLen, tv0 + vSpan * 0.04,
+              tu0 + uSpan * uLen, tv0
+            );
+            buf.idx.push(eBase, eBase + 3, eBase + 2, eBase, eBase + 2, eBase + 1);
+          }
+        }
+      }
+    }
+
+    // 3. Sleek wall-flush baseboards ("rodapé")
+    this.emitSleekBaseboards(buf, wx, wy, wz, plan.hBaseboards, plan.vBaseboards, marbleFaces, groutFaces, 3);
+  }
+
+  private intersectRayAABB(
+    ox: number,
+    oy: number,
+    oz: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    box: AABB
+  ): { t: number; nx: number; ny: number; nz: number } | null {
+    let tmin = -Infinity;
+    let tmax = Infinity;
+    let hitNx = 0;
+    let hitNy = 0;
+    let hitNz = 0;
+
+    // X slab
+    if (Math.abs(rx) < 1e-8) {
+      if (ox < box.minX || ox > box.maxX) return null;
+    } else {
+      const invX = 1 / rx;
+      let t1 = (box.minX - ox) * invX;
+      let t2 = (box.maxX - ox) * invX;
+      let nSign = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        nSign = 1;
+      }
+      if (t1 > tmin) {
+        tmin = t1;
+        hitNx = nSign;
+        hitNy = 0;
+        hitNz = 0;
+      }
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) return null;
+    }
+
+    // Y slab
+    if (Math.abs(ry) < 1e-8) {
+      if (oy < box.minY || oy > box.maxY) return null;
+    } else {
+      const invY = 1 / ry;
+      let t1 = (box.minY - oy) * invY;
+      let t2 = (box.maxY - oy) * invY;
+      let nSign = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        nSign = 1;
+      }
+      if (t1 > tmin) {
+        tmin = t1;
+        hitNx = 0;
+        hitNy = nSign;
+        hitNz = 0;
+      }
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) return null;
+    }
+
+    // Z slab
+    if (Math.abs(rz) < 1e-8) {
+      if (oz < box.minZ || oz > box.maxZ) return null;
+    } else {
+      const invZ = 1 / rz;
+      let t1 = (box.minZ - oz) * invZ;
+      let t2 = (box.maxZ - oz) * invZ;
+      let nSign = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        nSign = 1;
+      }
+      if (t1 > tmin) {
+        tmin = t1;
+        hitNx = 0;
+        hitNy = 0;
+        hitNz = nSign;
+      }
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) return null;
+    }
+
+    if (tmax < 0 || tmin < 0) return null;
+    return { t: tmin, nx: hitNx, ny: hitNy, nz: hitNz };
+  }
+
+  private intersectRayTriangle(
+    ox: number,
+    oy: number,
+    oz: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number]
+  ): number | null {
+    const e1x = b[0] - a[0];
+    const e1y = b[1] - a[1];
+    const e1z = b[2] - a[2];
+    const e2x = c[0] - a[0];
+    const e2y = c[1] - a[1];
+    const e2z = c[2] - a[2];
+
+    const px = ry * e2z - rz * e2y;
+    const py = rz * e2x - rx * e2z;
+    const pz = rx * e2y - ry * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (Math.abs(det) < 1e-7) return null;
+
+    const invDet = 1 / det;
+    const tx = ox - a[0];
+    const ty = oy - a[1];
+    const tz = oz - a[2];
+    const u = (tx * px + ty * py + tz * pz) * invDet;
+    if (u < -1e-4 || u > 1 + 1e-4) return null;
+
+    const qx = ty * e1z - tz * e1y;
+    const qy = tz * e1x - tx * e1z;
+    const qz = tx * e1y - ty * e1x;
+    const v = (rx * qx + ry * qy + rz * qz) * invDet;
+    if (v < -1e-4 || u + v > 1 + 1e-4) return null;
+
+    const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+    return t >= 0 ? t : null;
+  }
+
+  private intersectRayMeshFacets(
+    ox: number,
+    oy: number,
+    oz: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    bx: number,
+    by: number,
+    bz: number,
+    rot: BlockRotation,
+    facets: {
+      pts: [number, number, number][];
+      normal: [number, number, number];
+    }[]
+  ): { t: number; nx: number; ny: number; nz: number } | null {
+    let bestT = Infinity;
+    let bestN: [number, number, number] | null = null;
+
+    for (const facet of facets) {
+      const worldPts: [number, number, number][] = facet.pts.map(([px, py, pz]) => {
+        const [lx, ly, lz] = rotateLocalPoint(px, py, pz, rot);
+        return [bx + lx, by + ly, bz + lz];
+      });
+      const [wnx, wny, wnz] = rotateLocalDir(facet.normal[0], facet.normal[1], facet.normal[2], rot);
+      // Back-face cull against ray direction so clicking front never hits inside face
+      if (wnx * rx + wny * ry + wnz * rz > 0.01) continue;
+
+      for (let i = 1; i + 1 < worldPts.length; i++) {
+        const t = this.intersectRayTriangle(ox, oy, oz, rx, ry, rz, worldPts[0], worldPts[i], worldPts[i + 1]);
+        if (t !== null && t < bestT) {
+          bestT = t;
+          bestN = [wnx, wny, wnz];
+        }
+      }
+    }
+
+    if (bestN === null) return null;
+    return { t: bestT, nx: bestN[0], ny: bestN[1], nz: bestN[2] };
+  }
+
+  private intersectRayNonFullBlock(
+    ox: number,
+    oy: number,
+    oz: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    bx: number,
+    by: number,
+    bz: number,
+    shape: typeof BlockShape[keyof typeof BlockShape],
+    rot: BlockRotation,
+    special?: 'door' | 'window' | 'ceramic'
+  ): { t: number; nx: number; ny: number; nz: number } | null {
+    const invSqrt2 = Math.SQRT1_2;
+    if (!special && shape === BlockShape.RAMP) {
+      return this.intersectRayMeshFacets(ox, oy, oz, rx, ry, rz, bx, by, bz, rot, [
+        { pts: [[0, 0, 0], [0, 1, 1], [1, 1, 1], [1, 0, 0]], normal: [0, invSqrt2, -invSqrt2] },
+        { pts: [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]], normal: [0, -1, 0] },
+        { pts: [[1, 0, 1], [1, 1, 1], [0, 1, 1], [0, 0, 1]], normal: [0, 0, 1] },
+        { pts: [[1, 0, 0], [1, 1, 1], [1, 0, 1]], normal: [1, 0, 0] },
+        { pts: [[0, 0, 1], [0, 1, 1], [0, 0, 0]], normal: [-1, 0, 0] },
+      ]);
+    }
+    if (!special && shape === BlockShape.THIN_RAMP) {
+      const T = 0.22;
+      const H = 0.78;
+      return this.intersectRayMeshFacets(ox, oy, oz, rx, ry, rz, bx, by, bz, rot, [
+        { pts: [[0, 0, 0], [0, 1, 1], [1, 1, 1], [1, 0, 0]], normal: [0, invSqrt2, -invSqrt2] },
+        { pts: [[1, 0, T], [1, H, 1], [0, H, 1], [0, 0, T]], normal: [0, -invSqrt2, invSqrt2] },
+        { pts: [[0, 0, T], [0, 0, 0], [1, 0, 0], [1, 0, T]], normal: [0, -1, 0] },
+        { pts: [[1, H, 1], [1, 1, 1], [0, 1, 1], [0, H, 1]], normal: [0, 0, 1] },
+        { pts: [[1, 0, 0], [1, 1, 1], [1, H, 1], [1, 0, T]], normal: [1, 0, 0] },
+        { pts: [[0, 0, T], [0, H, 1], [0, 1, 1], [0, 0, 0]], normal: [-1, 0, 0] },
+      ]);
+    }
+    if (!special && shape === BlockShape.CORNER_RAMP) {
+      return this.intersectRayMeshFacets(ox, oy, oz, rx, ry, rz, bx, by, bz, rot, [
+        { pts: [[0, 0, 0], [1, 1, 1], [1, 0, 0]], normal: [0, invSqrt2, -invSqrt2] },
+        { pts: [[0, 0, 1], [1, 1, 1], [0, 0, 0]], normal: [-invSqrt2, invSqrt2, 0] },
+        { pts: [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]], normal: [0, -1, 0] },
+        { pts: [[1, 0, 1], [1, 1, 1], [0, 0, 1]], normal: [0, 0, 1] },
+        { pts: [[1, 0, 0], [1, 1, 1], [1, 0, 1]], normal: [1, 0, 0] },
+      ]);
+    }
+
+    const boxes: AABB[] =
+      !special && shape === BlockShape.PILLAR
+        ? [
+            { minX: bx + 0.22, minY: by, minZ: bz + 0.22, maxX: bx + 0.78, maxY: by + 0.12, maxZ: bz + 0.78 },
+            { minX: bx + 0.30, minY: by + 0.12, minZ: bz + 0.30, maxX: bx + 0.70, maxY: by + 0.88, maxZ: bz + 0.70 },
+            { minX: bx + 0.22, minY: by + 0.88, minZ: bz + 0.22, maxX: bx + 0.78, maxY: by + 1.0, maxZ: bz + 0.78 },
+          ]
+        : this.getBlockColliders(bx, by, bz);
+
+    let best: { t: number; nx: number; ny: number; nz: number } | null = null;
+    for (const box of boxes) {
+      const res = this.intersectRayAABB(ox, oy, oz, rx, ry, rz, box);
+      if (res && (!best || res.t < best.t)) {
+        best = res;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Exact 3D DDA Voxel Raycast (Amanatides & Woo) with sub-part precision for sculpted blocks & thin ramps.
    */
   public raycast(
     ox: number,
@@ -1756,9 +3099,42 @@ export class VoxelWorld {
 
     for (let i = 0; i < 64; i++) {
       if (by >= 0 && by < WORLD_SIZE_Y) {
-        const id = this.getBlock(bx, by, bz);
-        if (id !== BlockId.AIR) {
-          return { hit: true, bx, by, bz, nx, ny, nz, blockId: id, distance: dist };
+        const st = this.getBlockState(bx, by, bz);
+        if (st.id !== BlockId.AIR) {
+          const def = BLOCKS[st.id];
+          if (st.shape === BlockShape.FULL && !def.specialShape) {
+            return { hit: true, bx, by, bz, nx, ny, nz, blockId: st.id, distance: dist };
+          }
+          const subHit = this.intersectRayNonFullBlock(
+            ox, oy, oz, rx, ry, rz,
+            bx, by, bz, st.shape, st.rot, def.specialShape
+          );
+          if (subHit && subHit.t <= maxDistance) {
+            const ax = Math.abs(subHit.nx);
+            const ay = Math.abs(subHit.ny);
+            const az = Math.abs(subHit.nz);
+            let cnx = 0;
+            let cny = 0;
+            let cnz = 0;
+            if (ay >= ax && ay >= az) {
+              cny = subHit.ny >= 0 ? 1 : -1;
+            } else if (az >= ax) {
+              cnz = subHit.nz >= 0 ? 1 : -1;
+            } else {
+              cnx = subHit.nx >= 0 ? 1 : -1;
+            }
+            return {
+              hit: true,
+              bx,
+              by,
+              bz,
+              nx: cnx,
+              ny: cny,
+              nz: cnz,
+              blockId: st.id,
+              distance: subHit.t,
+            };
+          }
         }
       }
 
@@ -1814,10 +3190,12 @@ export class VoxelWorld {
       chunk.opaqueMesh?.dispose();
       chunk.cutoutMesh?.dispose();
       chunk.transparentMesh?.dispose();
+      chunk.grassMesh?.dispose();
     }
     this.chunks.clear();
     this.deltas.clear();
     this.metaDeltas.clear();
+    this.faceFinishes.clear();
     this.chunkDeltaIndex.clear();
     this.chunkMetaIndex.clear();
     this.modifiedCount = 0;
@@ -1854,10 +3232,15 @@ export class VoxelWorld {
       for (const [k, v] of this.metaDeltas) {
         if (v !== 0) metaEntries[k] = v;
       }
+      const finishEntries: Record<string, BlockFaceFinishes> = {};
+      for (const [k, v] of this.faceFinishes) {
+        finishEntries[k] = v;
+      }
       const payload = JSON.stringify({
         seed: this.seed,
         deltas: deltaEntries,
         metaDeltas: metaEntries,
+        faceFinishes: finishEntries,
         player: this.pendingPlayerState ?? this.savedPlayer,
       });
       localStorage.setItem(STORAGE_KEY, payload);
@@ -1874,6 +3257,7 @@ export class VoxelWorld {
         seed?: number;
         deltas?: Record<string, number>;
         metaDeltas?: Record<string, number>;
+        faceFinishes?: Record<string, BlockFaceFinishes>;
         player?: SavedPlayerState | null;
       };
       if (typeof parsed.seed === 'number') {
@@ -1905,7 +3289,14 @@ export class VoxelWorld {
           this.chunkMetaIndex.set(cKey, list);
         }
       }
-      this.modifiedCount = this.deltas.size + this.metaDeltas.size;
+      if (parsed.faceFinishes) {
+        for (const [bKey, val] of Object.entries(parsed.faceFinishes)) {
+          if (val && typeof val === 'object') {
+            this.faceFinishes.set(bKey, val);
+          }
+        }
+      }
+      this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
       if (parsed.player) {
         this.savedPlayer = parsed.player;
         this.pendingPlayerState = parsed.player;
@@ -1924,6 +3315,7 @@ export class VoxelWorld {
       chunk.opaqueMesh?.dispose();
       chunk.cutoutMesh?.dispose();
       chunk.transparentMesh?.dispose();
+      chunk.grassMesh?.dispose();
     }
     this.chunks.clear();
   }

@@ -29,6 +29,10 @@ export const BlockId = {
   WINDOW_FRAME: 27,
   CONCRETE_WHITE: 28,
   ROOF_TILES: 29,
+  TROWEL: 30,
+  PAINT_ROLLER: 31,
+  WHITE_CERAMIC: 32,
+  DIAGONAL_CERAMIC: 33,
 } as const;
 
 export type BlockIdType = (typeof BlockId)[keyof typeof BlockId];
@@ -72,6 +76,14 @@ export const TileIndex = {
   CONCRETE_WHITE: 35,
   ROOF_TILES: 36,
   BRASS_METAL: 37,
+  PLASTER: 38,
+  PLASTER_PAINT_BASE: 39,
+  TROWEL_ICON: 40,
+  PAINT_ROLLER_ICON: 41,
+  CERAMIC_WHITE: 42,
+  CERAMIC_GROUT: 43,
+  CERAMIC_MARBLE: 44,
+  CERAMIC_GROUT_DARK: 45,
 } as const;
 
 export type SoundMaterial = 'grass' | 'dirt' | 'stone' | 'wood' | 'glass' | 'leaves';
@@ -89,7 +101,7 @@ export interface BlockDefinition {
   emissive: boolean;
   interactive?: InteractiveType;
   isTool?: boolean;
-  specialShape?: 'door' | 'window';
+  specialShape?: 'door' | 'window' | 'ceramic';
   sculptable?: boolean;
   soundMaterial: SoundMaterial;
   particleColor: string;
@@ -549,21 +561,99 @@ export const BLOCKS: Record<BlockIdType, BlockDefinition> = {
       bottom: TileIndex.ROOF_TILES,
     },
   },
+  [BlockId.TROWEL]: {
+    id: BlockId.TROWEL,
+    name: 'Colher de Pedreiro',
+    category: 'Construção',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    alphaCutout: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'stone',
+    particleColor: '#cbd5e1',
+    faces: {
+      top: TileIndex.TROWEL_ICON,
+      side: TileIndex.TROWEL_ICON,
+      bottom: TileIndex.TROWEL_ICON,
+      front: TileIndex.TROWEL_ICON,
+    },
+  },
+  [BlockId.PAINT_ROLLER]: {
+    id: BlockId.PAINT_ROLLER,
+    name: 'Rolo de Pintura',
+    category: 'Construção',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    alphaCutout: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'wood',
+    particleColor: '#f8fafc',
+    faces: {
+      top: TileIndex.PAINT_ROLLER_ICON,
+      side: TileIndex.PAINT_ROLLER_ICON,
+      bottom: TileIndex.PAINT_ROLLER_ICON,
+      front: TileIndex.PAINT_ROLLER_ICON,
+    },
+  },
+  [BlockId.WHITE_CERAMIC]: {
+    id: BlockId.WHITE_CERAMIC,
+    name: 'Cerâmica Branca',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: false,
+    emissive: false,
+    specialShape: 'ceramic',
+    soundMaterial: 'stone',
+    particleColor: '#f1f5f9',
+    faces: {
+      top: TileIndex.CERAMIC_WHITE,
+      side: TileIndex.CERAMIC_WHITE,
+      bottom: TileIndex.CERAMIC_GROUT,
+      front: TileIndex.CERAMIC_WHITE,
+    },
+  },
+  [BlockId.DIAGONAL_CERAMIC]: {
+    id: BlockId.DIAGONAL_CERAMIC,
+    name: 'Cerâmica Diagonal',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: false,
+    emissive: false,
+    specialShape: 'ceramic',
+    soundMaterial: 'stone',
+    particleColor: '#e2e8f0',
+    faces: {
+      top: TileIndex.CERAMIC_MARBLE,
+      side: TileIndex.CERAMIC_MARBLE,
+      bottom: TileIndex.CERAMIC_GROUT_DARK,
+      front: TileIndex.CERAMIC_MARBLE,
+    },
+  },
 };
 
 export const DEFAULT_HOTBAR: BlockIdType[] = [
+  BlockId.BRICKS,
   BlockId.PLANKS,
-  BlockId.CONCRETE_WHITE,
+  BlockId.WHITE_CERAMIC,
+  BlockId.DIAGONAL_CERAMIC,
+  BlockId.TROWEL,
+  BlockId.PAINT_ROLLER,
+  BlockId.WINDOW_FRAME,
   BlockId.ROOF_TILES,
   BlockId.DOOR_WOOD,
-  BlockId.WINDOW_FRAME,
-  BlockId.BRICKS,
-  BlockId.LOG,
-  BlockId.CHEST,
-  BlockId.GLASS,
 ];
 
 export const PLACEABLE_BLOCKS: BlockIdType[] = [
+  BlockId.DIAGONAL_CERAMIC,
+  BlockId.WHITE_CERAMIC,
+  BlockId.TROWEL,
+  BlockId.PAINT_ROLLER,
   BlockId.DOOR_WOOD,
   BlockId.DOOR_MODERN,
   BlockId.WINDOW_FRAME,

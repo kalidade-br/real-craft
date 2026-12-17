@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Compass,
+  Eye,
+  EyeOff,
   Feather,
   Gamepad2,
   Maximize2,
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 import { ActiveStation, InteractiveBlockModal } from './components/InteractiveBlockModal';
 import { MobileHudControls } from './components/MobileHudControls';
+import { PAINT_PRESETS, PaintBar } from './components/PaintBar';
 import { RotationMode, ShapeBar } from './components/ShapeBar';
 import {
   BLOCKS,
@@ -60,6 +63,11 @@ interface SavedPrefs {
   muted: boolean;
   sculptShape: BlockShapeType;
   sculptRotationMode: RotationMode;
+  paintColor: string;
+  hudHidden?: boolean;
+  toolsMigratedV2?: boolean;
+  ceramicMigratedV3?: boolean;
+  diagonalCeramicMigratedV4?: boolean;
 }
 
 function loadPrefs(): SavedPrefs {
@@ -71,6 +79,11 @@ function loadPrefs(): SavedPrefs {
     muted: false,
     sculptShape: BlockShape.FULL,
     sculptRotationMode: 'auto',
+    paintColor: '#f8fafc',
+    hudHidden: false,
+    toolsMigratedV2: true,
+    ceramicMigratedV3: true,
+    diagonalCeramicMigratedV4: true,
   };
   try {
     const raw = localStorage.getItem(PREFS_STORAGE_KEY);
@@ -88,6 +101,50 @@ function loadPrefs(): SavedPrefs {
         ? (DEFAULT_HOTBAR.find((d) => !rawHotbar.includes(d)) ?? DEFAULT_HOTBAR[idx] ?? BlockId.PLANKS)
         : id
     );
+    let finalHotbar = validHotbar;
+    if (!parsed.toolsMigratedV2) {
+      finalHotbar = [...validHotbar];
+      if (!finalHotbar.includes(BlockId.TROWEL)) {
+        const targetIdx = finalHotbar[4] !== BlockId.PAINT_ROLLER ? 4 : 5;
+        finalHotbar[targetIdx] = BlockId.TROWEL;
+      }
+      if (!finalHotbar.includes(BlockId.PAINT_ROLLER)) {
+        const targetIdx = finalHotbar[5] !== BlockId.TROWEL ? 5 : 4;
+        finalHotbar[targetIdx] = BlockId.PAINT_ROLLER;
+      }
+    }
+    if (!parsed.ceramicMigratedV3 && !finalHotbar.includes(BlockId.WHITE_CERAMIC)) {
+      finalHotbar = [...finalHotbar];
+      if (finalHotbar[2] === BlockId.CONCRETE_WHITE) {
+        finalHotbar[2] = BlockId.WHITE_CERAMIC;
+        if (finalHotbar[8] === BlockId.LOG) {
+          finalHotbar[8] = BlockId.CONCRETE_WHITE;
+        }
+      } else {
+        finalHotbar[8] = BlockId.WHITE_CERAMIC;
+      }
+    }
+    if (!parsed.diagonalCeramicMigratedV4 && !finalHotbar.includes(BlockId.DIAGONAL_CERAMIC)) {
+      finalHotbar = [...finalHotbar];
+      if (finalHotbar[3] === BlockId.DOOR_WOOD) {
+        finalHotbar[3] = BlockId.DIAGONAL_CERAMIC;
+        if (
+          finalHotbar[8] !== BlockId.WHITE_CERAMIC &&
+          finalHotbar[8] !== BlockId.TROWEL &&
+          finalHotbar[8] !== BlockId.PAINT_ROLLER
+        ) {
+          finalHotbar[8] = BlockId.DOOR_WOOD;
+        }
+      } else if (
+        finalHotbar[8] !== BlockId.WHITE_CERAMIC &&
+        finalHotbar[8] !== BlockId.TROWEL &&
+        finalHotbar[8] !== BlockId.PAINT_ROLLER
+      ) {
+        finalHotbar[8] = BlockId.DIAGONAL_CERAMIC;
+      } else {
+        finalHotbar[3] = BlockId.DIAGONAL_CERAMIC;
+      }
+    }
     const validSlot =
       typeof parsed.activeSlot === 'number' && parsed.activeSlot >= 0 && parsed.activeSlot < 9
         ? Math.floor(parsed.activeSlot)
@@ -96,7 +153,7 @@ function loadPrefs(): SavedPrefs {
     const validTime: TimeOfDay =
       parsed.timeOfDay === 'sunset' || parsed.timeOfDay === 'night' ? parsed.timeOfDay : 'day';
     const validShape: BlockShapeType =
-      typeof parsed.sculptShape === 'number' && parsed.sculptShape >= 0 && parsed.sculptShape <= BlockShape.ROOF_RIDGE
+      typeof parsed.sculptShape === 'number' && parsed.sculptShape >= 0 && parsed.sculptShape <= BlockShape.THIN_RAMP
         ? (parsed.sculptShape as BlockShapeType)
         : defaults.sculptShape;
     const validRotMode: RotationMode =
@@ -106,14 +163,23 @@ function loadPrefs(): SavedPrefs {
       parsed.sculptRotationMode === 3
         ? parsed.sculptRotationMode
         : 'auto';
+    const validPaintColor =
+      typeof parsed.paintColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.paintColor)
+        ? parsed.paintColor
+        : defaults.paintColor;
     return {
       controlMode: validMode,
-      hotbar: validHotbar,
+      hotbar: finalHotbar,
       activeSlot: validSlot,
       timeOfDay: validTime,
       muted: Boolean(parsed.muted),
       sculptShape: validShape,
       sculptRotationMode: validRotMode,
+      paintColor: validPaintColor,
+      hudHidden: Boolean(parsed.hudHidden),
+      toolsMigratedV2: true,
+      ceramicMigratedV3: true,
+      diagonalCeramicMigratedV4: true,
     };
   } catch {
     return defaults;
@@ -149,6 +215,8 @@ export default function App() {
   const [sculptShape, setSculptShape] = useState<BlockShapeType>(initialPrefs.sculptShape);
   const [sculptRotationMode, setSculptRotationMode] = useState<RotationMode>(initialPrefs.sculptRotationMode);
   const [adjustMode, setAdjustMode] = useState(false);
+  const [paintColor, setPaintColor] = useState<string>(initialPrefs.paintColor);
+  const [hudHidden, setHudHidden] = useState<boolean>(Boolean(initialPrefs.hudHidden));
   const toastTimerRef = useRef<number | null>(null);
 
   const activeBlockId = hotbar[activeSlot];
@@ -178,12 +246,17 @@ export default function App() {
         muted,
         sculptShape,
         sculptRotationMode,
+        paintColor,
+        hudHidden,
+        toolsMigratedV2: true,
+        ceramicMigratedV3: true,
+        diagonalCeramicMigratedV4: true,
       };
       localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage errors
     }
-  }, [controlMode, hotbar, activeSlot, timeOfDay, muted, sculptShape, sculptRotationMode]);
+  }, [controlMode, hotbar, activeSlot, timeOfDay, muted, sculptShape, sculptRotationMode, paintColor, hudHidden]);
 
   const selectHotbarSlot = useCallback((slot: number) => {
     const clamped = ((slot % 9) + 9) % 9;
@@ -221,6 +294,14 @@ export default function App() {
       setActionToast(null);
     }, 1800);
   }, []);
+
+  const handleToggleHud = useCallback(() => {
+    setHudHidden((prev) => {
+      const next = !prev;
+      showActionToast(next ? 'Formatos ocultos (H ou toque no olho)' : 'Formatos exibidos');
+      return next;
+    });
+  }, [showActionToast]);
 
   useEffect(() => {
     savePersistedEntities(entities);
@@ -354,6 +435,7 @@ export default function App() {
     engine.setTimeOfDay(initialPrefs.timeOfDay);
     engine.setSculptShape(initialPrefs.sculptShape);
     engine.setSculptRotationMode(initialPrefs.sculptRotationMode);
+    engine.setPaintColor(initialPrefs.paintColor);
     engine.setSelectedBlock(initialPrefs.hotbar[initialPrefs.activeSlot], initialPrefs.activeSlot);
     soundManager.setMuted(initialPrefs.muted);
 
@@ -405,11 +487,27 @@ export default function App() {
             return next;
           });
         }
+      } else if (
+        e.code === 'KeyR' &&
+        activeBlockId === BlockId.PAINT_ROLLER &&
+        !paused &&
+        !catalogOpen &&
+        !activeStation
+      ) {
+        const curIdx = PAINT_PRESETS.findIndex((p) => p.hex.toLowerCase() === paintColor.toLowerCase());
+        const nextPreset = PAINT_PRESETS[(curIdx + 1) % PAINT_PRESETS.length];
+        setPaintColor(nextPreset.hex);
+        engineRef.current?.setPaintColor(nextPreset.hex);
+        soundManager.playSelect();
+        showActionToast(`Cor da tinta: ${nextPreset.name}`);
+      } else if (e.code === 'KeyH' && !paused && !catalogOpen && !activeStation) {
+        e.preventDefault();
+        handleToggleHud();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [started, catalogOpen, activeStation, paused, controlMode]);
+  }, [started, catalogOpen, activeStation, paused, controlMode, activeBlockId, paintColor, showActionToast, handleToggleHud]);
 
   const handleEnterGame = () => {
     setStarted(true);
@@ -484,6 +582,11 @@ export default function App() {
     engineRef.current?.setAdjustMode(next);
     showActionToast(next ? 'Modo Girar Bloco ativo' : 'Modo Construir ativo');
   };
+
+  const handleSelectPaintColor = useCallback((hex: string) => {
+    setPaintColor(hex);
+    engineRef.current?.setPaintColor(hex);
+  }, []);
 
   const handleResetWorld = () => {
     if (!confirmReset) {
@@ -569,100 +672,114 @@ export default function App() {
         <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-4">
           {/* Top HUD Strip (Compact <= 52px height) */}
           <div className="flex items-start justify-between gap-2">
-            {/* Top-left Coordinates & Target Telemetry */}
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
-              onPointerUp={(e) => e.stopPropagation()}
-              className="pointer-events-auto bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 text-[11px] sm:text-xs text-slate-200 shadow"
-            >
-              <div className="flex items-center gap-2">
-                <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="font-mono-tabular tracking-tight text-white">
-                  {coords.x}, {coords.y}, {coords.z}
-                </span>
+              {/* Top-left Coordinates & Target Telemetry */}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                className="pointer-events-auto bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 text-[11px] sm:text-xs text-slate-200 shadow"
+              >
+                <div className="flex items-center gap-2">
+                  <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="font-mono-tabular tracking-tight text-white">
+                    {coords.x}, {coords.y}, {coords.z}
+                  </span>
+                  {targetBlockName && (
+                    <>
+                      <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
+                      <span className="text-emerald-300 font-medium hidden sm:inline truncate max-w-[140px]">
+                        {targetBlockName}
+                      </span>
+                    </>
+                  )}
+                </div>
                 {targetBlockName && (
-                  <>
-                    <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
-                    <span className="text-emerald-300 font-medium hidden sm:inline truncate max-w-[140px]">
-                      {targetBlockName}
-                    </span>
-                  </>
+                  <div className="sm:hidden text-[10px] text-emerald-300 font-medium truncate max-w-[140px] mt-0.5">
+                    {targetBlockName}
+                  </div>
                 )}
               </div>
-              {targetBlockName && (
-                <div className="sm:hidden text-[10px] text-emerald-300 font-medium truncate max-w-[140px] mt-0.5">
-                  {targetBlockName}
-                </div>
-              )}
+
+              {/* Classic Mobile Top-Center / Top-Right Quick Buttons */}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                className="pointer-events-auto flex items-center gap-1 bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg p-1 shadow"
+              >
+                <button
+                  type="button"
+                  onClick={handleToggleFly}
+                  className={`min-w-[40px] h-9 px-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    flyMode
+                      ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                      : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                  title="Alternar Modo Voo (V)"
+                >
+                  <Feather className="w-4 h-4" />
+                  <span className="hidden md:inline">{flyMode ? 'Voando' : 'Voar'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleTimeChange(
+                      timeOfDay === 'day' ? 'sunset' : timeOfDay === 'sunset' ? 'night' : 'day'
+                    )
+                  }
+                  aria-label="Alternar horário do dia"
+                  title="Alternar Dia / Tarde / Noite"
+                  className="min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 transition-colors"
+                >
+                  {timeOfDay === 'day' && <Sun className="w-4 h-4 text-amber-300" />}
+                  {timeOfDay === 'sunset' && <Sunset className="w-4 h-4 text-orange-300" />}
+                  {timeOfDay === 'night' && <Moon className="w-4 h-4 text-sky-300" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleMute}
+                  aria-label={muted ? 'Ativar som' : 'Silenciar som'}
+                  className="min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 transition-colors"
+                >
+                  {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreen}
+                  aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                  title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                  className="hidden sm:flex min-w-[40px] h-9 px-2 rounded-md items-center justify-center text-slate-200 hover:bg-white/10 transition-colors"
+                >
+                  {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleHud}
+                  aria-label={hudHidden ? 'Mostrar formatos' : 'Ocultar formatos'}
+                  title={hudHidden ? 'Mostrar formatos (H)' : 'Ocultar formatos (H)'}
+                  className={`min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center transition-colors ${
+                    hudHidden
+                      ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                      : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  {hudHidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleOpenPause}
+                  aria-label="Pausar e Menu"
+                  title="Menu e Configurações (ESC)"
+                  className="min-w-[40px] h-9 px-2.5 rounded-md flex items-center justify-center gap-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors"
+                >
+                  <Pause className="w-4 h-4" />
+                  <span className="hidden sm:inline">Menu</span>
+                </button>
+              </div>
             </div>
-
-            {/* Classic Mobile Top-Center / Top-Right Quick Buttons */}
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
-              onPointerUp={(e) => e.stopPropagation()}
-              className="pointer-events-auto flex items-center gap-1 bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg p-1 shadow"
-            >
-              <button
-                type="button"
-                onClick={handleToggleFly}
-                className={`min-w-[40px] h-9 px-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  flyMode
-                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
-                    : 'text-slate-200 hover:bg-white/10'
-                }`}
-                title="Alternar Modo Voo (V)"
-              >
-                <Feather className="w-4 h-4" />
-                <span className="hidden md:inline">{flyMode ? 'Voando' : 'Voar'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  handleTimeChange(
-                    timeOfDay === 'day' ? 'sunset' : timeOfDay === 'sunset' ? 'night' : 'day'
-                  )
-                }
-                aria-label="Alternar horário do dia"
-                title="Alternar Dia / Tarde / Noite"
-                className="min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 transition-colors"
-              >
-                {timeOfDay === 'day' && <Sun className="w-4 h-4 text-amber-300" />}
-                {timeOfDay === 'sunset' && <Sunset className="w-4 h-4 text-orange-300" />}
-                {timeOfDay === 'night' && <Moon className="w-4 h-4 text-sky-300" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                aria-label={muted ? 'Ativar som' : 'Silenciar som'}
-                className="min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 transition-colors"
-              >
-                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleToggleFullscreen}
-                aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-                title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-                className="min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 transition-colors"
-              >
-                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOpenPause}
-                aria-label="Pausar e Menu"
-                title="Menu e Configurações (ESC)"
-                className="min-w-[40px] h-9 px-2.5 rounded-md flex items-center justify-center gap-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors"
-              >
-                <Pause className="w-4 h-4" />
-                <span className="hidden sm:inline">Menu</span>
-              </button>
-            </div>
-          </div>
 
           {/* Center Crosshair (PC Mode) */}
           {isActivelyPlaying && controlMode === 'pc' && (
@@ -674,7 +791,7 @@ export default function App() {
             </div>
           )}
 
-          {/* Action Feedback Toast (Note Block / TNT / Lamp) */}
+          {/* Action Feedback Toast (Note Block / TNT / Lamp / HUD) */}
           {actionToast && (
             <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-30 bg-slate-950/80 backdrop-blur-sm border border-white/20 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white shadow-xl">
               {actionToast}
@@ -724,7 +841,8 @@ export default function App() {
 
           {/* Bottom-Center: Direct Block Shape Selector + Classic Stone-Framed Hotbar + [...] */}
           <div className="flex flex-col items-center gap-1.5 pb-0.5">
-            {!paused &&
+            {!hudHidden &&
+              !paused &&
               !catalogOpen &&
               !activeStation &&
               (Boolean(activeBlockDef?.sculptable) ||
@@ -741,82 +859,92 @@ export default function App() {
                 />
               )}
 
-            {/* Active Block Name Toast */}
-            <div className="bg-slate-950/70 backdrop-blur-sm border border-white/15 rounded px-2.5 py-0.5 text-[11px] font-medium text-white shadow">
-              {activeBlockDef?.name}
-            </div>
+            {!hudHidden && !paused && !catalogOpen && !activeStation && activeBlockId === BlockId.PAINT_ROLLER && (
+              <PaintBar selectedColor={paintColor} onSelectColor={handleSelectPaintColor} />
+            )}
 
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
-              onPointerUp={(e) => e.stopPropagation()}
-              className="pointer-events-auto flex items-center bg-slate-900/85 backdrop-blur-sm border-2 border-slate-400/60 rounded-lg p-1 shadow-2xl gap-1"
-            >
-              {hotbar.map((blockId, idx) => {
-                const isSelected = idx === activeSlot;
-                const def = BLOCKS[blockId];
-                // On compact portrait mobile (<640px), show 6 slots + [...] to fit cleanly inside 375px
-                const hideOnSmall = idx >= 6 ? 'hidden sm:flex' : 'flex';
-                return (
-                  <button
-                    key={`${idx}-${blockId}`}
-                    type="button"
-                    onClick={() => {
-                      soundManager.playSelect();
-                      selectHotbarSlot(idx);
-                    }}
-                    title={`${idx + 1}. ${def.name}`}
-                    className={`${hideOnSmall} relative w-10 h-10 sm:w-11 sm:h-11 rounded items-center justify-center transition-transform duration-100 ${
-                      isSelected
-                        ? 'bg-slate-600/80 border-2 border-white shadow-inner scale-[1.04]'
-                        : 'bg-slate-800/75 border border-slate-600/70 hover:bg-slate-700/80'
-                    }`}
-                  >
-                    <img
-                      src={blockPreviews[blockId]}
-                      alt={def.name}
-                      className="w-7 h-7 sm:w-8 sm:h-8 object-contain pixelated pointer-events-none"
-                    />
-                    {controlMode === 'pc' && (
-                      <span className="absolute top-0.5 left-1 font-mono-tabular text-[9px] text-slate-300/85">
-                        {idx + 1}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-
-              {/* Classic Mobile [...] More Blocks / Inventory Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !catalogOpen;
-                  setCatalogOpen(next);
-                  engineRef.current?.setModalOpen(next || paused);
-                }}
-                aria-label="Abrir catálogo de blocos"
-                title="Mais blocos (B)"
-                className="flex w-10 h-10 sm:w-11 sm:h-11 rounded items-center justify-center bg-slate-800/90 border border-slate-500/80 hover:bg-slate-700 text-white transition-colors"
-              >
-                <MoreHorizontal className="w-5 h-5" />
-              </button>
-            </div>
-
-            {controlMode === 'pc' && (
-              <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-200/85 bg-slate-950/50 backdrop-blur-sm px-3 py-1 rounded-md border border-white/10">
-                <span>WASD Mover</span>
-                <span aria-hidden="true">·</span>
-                <span>Espaço Pular</span>
-                <span aria-hidden="true">·</span>
-                <span>Esq Quebrar</span>
-                <span aria-hidden="true">·</span>
-                <span>Dir Colocar</span>
-                <span aria-hidden="true">·</span>
-                <span>B Blocos</span>
-                <span aria-hidden="true">·</span>
-                <span>V Voar</span>
+            {!hudHidden && !paused && !catalogOpen && !activeStation && activeBlockId === BlockId.TROWEL && (
+              <div className="bg-slate-950/80 backdrop-blur-sm border border-white/15 rounded-lg px-3 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow text-center">
+                Toque/clique em qualquer lado do bloco para aplicar reboco
               </div>
             )}
-          </div>
+
+              {/* Active Block Name Toast */}
+              <div className="bg-slate-950/70 backdrop-blur-sm border border-white/15 rounded px-2.5 py-0.5 text-[11px] font-medium text-white shadow">
+                {activeBlockDef?.name}
+              </div>
+
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                className="pointer-events-auto flex items-center bg-slate-900/85 backdrop-blur-sm border-2 border-slate-400/60 rounded-lg p-1 shadow-2xl gap-1"
+              >
+                {hotbar.map((blockId, idx) => {
+                  const isSelected = idx === activeSlot;
+                  const def = BLOCKS[blockId];
+                  // On compact portrait mobile (<640px), show 6 slots + [...] to fit cleanly inside 375px
+                  const hideOnSmall = idx >= 6 ? 'hidden sm:flex' : 'flex';
+                  return (
+                    <button
+                      key={`${idx}-${blockId}`}
+                      type="button"
+                      onClick={() => {
+                        soundManager.playSelect();
+                        selectHotbarSlot(idx);
+                      }}
+                      title={`${idx + 1}. ${def.name}`}
+                      className={`${hideOnSmall} relative w-10 h-10 sm:w-11 sm:h-11 rounded items-center justify-center transition-transform duration-100 ${
+                        isSelected
+                          ? 'bg-slate-600/80 border-2 border-white shadow-inner scale-[1.04]'
+                          : 'bg-slate-800/75 border border-slate-600/70 hover:bg-slate-700/80'
+                      }`}
+                    >
+                      <img
+                        src={blockPreviews[blockId]}
+                        alt={def.name}
+                        className="w-7 h-7 sm:w-8 sm:h-8 object-contain pixelated pointer-events-none"
+                      />
+                      {controlMode === 'pc' && (
+                        <span className="absolute top-0.5 left-1 font-mono-tabular text-[9px] text-slate-300/85">
+                          {idx + 1}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+
+                {/* Classic Mobile [...] More Blocks / Inventory Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !catalogOpen;
+                    setCatalogOpen(next);
+                    engineRef.current?.setModalOpen(next || paused);
+                  }}
+                  aria-label="Abrir catálogo de blocos"
+                  title="Mais blocos (B)"
+                  className="flex w-10 h-10 sm:w-11 sm:h-11 rounded items-center justify-center bg-slate-800/90 border border-slate-500/80 hover:bg-slate-700 text-white transition-colors"
+                >
+                  <MoreHorizontal className="w-5 h-5" />
+                </button>
+              </div>
+
+              {controlMode === 'pc' && (
+                <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-200/85 bg-slate-950/50 backdrop-blur-sm px-3 py-1 rounded-md border border-white/10">
+                  <span>WASD Mover</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Espaço Pular</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Esq Quebrar</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Dir Colocar</span>
+                  <span aria-hidden="true">·</span>
+                  <span>B Blocos</span>
+                  <span aria-hidden="true">·</span>
+                  <span>H Ocultar Formatos</span>
+                </div>
+              )}
+            </div>
         </div>
       )}
 
@@ -1132,6 +1260,15 @@ export default function App() {
                 >
                   {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
                   <span>{isFullscreen ? 'Sair Tela Cheia' : 'Tela Cheia'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleHud}
+                  className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  {hudHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  <span>{hudHidden ? 'Mostrar Formatos' : 'Ocultar Formatos'}</span>
                 </button>
               </div>
 

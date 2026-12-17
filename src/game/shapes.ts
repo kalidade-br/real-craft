@@ -11,11 +11,52 @@ export const BlockShape = {
   BEAM: 9,
   ROOF_TIMBER: 10,
   ROOF_RIDGE: 11,
+  THIN_RAMP: 12,
 } as const;
 
 export type BlockShapeType = (typeof BlockShape)[keyof typeof BlockShape];
 export type BlockRotation = 0 | 1 | 2 | 3;
 export type WallAlignment = 'center' | 'front' | 'back';
+
+export const FaceDir = {
+  TOP: 0,    // +Y
+  BOTTOM: 1, // -Y
+  NORTH: 2,  // +Z
+  SOUTH: 3,  // -Z
+  EAST: 4,   // +X
+  WEST: 5,   // -X
+} as const;
+
+export type FaceDirection = (typeof FaceDir)[keyof typeof FaceDir];
+
+export const FACE_DIR_LABELS: Record<FaceDirection, string> = {
+  [FaceDir.TOP]: 'Cima',
+  [FaceDir.BOTTOM]: 'Baixo',
+  [FaceDir.NORTH]: 'Fundo (+Z)',
+  [FaceDir.SOUTH]: 'Frente (-Z)',
+  [FaceDir.EAST]: 'Direita (+X)',
+  [FaceDir.WEST]: 'Esquerda (-X)',
+};
+
+export function normalToFaceDir(nx: number, ny: number, nz: number): FaceDirection {
+  const ax = Math.abs(nx);
+  const ay = Math.abs(ny);
+  const az = Math.abs(nz);
+  if (ay >= ax && ay >= az) {
+    return ny >= 0 ? FaceDir.TOP : FaceDir.BOTTOM;
+  }
+  if (az >= ax) {
+    return nz >= 0 ? FaceDir.NORTH : FaceDir.SOUTH;
+  }
+  return nx >= 0 ? FaceDir.EAST : FaceDir.WEST;
+}
+
+export interface FaceOverride {
+  tileBounds: [number, number, number, number];
+  rgb: [number, number, number];
+}
+
+export type BlockFaceOverrides = Partial<Record<FaceDirection, FaceOverride>>;
 
 export interface ShapeDefinition {
   id: BlockShapeType;
@@ -31,6 +72,7 @@ export const SHAPE_LIST: ShapeDefinition[] = [
   { id: BlockShape.ROOF_TIMBER, name: 'Telhado c/ Madeira', shortName: 'Telhado', rotatable: true, isRoofLike: true, description: 'Telhado inclinado realista com caibros e beiral de madeira' },
   { id: BlockShape.ROOF_RIDGE, name: 'Cumeeira do Telhado', shortName: 'Cumeeira', rotatable: true, description: 'Topo em V com madeira para fechar o telhado' },
   { id: BlockShape.RAMP, name: 'Rampa Lisa', shortName: 'Rampa', rotatable: true, isRoofLike: true, description: 'Inclinação lisa 45° com encaixe de quinas' },
+  { id: BlockShape.THIN_RAMP, name: 'Rampa Fina', shortName: 'Rampa Fina', rotatable: true, isRoofLike: true, description: 'Rampa fina inclinada, vazada por baixo e com encaixe' },
   { id: BlockShape.CORNER_RAMP, name: 'Quina de Telhado', shortName: 'Quina', rotatable: true, description: 'Canto piramidal para cantos externos' },
   { id: BlockShape.STAIRS, name: 'Escada', shortName: 'Escada', rotatable: true, isRoofLike: true, description: 'Degraus caminháveis com encaixe automático' },
   { id: BlockShape.WALL_CENTER, name: 'Parede Fina (Centro)', shortName: 'Parede', rotatable: true, description: 'Parede fina central que conecta quinas, portas e janelas' },
@@ -70,7 +112,7 @@ export function unpackMeta(meta: number): {
   topHalf: boolean;
 } {
   const rawShape = meta & 0x0f;
-  const shape = (rawShape <= BlockShape.ROOF_RIDGE ? rawShape : BlockShape.FULL) as BlockShapeType;
+  const shape = (rawShape <= BlockShape.THIN_RAMP ? rawShape : BlockShape.FULL) as BlockShapeType;
   const rot = ((meta >> 4) & 0x03) as BlockRotation;
   const open = (meta & 0x40) !== 0;
   const topHalf = (meta & 0x80) !== 0;
@@ -215,6 +257,13 @@ export function getLocalColliders(
         rotateAABB({ minX: 0, minY: 0.7, minZ: 0.68, maxX: 1, maxY: 1.0, maxZ: 1 }, rot),
       ];
 
+    case BlockShape.THIN_RAMP:
+      return [
+        rotateAABB({ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.34, maxZ: 0.42 }, rot),
+        rotateAABB({ minX: 0, minY: 0.28, minZ: 0.34, maxX: 1, maxY: 0.67, maxZ: 0.74 }, rot),
+        rotateAABB({ minX: 0, minY: 0.60, minZ: 0.66, maxX: 1, maxY: 1.0, maxZ: 1.0 }, rot),
+      ];
+
     case BlockShape.ROOF_RIDGE:
       return [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.56, maxZ: 1 }];
 
@@ -242,11 +291,11 @@ export interface BoxFaceUVs {
 }
 
 function shadeForNormal(nx: number, ny: number, nz: number, emissive: boolean): number {
-  if (emissive) return 1.12;
+  if (emissive) return 1.15;
   if (ny > 0.6) return 1.0;
-  if (ny < -0.6) return 0.56;
-  if (Math.abs(nz) > Math.abs(nx)) return nz < 0 ? 0.88 : 0.84;
-  return 0.76;
+  if (ny < -0.6) return 0.74;
+  if (Math.abs(nz) > Math.abs(nx)) return nz < 0 ? 0.94 : 0.91;
+  return 0.87;
 }
 
 function mapTileRange(a: number, b: number, invert: boolean): [number, number] {
@@ -278,7 +327,8 @@ export function emitSubBox(
   z1: number,
   faces: BoxFaceUVs,
   emissive = false,
-  tint = 1.0
+  tint = 1.0,
+  faceOverrides?: BlockFaceOverrides
 ): void {
   const faceSpecs: {
     dir: [number, number, number];
@@ -334,7 +384,11 @@ export function emitSubBox(
   for (const f of faceSpecs) {
     const [rnx, rny, rnz] = rotateLocalDir(f.dir[0], f.dir[1], f.dir[2], rot);
     const light = shadeForNormal(rnx, rny, rnz, emissive) * tint;
-    const [u0, v0, u1, v1] = f.tile;
+    const ov = faceOverrides?.[normalToFaceDir(rnx, rny, rnz)];
+    const [u0, v0, u1, v1] = ov ? ov.tileBounds : f.tile;
+    const r = ov ? ov.rgb[0] * light : light;
+    const g = ov ? ov.rgb[1] * light : light;
+    const b = ov ? ov.rgb[2] * light : light;
     const uSpan = u1 - u0;
     const vSpan = v1 - v0;
     const pu0 = u0 + uSpan * f.uRange[0];
@@ -347,7 +401,7 @@ export function emitSubBox(
       const [lx, ly, lz] = rotateLocalPoint(f.pts[c][0], f.pts[c][1], f.pts[c][2], rot);
       buf.pos.push(wx + lx, wy + ly, wz + lz);
       buf.norm.push(rnx, rny, rnz);
-      buf.col.push(light, light, light, 1);
+      buf.col.push(r, g, b, 1);
     }
 
     buf.uv.push(pu0, pv0, pu0, pv1, pu1, pv1, pu1, pv0);
@@ -365,18 +419,23 @@ export function emitQuad(
   normal: [number, number, number],
   tile: [number, number, number, number],
   emissive: boolean,
-  tint = 1.0
+  tint = 1.0,
+  faceOverrides?: BlockFaceOverrides
 ): void {
   const [rnx, rny, rnz] = rotateLocalDir(normal[0], normal[1], normal[2], rot);
   const light = shadeForNormal(rnx, rny, rnz, emissive) * tint;
-  const [u0, v0, u1, v1] = tile;
+  const ov = faceOverrides?.[normalToFaceDir(rnx, rny, rnz)];
+  const [u0, v0, u1, v1] = ov ? ov.tileBounds : tile;
+  const r = ov ? ov.rgb[0] * light : light;
+  const g = ov ? ov.rgb[1] * light : light;
+  const b = ov ? ov.rgb[2] * light : light;
   const base = buf.pos.length / 3;
 
   for (let c = 0; c < 4; c++) {
     const [lx, ly, lz] = rotateLocalPoint(pts[c][0], pts[c][1], pts[c][2], rot);
     buf.pos.push(wx + lx, wy + ly, wz + lz);
     buf.norm.push(rnx, rny, rnz);
-    buf.col.push(light, light, light, 1);
+    buf.col.push(r, g, b, 1);
   }
   buf.uv.push(u0, v0, u0, v1, u1, v1, u1, v0);
   buf.idx.push(base, base + 3, base + 2, base, base + 2, base + 1);
@@ -393,18 +452,23 @@ function emitTriangle(
   tile: [number, number, number, number],
   uvCoords: [[number, number], [number, number], [number, number]],
   emissive: boolean,
-  tint = 1.0
+  tint = 1.0,
+  faceOverrides?: BlockFaceOverrides
 ): void {
   const [rnx, rny, rnz] = rotateLocalDir(normal[0], normal[1], normal[2], rot);
   const light = shadeForNormal(rnx, rny, rnz, emissive) * tint;
-  const [u0, v0, u1, v1] = tile;
+  const ov = faceOverrides?.[normalToFaceDir(rnx, rny, rnz)];
+  const [u0, v0, u1, v1] = ov ? ov.tileBounds : tile;
+  const r = ov ? ov.rgb[0] * light : light;
+  const g = ov ? ov.rgb[1] * light : light;
+  const b = ov ? ov.rgb[2] * light : light;
   const base = buf.pos.length / 3;
 
   for (let c = 0; c < 3; c++) {
     const [lx, ly, lz] = rotateLocalPoint(pts[c][0], pts[c][1], pts[c][2], rot);
     buf.pos.push(wx + lx, wy + ly, wz + lz);
     buf.norm.push(rnx, rny, rnz);
-    buf.col.push(light, light, light, 1);
+    buf.col.push(r, g, b, 1);
     buf.uv.push(
       u0 + (u1 - u0) * uvCoords[c][0],
       v0 + (v1 - v0) * uvCoords[c][1]
@@ -420,21 +484,26 @@ export function emitRampMesh(
   wz: number,
   rot: BlockRotation,
   faces: BoxFaceUVs,
-  emissive = false
+  emissive = false,
+  faceOverrides?: BlockFaceOverrides
 ): void {
   emitQuad(
     buf, wx, wy, wz, rot,
     [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]],
     [0, -1, 0],
     faces.bottom,
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   emitQuad(
     buf, wx, wy, wz, rot,
     [[1, 0, 1], [1, 1, 1], [0, 1, 1], [0, 0, 1]],
     [0, 0, 1],
     faces.side,
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   const invSqrt2 = Math.SQRT1_2;
   emitQuad(
@@ -442,7 +511,9 @@ export function emitRampMesh(
     [[0, 0, 0], [0, 1, 1], [1, 1, 1], [1, 0, 0]],
     [0, invSqrt2, -invSqrt2],
     faces.top,
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   emitTriangle(
     buf, wx, wy, wz, rot,
@@ -450,7 +521,9 @@ export function emitRampMesh(
     [1, 0, 0],
     faces.side,
     [[0, 0], [1, 1], [1, 0]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   emitTriangle(
     buf, wx, wy, wz, rot,
@@ -458,7 +531,113 @@ export function emitRampMesh(
     [-1, 0, 0],
     faces.side,
     [[0, 0], [0, 1], [1, 0]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
+  );
+}
+
+const THIN_RAMP_T = 0.22;
+const THIN_RAMP_H = 1 - THIN_RAMP_T;
+
+/**
+ * Thin sloped ramp plate (Rampa Fina): 0.22m thickness rising cleanly from (0,0,0) to (1,1,1), open underneath.
+ */
+export function emitThinRampMesh(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  faces: BoxFaceUVs,
+  emissive = false,
+  faceOverrides?: BlockFaceOverrides
+): void {
+  const T = THIN_RAMP_T;
+  const H = THIN_RAMP_H;
+  const invSqrt2 = Math.SQRT1_2;
+
+  // Top sloped face
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [0, 1, 1], [1, 1, 1], [1, 0, 0]],
+    [0, invSqrt2, -invSqrt2],
+    faces.top,
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // Underside sloped face
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[1, 0, T], [1, H, 1], [0, H, 1], [0, 0, T]],
+    [0, -invSqrt2, invSqrt2],
+    faces.bottom,
+    emissive,
+    0.96,
+    faceOverrides
+  );
+  // Bottom foot strip along z: 0..T
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[0, 0, T], [0, 0, 0], [1, 0, 0], [1, 0, T]],
+    [0, -1, 0],
+    faces.bottom,
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // Back vertical strip at z = 1, y: H..1
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[1, H, 1], [1, 1, 1], [0, 1, 1], [0, H, 1]],
+    [0, 0, 1],
+    faces.side,
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // +X side triangles
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 0], [1, 1, 1], [1, H, 1]],
+    [1, 0, 0],
+    faces.side,
+    [[0, 0], [1, 1], [1, H]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 0], [1, H, 1], [1, 0, T]],
+    [1, 0, 0],
+    faces.side,
+    [[0, 0], [1, H], [T, 0]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // -X side triangles
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, T], [0, 1, 1], [0, 0, 0]],
+    [-1, 0, 0],
+    faces.side,
+    [[1 - T, 0], [0, 1], [1, 0]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, T], [0, H, 1], [0, 1, 1]],
+    [-1, 0, 0],
+    faces.side,
+    [[1 - T, 0], [0, H], [0, 1]],
+    emissive,
+    1.0,
+    faceOverrides
   );
 }
 
@@ -469,14 +648,17 @@ export function emitCornerRampMesh(
   wz: number,
   rot: BlockRotation,
   faces: BoxFaceUVs,
-  emissive = false
+  emissive = false,
+  faceOverrides?: BlockFaceOverrides
 ): void {
   emitQuad(
     buf, wx, wy, wz, rot,
     [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]],
     [0, -1, 0],
     faces.bottom,
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   emitTriangle(
     buf, wx, wy, wz, rot,
@@ -484,7 +666,9 @@ export function emitCornerRampMesh(
     [0, 0, 1],
     faces.side,
     [[0, 0], [0, 1], [1, 0]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   emitTriangle(
     buf, wx, wy, wz, rot,
@@ -492,7 +676,9 @@ export function emitCornerRampMesh(
     [1, 0, 0],
     faces.side,
     [[0, 0], [1, 1], [1, 0]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   const invSqrt2 = Math.SQRT1_2;
   emitTriangle(
@@ -501,7 +687,9 @@ export function emitCornerRampMesh(
     [0, invSqrt2, -invSqrt2],
     faces.top,
     [[0, 0], [1, 1], [1, 0]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   emitTriangle(
     buf, wx, wy, wz, rot,
@@ -509,7 +697,128 @@ export function emitCornerRampMesh(
     [-invSqrt2, invSqrt2, 0],
     faces.top,
     [[0, 0], [1, 1], [0, 1]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
+  );
+}
+
+export function emitThinCornerRampMesh(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  faces: BoxFaceUVs,
+  emissive = false,
+  faceOverrides?: BlockFaceOverrides
+): void {
+  const T = THIN_RAMP_T;
+  const H = THIN_RAMP_H;
+  const invSqrt2 = Math.SQRT1_2;
+
+  // Top slopes
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [1, 1, 1], [1, 0, 0]],
+    [0, invSqrt2, -invSqrt2],
+    faces.top,
+    [[0, 0], [1, 1], [1, 0]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 1], [1, 1, 1], [0, 0, 0]],
+    [-invSqrt2, invSqrt2, 0],
+    faces.top,
+    [[0, 0], [1, 1], [0, 1]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // Bottom foot strips
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[T, 0, T], [0, 0, 0], [1, 0, 0], [1, 0, T]],
+    [0, -1, 0],
+    faces.bottom,
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 1], [0, 0, 0], [T, 0, T], [T, 0, 1]],
+    [0, -1, 0],
+    faces.bottom,
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // Underside slopes
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, 0, T], [1, H, 1], [T, 0, T]],
+    [0, -invSqrt2, invSqrt2],
+    faces.bottom,
+    [[1, 0], [1, 1], [T, 0]],
+    emissive,
+    0.96,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[T, 0, T], [1, H, 1], [T, 0, 1]],
+    [invSqrt2, -invSqrt2, 0],
+    faces.bottom,
+    [[0, 0], [1, 1], [0, 1]],
+    emissive,
+    0.96,
+    faceOverrides
+  );
+  // +Z edge
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[T, 0, 1], [1, 1, 1], [0, 0, 1]],
+    [0, 0, 1],
+    faces.side,
+    [[1 - T, 0], [0, 1], [1, 0]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[T, 0, 1], [1, H, 1], [1, 1, 1]],
+    [0, 0, 1],
+    faces.side,
+    [[1 - T, 0], [0, H], [0, 1]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // +X edge
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 0], [1, 1, 1], [1, H, 1]],
+    [1, 0, 0],
+    faces.side,
+    [[0, 0], [1, 1], [1, H]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 0], [1, H, 1], [1, 0, T]],
+    [1, 0, 0],
+    faces.side,
+    [[0, 0], [1, H], [T, 0]],
+    emissive,
+    1.0,
+    faceOverrides
   );
 }
 
@@ -523,7 +832,8 @@ export function emitInnerCornerRampMesh(
   wz: number,
   rot: BlockRotation,
   faces: BoxFaceUVs,
-  emissive = false
+  emissive = false,
+  faceOverrides?: BlockFaceOverrides
 ): void {
   // Bottom (-Y)
   emitQuad(
@@ -531,7 +841,9 @@ export function emitInnerCornerRampMesh(
     [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]],
     [0, -1, 0],
     faces.bottom,
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   // +Z full back face
   emitQuad(
@@ -539,7 +851,9 @@ export function emitInnerCornerRampMesh(
     [[1, 0, 1], [1, 1, 1], [0, 1, 1], [0, 0, 1]],
     [0, 0, 1],
     faces.side,
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   // +X full right face
   emitQuad(
@@ -547,7 +861,9 @@ export function emitInnerCornerRampMesh(
     [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]],
     [1, 0, 0],
     faces.side,
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   // -Z triangle (0,0,0) -> (1,1,0) -> (1,0,0)
   emitTriangle(
@@ -556,7 +872,9 @@ export function emitInnerCornerRampMesh(
     [0, 0, -1],
     faces.side,
     [[0, 0], [1, 1], [1, 0]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   // -X triangle (0,0,1) -> (0,1,1) -> (0,0,0)
   emitTriangle(
@@ -565,7 +883,9 @@ export function emitInnerCornerRampMesh(
     [-1, 0, 0],
     faces.side,
     [[0, 0], [0, 1], [1, 0]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   // Two sloped valley triangles meeting along diagonal (0,0,0) -> (1,1,1)
   const invSqrt2 = Math.SQRT1_2;
@@ -575,7 +895,9 @@ export function emitInnerCornerRampMesh(
     [0, invSqrt2, -invSqrt2],
     faces.top,
     [[0, 0], [0, 1], [1, 1]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
   );
   emitTriangle(
     buf, wx, wy, wz, rot,
@@ -583,7 +905,159 @@ export function emitInnerCornerRampMesh(
     [-invSqrt2, invSqrt2, 0],
     faces.top,
     [[0, 0], [1, 1], [1, 0]],
-    emissive
+    emissive,
+    1.0,
+    faceOverrides
+  );
+}
+
+export function emitThinInnerCornerRampMesh(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  faces: BoxFaceUVs,
+  emissive = false,
+  faceOverrides?: BlockFaceOverrides
+): void {
+  const T = THIN_RAMP_T;
+  const H = THIN_RAMP_H;
+  const invSqrt2 = Math.SQRT1_2;
+
+  // Top valley slopes
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [0, 1, 1], [1, 1, 1]],
+    [0, invSqrt2, -invSqrt2],
+    faces.top,
+    [[0, 0], [0, 1], [1, 1]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [1, 1, 1], [1, 1, 0]],
+    [-invSqrt2, invSqrt2, 0],
+    faces.top,
+    [[0, 0], [1, 1], [1, 0]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // Bottom corner foot pad
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[0, 0, T], [0, 0, 0], [T, 0, 0], [T, 0, T]],
+    [0, -1, 0],
+    faces.bottom,
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // Underside valley slopes
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, H, 1], [0, H, 1], [0, 0, T]],
+    [0, -invSqrt2, invSqrt2],
+    faces.bottom,
+    [[1, 1], [0, 1], [0, T]],
+    emissive,
+    0.96,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, H, 1], [0, 0, T], [T, 0, T]],
+    [0, -invSqrt2, invSqrt2],
+    faces.bottom,
+    [[1, 1], [0, T], [T, T]],
+    emissive,
+    0.96,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, H, 0], [1, H, 1], [T, 0, T]],
+    [invSqrt2, -invSqrt2, 0],
+    faces.bottom,
+    [[1, 0], [1, 1], [T, T]],
+    emissive,
+    0.96,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, H, 0], [T, 0, T], [T, 0, 0]],
+    [invSqrt2, -invSqrt2, 0],
+    faces.bottom,
+    [[1, 0], [T, T], [T, 0]],
+    emissive,
+    0.96,
+    faceOverrides
+  );
+  // +Z back strip
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[1, H, 1], [1, 1, 1], [0, 1, 1], [0, H, 1]],
+    [0, 0, 1],
+    faces.side,
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // +X right strip
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[1, H, 0], [1, 1, 0], [1, 1, 1], [1, H, 1]],
+    [1, 0, 0],
+    faces.side,
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // -Z front strip
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [1, 1, 0], [1, H, 0]],
+    [0, 0, -1],
+    faces.side,
+    [[0, 0], [1, 1], [1, H]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [1, H, 0], [T, 0, 0]],
+    [0, 0, -1],
+    faces.side,
+    [[0, 0], [1, H], [T, 0]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  // -X left strip
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, T], [0, H, 1], [0, 1, 1]],
+    [-1, 0, 0],
+    faces.side,
+    [[1 - T, 0], [0, H], [0, 1]],
+    emissive,
+    1.0,
+    faceOverrides
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, T], [0, 1, 1], [0, 0, 0]],
+    [-1, 0, 0],
+    faces.side,
+    [[1 - T, 0], [0, 1], [1, 0]],
+    emissive,
+    1.0,
+    faceOverrides
   );
 }
 
@@ -600,7 +1074,8 @@ export function emitTimberRoofMesh(
   rot: BlockRotation,
   roofFaces: BoxFaceUVs,
   woodFaces: BoxFaceUVs,
-  emissive = false
+  emissive = false,
+  faceOverrides?: BlockFaceOverrides
 ): void {
   // 1. Overhanging wooden fascia lip at front eave + back header beam
   emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.0, -0.06, 1.0, 0.14, 0.14, woodFaces, false, 0.94);
@@ -618,11 +1093,11 @@ export function emitTimberRoofMesh(
 
   // 3. Three realistic overlapping roof tile courses + top shingle slope
   // Lower eave course (overhangs slightly at z=-0.09)
-  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.14, -0.09, 1.0, 0.36, 0.36, roofFaces, emissive, 1.0);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.14, -0.09, 1.0, 0.36, 0.36, roofFaces, emissive, 1.0, faceOverrides);
   // Middle course
-  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.36, 0.24, 1.0, 0.66, 0.70, roofFaces, emissive, 0.98);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.36, 0.24, 1.0, 0.66, 0.70, roofFaces, emissive, 0.98, faceOverrides);
   // Upper course
-  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.66, 0.58, 1.0, 0.98, 1.04, roofFaces, emissive, 1.02);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.66, 0.58, 1.0, 0.98, 1.04, roofFaces, emissive, 1.02, faceOverrides);
 }
 
 /**
@@ -636,17 +1111,18 @@ export function emitRoofRidgeMesh(
   rot: BlockRotation,
   roofFaces: BoxFaceUVs,
   woodFaces: BoxFaceUVs,
-  emissive = false
+  emissive = false,
+  faceOverrides?: BlockFaceOverrides
 ): void {
   // Timber tie-beam & end trusses
   emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.0, 0.08, 1.0, 0.14, 0.92, woodFaces, false, 0.88);
   emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.14, 0.24, 1.0, 0.28, 0.76, woodFaces, false, 0.92);
   // Left & Right sloped shingle wings
-  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.08, -0.04, 1.0, 0.32, 0.34, roofFaces, emissive, 0.98);
-  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.08, 0.66, 1.0, 0.32, 1.04, roofFaces, emissive, 0.98);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.08, -0.04, 1.0, 0.32, 0.34, roofFaces, emissive, 0.98, faceOverrides);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.08, 0.66, 1.0, 0.32, 1.04, roofFaces, emissive, 0.98, faceOverrides);
   // Raised center ridge cap (cumeeira)
-  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.28, 0.28, 1.0, 0.48, 0.72, roofFaces, emissive, 1.02);
-  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.46, 0.39, 1.0, 0.58, 0.61, roofFaces, emissive, 1.06);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.28, 0.28, 1.0, 0.48, 0.72, roofFaces, emissive, 1.02, faceOverrides);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.46, 0.39, 1.0, 0.58, 0.61, roofFaces, emissive, 1.06, faceOverrides);
 }
 
 /**
@@ -661,48 +1137,52 @@ export function emitSculptedShapeMesh(
   rot: BlockRotation,
   faces: BoxFaceUVs,
   woodFaces: BoxFaceUVs,
-  emissive = false
+  emissive = false,
+  faceOverrides?: BlockFaceOverrides
 ): void {
   switch (shape) {
     case BlockShape.SLAB_BOTTOM:
-      emitSubBox(buf, wx, wy, wz, 0, 0, 0, 0, 1, 0.5, 1, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, 0, 0, 0, 0, 1, 0.5, 1, faces, emissive, 1.0, faceOverrides);
       break;
     case BlockShape.SLAB_TOP:
-      emitSubBox(buf, wx, wy, wz, 0, 0, 0.5, 0, 1, 1, 1, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, 0, 0, 0.5, 0, 1, 1, 1, faces, emissive, 1.0, faceOverrides);
       break;
     case BlockShape.WALL_EDGE:
-      emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0, 1, 1, 0.24, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0, 1, 1, 0.24, faces, emissive, 1.0, faceOverrides);
       break;
     case BlockShape.WALL_CENTER:
-      emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0.37, 1, 1, 0.63, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0.37, 1, 1, 0.63, faces, emissive, 1.0, faceOverrides);
       break;
     case BlockShape.PILLAR:
       // Column shaft + architectural base plinth & top capital
-      emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.0, 0.22, 0.78, 0.12, 0.78, faces, emissive, 0.94);
-      emitSubBox(buf, wx, wy, wz, 0, 0.30, 0.12, 0.30, 0.70, 0.88, 0.70, faces, emissive);
-      emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.88, 0.22, 0.78, 1.0, 0.78, faces, emissive, 0.96);
+      emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.0, 0.22, 0.78, 0.12, 0.78, faces, emissive, 0.94, faceOverrides);
+      emitSubBox(buf, wx, wy, wz, 0, 0.30, 0.12, 0.30, 0.70, 0.88, 0.70, faces, emissive, 1.0, faceOverrides);
+      emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.88, 0.22, 0.78, 1.0, 0.78, faces, emissive, 0.96, faceOverrides);
       break;
     case BlockShape.BEAM:
-      emitSubBox(buf, wx, wy, wz, rot, 0.3, 0.62, 0, 0.7, 1, 1, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, rot, 0.3, 0.62, 0, 0.7, 1, 1, faces, emissive, 1.0, faceOverrides);
       break;
     case BlockShape.STAIRS:
-      emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0, 1, 0.5, 1, faces, emissive);
-      emitSubBox(buf, wx, wy, wz, rot, 0, 0.5, 0.5, 1, 1, 1, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0, 1, 0.5, 1, faces, emissive, 1.0, faceOverrides);
+      emitSubBox(buf, wx, wy, wz, rot, 0, 0.5, 0.5, 1, 1, 1, faces, emissive, 1.0, faceOverrides);
       break;
     case BlockShape.RAMP:
-      emitRampMesh(buf, wx, wy, wz, rot, faces, emissive);
+      emitRampMesh(buf, wx, wy, wz, rot, faces, emissive, faceOverrides);
+      break;
+    case BlockShape.THIN_RAMP:
+      emitThinRampMesh(buf, wx, wy, wz, rot, faces, emissive, faceOverrides);
       break;
     case BlockShape.CORNER_RAMP:
-      emitCornerRampMesh(buf, wx, wy, wz, rot, faces, emissive);
+      emitCornerRampMesh(buf, wx, wy, wz, rot, faces, emissive, faceOverrides);
       break;
     case BlockShape.ROOF_TIMBER:
-      emitTimberRoofMesh(buf, wx, wy, wz, rot, faces, woodFaces, emissive);
+      emitTimberRoofMesh(buf, wx, wy, wz, rot, faces, woodFaces, emissive, faceOverrides);
       break;
     case BlockShape.ROOF_RIDGE:
-      emitRoofRidgeMesh(buf, wx, wy, wz, rot, faces, woodFaces, emissive);
+      emitRoofRidgeMesh(buf, wx, wy, wz, rot, faces, woodFaces, emissive, faceOverrides);
       break;
     default:
-      emitSubBox(buf, wx, wy, wz, 0, 0, 0, 0, 1, 1, 1, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, 0, 0, 0, 0, 1, 1, 1, faces, emissive, 1.0, faceOverrides);
       break;
   }
 }

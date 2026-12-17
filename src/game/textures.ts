@@ -796,6 +796,74 @@ function generateTilePixels(tileIndex: number): PixelGrid {
       }
       break;
     }
+
+    case TileIndex.TROWEL_ICON: {
+      // Mason's trowel (colher de pedreiro): oak handle + brass collar + steel diamond blade
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          g[y][x] = 'rgba(0, 0, 0, 0)';
+        }
+      }
+      // Handle (bottom-left)
+      for (let i = 1; i <= 4; i++) {
+        g[15 - i][i] = '#8b5226';
+        g[14 - i][i] = '#b7743a';
+        g[15 - i][i + 1] = '#5c3314';
+      }
+      // Neck & ferrule
+      g[10][5] = '#fbbf24';
+      g[9][6] = '#cbd5e1';
+      g[8][7] = '#94a3b8';
+      // Diamond/triangular steel trowel blade
+      const bladeCoords: [number, number, string][] = [
+        [8, 6, '#94a3b8'], [9, 6, '#e2e8f0'],
+        [7, 7, '#cbd5e1'], [8, 7, '#f8fafc'], [9, 7, '#cbd5e1'], [10, 7, '#64748b'],
+        [7, 8, '#e2e8f0'], [8, 8, '#f8fafc'], [9, 8, '#e2e8f0'], [10, 8, '#94a3b8'], [11, 8, '#64748b'],
+        [8, 9, '#f1f5f9'], [9, 9, '#f8fafc'], [10, 9, '#cbd5e1'], [11, 9, '#94a3b8'], [12, 9, '#64748b'],
+        [9, 10, '#e2e8f0'], [10, 10, '#f1f5f9'], [11, 10, '#cbd5e1'], [12, 10, '#94a3b8'], [13, 10, '#64748b'],
+        [10, 11, '#cbd5e1'], [11, 11, '#e2e8f0'], [12, 11, '#cbd5e1'], [13, 11, '#94a3b8'],
+        [12, 12, '#cbd5e1'], [13, 12, '#f8fafc'], [14, 12, '#94a3b8'],
+        [13, 13, '#e2e8f0'], [14, 13, '#cbd5e1'],
+      ];
+      for (const [bx, by, col] of bladeCoords) {
+        g[15 - by][bx] = col;
+      }
+      break;
+    }
+
+    case TileIndex.PAINT_ROLLER_ICON: {
+      // Paint roller (rolo de pintura): wooden handle + steel arm + white/plush roller cylinder
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          g[y][x] = 'rgba(0, 0, 0, 0)';
+        }
+      }
+      // Handle (bottom-left)
+      for (let i = 1; i <= 5; i++) {
+        g[15 - i][i] = '#1d4ed8';
+        g[14 - i][i] = '#3b82f6';
+        g[15 - i][i + 1] = '#1e3a8a';
+      }
+      // Steel arm
+      g[9][6] = '#94a3b8';
+      g[8][7] = '#cbd5e1';
+      g[7][8] = '#cbd5e1';
+      g[6][8] = '#94a3b8';
+      g[5][9] = '#94a3b8';
+      // Roller cylinder (diagonal top-right)
+      for (let k = -2; k <= 3; k++) {
+        const cx = 10 + k;
+        const cy = 5 - k;
+        if (cx >= 1 && cx < 15 && cy >= 1 && cy < 15) {
+          g[cy][cx] = '#f8fafc';
+          g[cy - 1][cx] = '#ffffff';
+          g[cy][cx - 1] = '#e2e8f0';
+          g[cy + 1][cx] = '#cbd5e1';
+          g[cy][cx + 1] = '#94a3b8';
+        }
+      }
+      break;
+    }
   }
 
   return g;
@@ -803,6 +871,22 @@ function generateTilePixels(tileIndex: number): PixelGrid {
 
 const tileCache = new Map<number, PixelGrid>();
 let realisticBricksCanvas: HTMLCanvasElement | null = null;
+let realisticPlasterCanvas: HTMLCanvasElement | null = null;
+let realisticPlasterPaintCanvas: HTMLCanvasElement | null = null;
+let realisticGrassTopCanvas: HTMLCanvasElement | null = null;
+let realisticDirtCanvas: HTMLCanvasElement | null = null;
+let realisticGrassSideCanvas: HTMLCanvasElement | null = null;
+let realisticStoneCanvas: HTMLCanvasElement | null = null;
+let realisticCobbleCanvas: HTMLCanvasElement | null = null;
+let realisticSandCanvas: HTMLCanvasElement | null = null;
+let realisticPlanksCanvas: HTMLCanvasElement | null = null;
+let realisticLogSideCanvas: HTMLCanvasElement | null = null;
+let realisticLogTopCanvas: HTMLCanvasElement | null = null;
+let realisticRoofTilesCanvas: HTMLCanvasElement | null = null;
+let realisticCeramicWhiteCanvas: HTMLCanvasElement | null = null;
+let realisticCeramicGroutCanvas: HTMLCanvasElement | null = null;
+let realisticCeramicMarbleCanvas: HTMLCanvasElement | null = null;
+let realisticCeramicGroutDarkCanvas: HTMLCanvasElement | null = null;
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
@@ -1140,6 +1224,89 @@ function getRealisticBricksCanvas(): HTMLCanvasElement | null {
   return canvas;
 }
 
+/**
+ * Generates a seamless 192x192 smooth mineral trowel-finished plaster ("reboco") texture,
+ * or a normalized bright white version (`paintBase = true`) for arbitrary vertex-color painting.
+ */
+function getRealisticPlasterCanvas(paintBase = false): HTMLCanvasElement | null {
+  if (paintBase && realisticPlasterPaintCanvas) return realisticPlasterPaintCanvas;
+  if (!paintBase && realisticPlasterCanvas) return realisticPlasterCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      // Soft cloudy mineral trowel variation + medium smoothing + fine sand grain
+      const broadCloud = pFbm(x, y, 4, 4, size, 3, 511);
+      const trowelSweep = pFbm(x * 0.8 + y * 0.25, y * 0.9, 6, 8, size, 2, 617);
+      const fineSand = pFbm(x, y, 32, 32, size, 2, 709);
+      const microGrit = pHash(x, y, size, size, 823) - 0.5;
+
+      const toneDelta =
+        (broadCloud - 0.5) * 20 +
+        (trowelSweep - 0.5) * 14 +
+        (fineSand - 0.5) * 9 +
+        microGrit * 7;
+
+      if (paintBase) {
+        // High neutral albedo so RGB vertex tint produces true custom paint colors with plaster grain
+        const lum = clampByte(242 + toneDelta * 0.65);
+        data[idx] = lum;
+        data[idx + 1] = lum;
+        data[idx + 2] = lum;
+        data[idx + 3] = 255;
+      } else {
+        // Warm natural gray-beige cement/lime plaster matching real reboco
+        data[idx] = clampByte(178 + toneDelta);
+        data[idx + 1] = clampByte(173 + toneDelta * 0.97);
+        data[idx + 2] = clampByte(163 + toneDelta * 0.92);
+        data[idx + 3] = 255;
+      }
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  if (paintBase) {
+    realisticPlasterPaintCanvas = canvas;
+  } else {
+    realisticPlasterCanvas = canvas;
+  }
+  return canvas;
+}
+
+function drawHdTileToAtlas(
+  ctx: CanvasRenderingContext2D,
+  tileCanvas: HTMLCanvasElement,
+  cellX: number,
+  cellY: number
+): void {
+  const ix = cellX + INNER_OFFSET;
+  const iy = cellY + INNER_OFFSET;
+  ctx.drawImage(tileCanvas, ix, iy, INNER_SIZE, INNER_SIZE);
+
+  // Top & bottom edge strips
+  ctx.drawImage(tileCanvas, 0, 0, INNER_SIZE, 1, ix, cellY, INNER_SIZE, INNER_OFFSET);
+  ctx.drawImage(tileCanvas, 0, INNER_SIZE - 1, INNER_SIZE, 1, ix, iy + INNER_SIZE, INNER_SIZE, INNER_OFFSET);
+  // Left & right edge strips
+  ctx.drawImage(tileCanvas, 0, 0, 1, INNER_SIZE, cellX, iy, INNER_OFFSET, INNER_SIZE);
+  ctx.drawImage(tileCanvas, INNER_SIZE - 1, 0, 1, INNER_SIZE, ix + INNER_SIZE, iy, INNER_OFFSET, INNER_SIZE);
+  // 4 corners
+  ctx.drawImage(tileCanvas, 0, 0, 1, 1, cellX, cellY, INNER_OFFSET, INNER_OFFSET);
+  ctx.drawImage(tileCanvas, INNER_SIZE - 1, 0, 1, 1, ix + INNER_SIZE, cellY, INNER_OFFSET, INNER_OFFSET);
+  ctx.drawImage(tileCanvas, 0, INNER_SIZE - 1, 1, 1, cellX, iy + INNER_SIZE, INNER_OFFSET, INNER_OFFSET);
+  ctx.drawImage(tileCanvas, INNER_SIZE - 1, INNER_SIZE - 1, 1, 1, ix + INNER_SIZE, iy + INNER_SIZE, INNER_OFFSET, INNER_OFFSET);
+}
+
 export function getTilePixels(tileIndex: number): PixelGrid {
   let cached = tileCache.get(tileIndex);
   if (!cached) {
@@ -1171,25 +1338,1181 @@ export function getTileUVBounds(tileIndex: number): [number, number, number, num
   return [u0, v0, u1, v1];
 }
 
-export function createVoxelAtlasTexture(scene: Scene): DynamicTexture {
+/**
+ * Bright, lush, 100% seamless 192x192 meadow grass top with toroidally wrapped
+ * curved grass blades, sunlit blade tips, and tiny clover sprigs.
+ */
+function getRealisticGrassTopCanvas(): HTMLCanvasElement | null {
+  if (realisticGrassTopCanvas) return realisticGrassTopCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Bright natural turf bed underlayer
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const patch = pFbm(x, y, 4, 4, size, 3, 211);
+      const micro = pHash(x, y, size, size, 313) - 0.5;
+      const sunPatch = (patch - 0.5) * 34 + micro * 16;
+      data[idx] = clampByte(82 + sunPatch * 0.75);
+      data[idx + 1] = clampByte(168 + sunPatch);
+      data[idx + 2] = clampByte(48 + sunPatch * 0.5);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Subtle warm soil/thatch flecks deep under the blades
+  const rand = seededRand(9317);
+  for (let i = 0; i < 90; i++) {
+    const sx = rand() * size;
+    const sy = rand() * size;
+    const r = 0.8 + rand() * 1.4;
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(138, 114, 62, 0.32)' : 'rgba(64, 128, 34, 0.45)';
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        if (sx + ox < -4 || sx + ox > size + 4 || sy + oy < -4 || sy + oy > size + 4) continue;
+        ctx.beginPath();
+        ctx.arc(sx + ox, sy + oy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // 460 toroidally wrapped curved grass blades for crisp, bright, zero-seam turf
+  for (let i = 0; i < 460; i++) {
+    const bx = rand() * size;
+    const by = rand() * size;
+    const angle = rand() * Math.PI * 2;
+    const len = 13 + rand() * 18;
+    const width = 1.9 + rand() * 1.6;
+    const curve = (rand() - 0.5) * 9;
+
+    const tx = bx + Math.cos(angle) * len;
+    const ty = by + Math.sin(angle) * len;
+    const perpX = -Math.sin(angle);
+    const perpY = Math.cos(angle);
+    const cx = (bx + tx) * 0.5 + perpX * curve;
+    const cy = (by + ty) * 0.5 + perpY * curve;
+
+    const bright = rand();
+    const baseCol = bright > 0.65 ? '#48a62a' : bright > 0.25 ? '#3d9423' : '#33821c';
+    const midCol = bright > 0.65 ? '#72d442' : bright > 0.25 ? '#5ec234' : '#4eae2b';
+    const tipCol = bright > 0.65 ? '#a5f068' : bright > 0.25 ? '#8ce352' : '#76cf44';
+
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const x0 = bx + ox;
+        const y0 = by + oy;
+        const x1 = tx + ox;
+        const y1 = ty + oy;
+        if (
+          Math.max(x0, x1) < -6 ||
+          Math.min(x0, x1) > size + 6 ||
+          Math.max(y0, y1) < -6 ||
+          Math.min(y0, y1) > size + 6
+        ) {
+          continue;
+        }
+        const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+        grad.addColorStop(0, baseCol);
+        grad.addColorStop(0.55, midCol);
+        grad.addColorStop(1, tipCol);
+
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(x0 - perpX * width, y0 - perpY * width);
+        ctx.quadraticCurveTo(cx + ox - perpX * (width * 0.45), cy + oy - perpY * (width * 0.45), x1, y1);
+        ctx.quadraticCurveTo(cx + ox + perpX * (width * 0.45), cy + oy + perpY * (width * 0.45), x0 + perpX * width, y0 + perpY * width);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+
+  // Tiny bright 3-leaf clovers for organic lawn richness
+  for (let c = 0; c < 6; c++) {
+    const clx = rand() * size;
+    const cly = rand() * size;
+    const rot = rand() * Math.PI * 2;
+    const sc = 0.85 + rand() * 0.4;
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const px = clx + ox;
+        const py = cly + oy;
+        if (px < -10 || px > size + 10 || py < -10 || py > size + 10) continue;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(rot);
+        ctx.scale(sc, sc);
+        for (let l = 0; l < 3; l++) {
+          const a = (l * Math.PI * 2) / 3;
+          ctx.beginPath();
+          ctx.ellipse(Math.cos(a) * 3.1, Math.sin(a) * 3.1, 2.7, 2.0, a, 0, Math.PI * 2);
+          ctx.fillStyle = l === 0 ? '#8ae354' : '#6fd142';
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  realisticGrassTopCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Bright, natural 3D slope-lit 192x192 soil/dirt texture with organic clods,
+ * smooth embedded pebbles, fine mineral sand grains, and pale dry rootlets.
+ */
+function getRealisticDirtCanvas(): HTMLCanvasElement | null {
+  if (realisticDirtCanvas) return realisticDirtCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const total = size * size;
+  const hArr = new Float32Array(total);
+  const pebbleMask = new Float32Array(total);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const pIdx = y * size + x;
+      const clod = pFbm(x, y, 8, 8, size, 3, 401);
+      const crumb = pFbm(x, y, 24, 24, size, 3, 433);
+      const grit = pHash(x, y, size, size, 457) - 0.5;
+      const pebNoise = pFbm(x, y, 14, 14, size, 2, 491);
+      const isPeb = pebNoise > 0.72 ? (pebNoise - 0.72) * 3.5 : 0;
+      pebbleMask[pIdx] = Math.min(1, isPeb);
+      hArr[pIdx] = 0.45 + (clod - 0.5) * 0.35 + (crumb - 0.5) * 0.24 + grit * 0.1 + pebbleMask[pIdx] * 0.32;
+    }
+  }
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const lx = -0.35;
+  const ly = -0.68;
+  const lz = 0.64;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const nx = (hArr[y * size + xm] - hArr[y * size + xp]) * 1.9;
+      const ny = (hArr[ym * size + x] - hArr[yp * size + x]) * 1.9;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const ndotl = (nx * lx + ny * ly + lz) * invLen;
+      const relief = Math.max(0.72, Math.min(1.28, ndotl / lz));
+
+      const tone = pFbm(x, y, 6, 6, size, 2, 503);
+      const grit = pHash(x, y, size, size, 521);
+
+      // Warm, bright earthy chestnut soil (never muddy black)
+      let r = 166 + (tone - 0.5) * 28;
+      let g = 118 + (tone - 0.5) * 22;
+      let b = 78 + (tone - 0.5) * 16;
+
+      if (grit > 0.88) {
+        r += 24;
+        g += 19;
+        b += 14;
+      } else if (grit < 0.1) {
+        r -= 20;
+        g -= 15;
+        b -= 11;
+      } else {
+        r += (grit - 0.5) * 14;
+        g += (grit - 0.5) * 11;
+        b += (grit - 0.5) * 8;
+      }
+
+      // Smooth warm-gray pebbles embedded in soil
+      const peb = pebbleMask[pIdx];
+      if (peb > 0.05) {
+        const pMix = Math.min(0.88, peb * 0.95);
+        const pLum = 164 + (grit - 0.5) * 18;
+        r = r * (1 - pMix) + pLum * pMix;
+        g = g * (1 - pMix) + (pLum - 4) * pMix;
+        b = b * (1 - pMix) + (pLum - 12) * pMix;
+      }
+
+      data[idx] = clampByte(r * relief);
+      data[idx + 1] = clampByte(g * relief);
+      data[idx + 2] = clampByte(b * relief);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Subtle dry grass fibers / fine roots wrapped across dirt
+  const rand = seededRand(5507);
+  ctx.lineWidth = 1.1;
+  for (let i = 0; i < 24; i++) {
+    const rx = rand() * size;
+    const ry = rand() * size;
+    const ang = rand() * Math.PI * 2;
+    const len = 7 + rand() * 11;
+    ctx.strokeStyle = rand() > 0.5 ? 'rgba(202, 168, 114, 0.55)' : 'rgba(128, 164, 72, 0.42)';
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const x0 = rx + ox;
+        const y0 = ry + oy;
+        if (x0 < -14 || x0 > size + 14 || y0 < -14 || y0 > size + 14) continue;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo(
+          x0 + Math.cos(ang + 0.3) * len * 0.5,
+          y0 + Math.sin(ang + 0.3) * len * 0.5,
+          x0 + Math.cos(ang) * len,
+          y0 + Math.sin(ang) * len
+        );
+        ctx.stroke();
+      }
+    }
+  }
+
+  realisticDirtCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Bright, seamless 192x192 grass block side combining the HD dirt soil with
+ * a lush top turf cap and crisp hanging 3D grass blades along the rim.
+ */
+function getRealisticGrassSideCanvas(): HTMLCanvasElement | null {
+  if (realisticGrassSideCanvas) return realisticGrassSideCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const dirt = getRealisticDirtCanvas();
+  const grass = getRealisticGrassTopCanvas();
+  if (!dirt || !grass) return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.drawImage(dirt, 0, 0, size, size);
+
+  const gData = grass.getContext('2d')!.getImageData(0, 0, size, size).data;
+  const outImg = ctx.getImageData(0, 0, size, size);
+  const out = outImg.data;
+
+  // Base undulating turf overhang + gentle AO shadow underneath
+  for (let x = 0; x < size; x++) {
+    const wave =
+      Math.sin((x / size) * Math.PI * 6) * 6 +
+      Math.cos((x / size) * Math.PI * 14 + 0.9) * 4 +
+      (pHash(x, 7, size, 16, 613) - 0.5) * 6;
+    const depth = Math.max(26, Math.min(54, Math.round(38 + wave)));
+
+    for (let y = 0; y < Math.min(size, depth + 7); y++) {
+      const idx = (y * size + x) * 4;
+      if (y < depth) {
+        const crest = y < 6 ? 1.07 - (y / 6) * 0.07 : 1.0;
+        const rimShade = y > depth - 4 ? 0.86 + ((depth - y) / 4) * 0.14 : 1.0;
+        const mul = crest * rimShade;
+        out[idx] = clampByte(gData[idx] * mul);
+        out[idx + 1] = clampByte(gData[idx + 1] * mul);
+        out[idx + 2] = clampByte(gData[idx + 2] * mul);
+        out[idx + 3] = 255;
+      } else {
+        const shadowT = 1 - (y - depth) / 7;
+        const ao = 1 - shadowT * 0.25;
+        out[idx] = clampByte(out[idx] * ao);
+        out[idx + 1] = clampByte(out[idx + 1] * ao);
+        out[idx + 2] = clampByte(out[idx + 2] * ao);
+      }
+    }
+  }
+  ctx.putImageData(outImg, 0, 0);
+
+  // Draw crisp overhanging grass blades draping over the dirt edge (toroidal in X)
+  const rand = seededRand(6419);
+  for (let i = 0; i < 74; i++) {
+    const bx = rand() * size;
+    const startY = 18 + rand() * 14;
+    const dropLen = 14 + rand() * 20;
+    const lean = (rand() - 0.5) * 6;
+    const halfW = 1.6 + rand() * 1.4;
+    const tipX = bx + lean;
+    const tipY = startY + dropLen;
+
+    for (const ox of [-size, 0, size]) {
+      const x0 = bx + ox;
+      const x1 = tipX + ox;
+      if (Math.max(x0, x1) < -6 || Math.min(x0, x1) > size + 6) continue;
+      const grad = ctx.createLinearGradient(x0, startY, x1, tipY);
+      grad.addColorStop(0, '#62c837');
+      grad.addColorStop(0.6, '#7ee04b');
+      grad.addColorStop(1, '#52b02c');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(x0 - halfW, startY);
+      ctx.quadraticCurveTo(x0 + lean * 0.4 - halfW * 0.4, startY + dropLen * 0.55, x1, tipY);
+      ctx.quadraticCurveTo(x0 + lean * 0.4 + halfW * 0.4, startY + dropLen * 0.55, x0 + halfW, startY);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  realisticGrassSideCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Bright, natural 3D-lit 192x192 limestone/granite block texture.
+ */
+function getRealisticStoneCanvas(): HTMLCanvasElement | null {
+  if (realisticStoneCanvas) return realisticStoneCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const hArr = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const strata = pFbm(x * 0.6, y * 1.8, 6, 14, size, 3, 701);
+      const grain = pFbm(x, y, 28, 28, size, 2, 719);
+      const crack = pFbm(x, y, 10, 18, size, 3, 733);
+      let h = 0.55 + (strata - 0.5) * 0.25 + (grain - 0.5) * 0.14;
+      if (crack < 0.26) h -= (0.26 - crack) * 0.55;
+      hArr[y * size + x] = h;
+    }
+  }
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const lx = -0.35;
+  const ly = -0.68;
+  const lz = 0.64;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const nx = (hArr[y * size + xm] - hArr[y * size + xp]) * 1.55;
+      const ny = (hArr[ym * size + x] - hArr[yp * size + x]) * 1.55;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const ndotl = (nx * lx + ny * ly + lz) * invLen;
+      const relief = Math.max(0.78, Math.min(1.22, ndotl / lz));
+
+      const tone = pFbm(x, y, 8, 8, size, 2, 743);
+      const fleck = pHash(x, y, size, size, 757);
+
+      let lum = 174 + (tone - 0.5) * 24 + (fleck - 0.5) * 14;
+      if (fleck > 0.92) lum += 18;
+      else if (fleck < 0.06) lum -= 18;
+
+      data[idx] = clampByte(lum * relief);
+      data[idx + 1] = clampByte((lum + 2) * relief);
+      data[idx + 2] = clampByte((lum + 6) * relief);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticStoneCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Bright, sculpted 192x192 3D cobblestone texture.
+ */
+function getRealisticCobbleCanvas(): HTMLCanvasElement | null {
+  if (realisticCobbleCanvas) return realisticCobbleCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const rows = 4;
+  const cols = 4;
+  const cellW = size / cols;
+  const cellH = size / rows;
+
+  const hArr = new Float32Array(size * size);
+  const stoneIdArr = new Uint8Array(size * size);
+  const isMortarArr = new Uint8Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const pIdx = y * size + x;
+      const wy = (((y + (pFbm(x, y, 8, 8, size, 2, 809) - 0.5) * 5) % size) + size) % size;
+      const row = Math.floor(wy / cellH) % rows;
+      const inY = wy - row * cellH;
+      const rowOff = (row % 2) * (cellW * 0.5);
+      const wx = (((x + rowOff + (pFbm(x, y, 10, 10, size, 2, 811) - 0.5) * 6) % size) + size) % size;
+      const col = Math.floor(wx / cellW) % cols;
+      const inX = wx - col * cellW;
+
+      const distX = Math.min(inX, cellW - inX);
+      const distY = Math.min(inY, cellH - inY);
+      const seamNoise = pFbm(x, y, 20, 20, size, 2, 823) * 2.5;
+      const edge = Math.min(distX, distY) - (3.0 + seamNoise);
+      const cornerDist = Math.hypot(Math.max(0, 6 - distX), Math.max(0, 6 - distY));
+      const inMortar = edge <= 0 || cornerDist > 6.5;
+
+      stoneIdArr[pIdx] = row * cols + col;
+      if (inMortar) {
+        isMortarArr[pIdx] = 1;
+        hArr[pIdx] = 0.28 + (pHash(x, y, size, size, 829) - 0.5) * 0.1;
+      } else {
+        isMortarArr[pIdx] = 0;
+        const bevel = Math.min(1, edge / 8);
+        const surf = pFbm(x, y, 18, 18, size, 2, 839);
+        hArr[pIdx] = 0.52 + bevel * 0.34 + (surf - 0.5) * 0.12;
+      }
+    }
+  }
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const lx = -0.35;
+  const ly = -0.68;
+  const lz = 0.64;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const nx = (hArr[y * size + xm] - hArr[y * size + xp]) * 1.9;
+      const ny = (hArr[ym * size + x] - hArr[yp * size + x]) * 1.9;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const ndotl = (nx * lx + ny * ly + lz) * invLen;
+      const relief = Math.max(0.7, Math.min(1.28, ndotl / lz));
+
+      const grit = pHash(x, y, size, size, 853) - 0.5;
+      if (isMortarArr[pIdx]) {
+        const mLum = 136 + grit * 16;
+        data[idx] = clampByte(mLum * relief);
+        data[idx + 1] = clampByte((mLum - 2) * relief);
+        data[idx + 2] = clampByte((mLum - 6) * relief);
+      } else {
+        const sid = stoneIdArr[pIdx];
+        const sTone = pHash(sid, 3, 16, 4, 859);
+        const lum = 166 + (sTone - 0.5) * 30 + grit * 14;
+        data[idx] = clampByte(lum * relief);
+        data[idx + 1] = clampByte((lum + 2) * relief);
+        data[idx + 2] = clampByte((lum + 6) * relief);
+      }
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticCobbleCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Bright, golden wind-rippled 192x192 desert/beach sand texture.
+ */
+function getRealisticSandCanvas(): HTMLCanvasElement | null {
+  if (realisticSandCanvas) return realisticSandCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const hArr = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const warp = (pFbm(x, y, 6, 6, size, 2, 877) - 0.5) * 8;
+      const phase = ((x + y * 2 + warp) / size) * Math.PI * 10;
+      const ripple = Math.sin(phase) * 0.16;
+      const grain = (pHash(x, y, size, size, 883) - 0.5) * 0.08;
+      hArr[y * size + x] = 0.5 + ripple + grain;
+    }
+  }
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const lx = -0.35;
+  const ly = -0.68;
+  const lz = 0.64;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const nx = (hArr[y * size + xm] - hArr[y * size + xp]) * 1.4;
+      const ny = (hArr[ym * size + x] - hArr[yp * size + x]) * 1.4;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const ndotl = (nx * lx + ny * ly + lz) * invLen;
+      const relief = Math.max(0.86, Math.min(1.14, ndotl / lz));
+
+      const sparkle = pHash(x, y, size, size, 887);
+      let r = 240;
+      let g = 223;
+      let b = 171;
+      if (sparkle > 0.94) {
+        r += 14;
+        g += 14;
+        b += 16;
+      } else {
+        const d = (sparkle - 0.5) * 14;
+        r += d;
+        g += d * 0.9;
+        b += d * 0.7;
+      }
+
+      data[idx] = clampByte(r * relief);
+      data[idx + 1] = clampByte(g * relief);
+      data[idx + 2] = clampByte(b * relief);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticSandCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Warm, bright natural oak planks 192x192 texture with wood grain & beveled seams.
+ */
+function getRealisticPlanksCanvas(): HTMLCanvasElement | null {
+  if (realisticPlanksCanvas) return realisticPlanksCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const plankH = size / 4;
+
+  for (let y = 0; y < size; y++) {
+    const row = Math.floor(y / plankH);
+    const inY = y - row * plankH;
+    const jointX = (row * 68 + 44) % size;
+
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const distJoint = Math.min(Math.abs(x - jointX), size - Math.abs(x - jointX));
+      const isHorizSeam = inY < 2 || inY >= plankH - 1;
+      const isVertSeam = distJoint < 2;
+
+      const plankIndex = row * 2 + (x >= jointX ? 1 : 0);
+      const pVar = pHash(plankIndex, row, 16, 4, 907) - 0.5;
+      const grainWave = Math.sin((inY * 0.55 + pFbm(x, y, 4, 16, size, 2, 919) * 14) + pVar * 8);
+      const fiber = pSmoothNoise(x, y, 6, 48, size, 929) - 0.5;
+
+      let r = 208 + pVar * 22 + grainWave * 10 + fiber * 16;
+      let g = 161 + pVar * 18 + grainWave * 8 + fiber * 13;
+      let b = 98 + pVar * 12 + grainWave * 5 + fiber * 9;
+
+      if (isHorizSeam || isVertSeam) {
+        r *= 0.62;
+        g *= 0.62;
+        b *= 0.62;
+      } else if (inY === 2 || inY === 3 || distJoint === 2) {
+        r += 16;
+        g += 14;
+        b += 10;
+      }
+
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticPlanksCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Bright, natural 3D-lit oak tree bark 192x192 texture.
+ */
+function getRealisticLogSideCanvas(): HTMLCanvasElement | null {
+  if (realisticLogSideCanvas) return realisticLogSideCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const hArr = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const warpX = x + (pFbm(x, y, 6, 6, size, 2, 941) - 0.5) * 9;
+      const ridge = Math.sin((warpX / size) * Math.PI * 16) * 0.28;
+      const detail = (pFbm(x, y, 28, 10, size, 3, 953) - 0.5) * 0.34;
+      hArr[y * size + x] = 0.5 + ridge + detail;
+    }
+  }
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const lx = -0.35;
+  const ly = -0.68;
+  const lz = 0.64;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const nx = (hArr[y * size + xm] - hArr[y * size + xp]) * 2.0;
+      const ny = (hArr[ym * size + x] - hArr[yp * size + x]) * 2.0;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const ndotl = (nx * lx + ny * ly + lz) * invLen;
+      const relief = Math.max(0.72, Math.min(1.28, ndotl / lz));
+
+      const tone = pFbm(x, y, 12, 8, size, 2, 967) - 0.5;
+      const r = 128 + tone * 26;
+      const g = 93 + tone * 20;
+      const b = 56 + tone * 14;
+
+      data[idx] = clampByte(r * relief);
+      data[idx + 1] = clampByte(g * relief);
+      data[idx + 2] = clampByte(b * relief);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticLogSideCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Natural concentric wood rings 192x192 texture for tree trunk cut ends.
+ */
+function getRealisticLogTopCanvas(): HTMLCanvasElement | null {
+  if (realisticLogTopCanvas) return realisticLogTopCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const half = size * 0.5;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const dx = x - half;
+      const dy = y - half;
+      const dist = Math.hypot(dx, dy) + (pFbm(x, y, 8, 8, size, 2, 977) - 0.5) * 6;
+      const barkRim = half - 14 + (pFbm(x, y, 16, 16, size, 2, 983) - 0.5) * 4;
+
+      if (dist > barkRim) {
+        const bNoise = pFbm(x, y, 20, 20, size, 2, 991) - 0.5;
+        data[idx] = clampByte(112 + bNoise * 32);
+        data[idx + 1] = clampByte(78 + bNoise * 24);
+        data[idx + 2] = clampByte(45 + bNoise * 16);
+      } else {
+        const ring = Math.sin(dist * 0.52);
+        const grain = (pHash(x, y, size, size, 997) - 0.5) * 10;
+        data[idx] = clampByte(214 + ring * 16 + grain);
+        data[idx + 1] = clampByte(174 + ring * 14 + grain * 0.8);
+        data[idx + 2] = clampByte(116 + ring * 10 + grain * 0.6);
+      }
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticLogTopCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Bright 3D curved Spanish clay roof tiles 192x192 texture.
+ */
+function getRealisticRoofTilesCanvas(): HTMLCanvasElement | null {
+  if (realisticRoofTilesCanvas) return realisticRoofTilesCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const rows = 4;
+  const cols = 6;
+  const rowH = size / rows;
+  const colW = size / cols;
+
+  const hArr = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const row = Math.floor(y / rowH);
+    const inY = (y - row * rowH) / rowH;
+    const shift = (row % 2) * (colW * 0.5);
+    for (let x = 0; x < size; x++) {
+      const wx = (x + shift) % size;
+      const col = Math.floor(wx / colW);
+      const inX = (wx - col * colW) / colW;
+      const arch = Math.sin(inX * Math.PI) * 0.42;
+      const overlap = (1 - inY) * 0.25;
+      const lipDrop = inY > 0.88 ? -0.35 : 0;
+      const clayGrain = (pFbm(x, y, 24, 24, size, 2, 1009) - 0.5) * 0.08;
+      hArr[y * size + x] = 0.4 + arch + overlap + lipDrop + clayGrain;
+    }
+  }
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const lx = -0.35;
+  const ly = -0.68;
+  const lz = 0.64;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const nx = (hArr[y * size + xm] - hArr[y * size + xp]) * 1.8;
+      const ny = (hArr[ym * size + x] - hArr[yp * size + x]) * 1.8;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const ndotl = (nx * lx + ny * ly + lz) * invLen;
+      const relief = Math.max(0.68, Math.min(1.28, ndotl / lz));
+
+      const row = Math.floor(y / rowH);
+      const col = Math.floor(((x + (row % 2) * (colW * 0.5)) % size) / colW);
+      const tileVar = (pHash(col, row, cols, rows, 1021) - 0.5) * 24;
+
+      const r = 208 + tileVar;
+      const g = 98 + tileVar * 0.6;
+      const b = 64 + tileVar * 0.4;
+
+      data[idx] = clampByte(r * relief);
+      data[idx + 1] = clampByte(g * relief);
+      data[idx + 2] = clampByte(b * relief);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticRoofTilesCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Crisp satin-gloss white porcelain ceramic tile surface with soft mineral sheen
+ * and subtle beveled edge highlights.
+ */
+function getRealisticCeramicWhiteCanvas(): HTMLCanvasElement | null {
+  if (realisticCeramicWhiteCanvas) return realisticCeramicWhiteCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const u = x / (size - 1);
+      const v = y / (size - 1);
+
+      // Soft satin porcelain glaze & subtle mineral clouding
+      const sheen = Math.sin((u * 0.8 + v * 0.6) * Math.PI) * 5;
+      const cloud = (pFbm(x, y, 4, 4, size, 3, 1103) - 0.5) * 8;
+      const vein = Math.max(0, 1 - Math.abs(pFbm(x * 1.1 + y * 0.4, y * 0.9, 5, 5, size, 3, 1117) - 0.5) * 16) * -7;
+      const micro = (pHash(x, y, size, size, 1129) - 0.5) * 2.5;
+
+      // Crisp 3D-lit beveled porcelain rim around each ceramic plaque
+      const dTop = y;
+      const dLeft = x;
+      const dBottom = size - 1 - y;
+      const dRight = size - 1 - x;
+      let bevel = 0;
+      if (dTop < 4 || dLeft < 4) bevel += 8;
+      if (dBottom < 4 || dRight < 4) bevel -= 14;
+      if (dTop < 2 || dLeft < 2) bevel += 4;
+      if (dBottom < 2 || dRight < 2) bevel -= 8;
+
+      const base = 242 + sheen + cloud + vein + micro + bevel;
+      data[idx] = clampByte(base);
+      data[idx + 1] = clampByte(base + 1.5);
+      data[idx + 2] = clampByte(base + 3);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticCeramicWhiteCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Fine cementitious tile grout / mortar joint ("massa de divisão / rejunte").
+ */
+function getRealisticCeramicGroutCanvas(): HTMLCanvasElement | null {
+  if (realisticCeramicGroutCanvas) return realisticCeramicGroutCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const patch = (pFbm(x, y, 8, 8, size, 3, 1201) - 0.5) * 16;
+      const sand = (pHash(x, y, size, size, 1217) - 0.5) * 18;
+      const base = 166 + patch + sand;
+      data[idx] = clampByte(base);
+      data[idx + 1] = clampByte(base + 2);
+      data[idx + 2] = clampByte(base + 4);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticCeramicGroutCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * White marbled porcelain ceramic tile with realistic smoky-gray mineral veins
+ * and subtle satin bevel highlights.
+ */
+function getRealisticCeramicMarbleCanvas(): HTMLCanvasElement | null {
+  if (realisticCeramicMarbleCanvas) return realisticCeramicMarbleCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const u = x / (size - 1);
+      const v = y / (size - 1);
+
+      const warpX = x + (pFbm(x, y, 4, 4, size, 3, 1301) - 0.5) * 44;
+      const warpY = y + (pFbm(x, y, 4, 4, size, 3, 1319) - 0.5) * 44;
+
+      // Primary and secondary organic marble veins
+      const ridge1 = Math.abs(pFbm(warpX, warpY, 3, 3, size, 3, 1337) - 0.5) * 2.0;
+      const vein1 = Math.pow(Math.max(0, 1 - ridge1 * 6.5), 2.2);
+
+      const ridge2 = Math.abs(pFbm(warpX * 1.4, warpY * 1.4, 5, 5, size, 3, 1361) - 0.5) * 2.0;
+      const vein2 = Math.pow(Math.max(0, 1 - ridge2 * 9.0), 2.4);
+
+      const cloud = (pFbm(x, y, 3, 3, size, 3, 1381) - 0.5) * 14;
+      const sheen = Math.sin((u * 0.7 + v * 0.7) * Math.PI) * 5;
+      const micro = (pHash(x, y, size, size, 1399) - 0.5) * 3;
+
+      // Crisp 3D-lit beveled edge
+      const edgeDist = Math.min(x, y, size - 1 - x, size - 1 - y);
+      let bevel = 0;
+      if (edgeDist < 4) {
+        if (x < 4 || y < 4) bevel += 6;
+        if (size - 1 - x < 4 || size - 1 - y < 4) bevel -= 14;
+      }
+
+      const darken = vein1 * 56 + vein2 * 34;
+      const base = 243 + sheen + cloud + micro + bevel - darken;
+      data[idx] = clampByte(base);
+      data[idx + 1] = clampByte(base + 1);
+      data[idx + 2] = clampByte(base + 2);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticCeramicMarbleCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Medium-dark slate cementitious grout / mortar joint ("massa de divisão").
+ */
+function getRealisticCeramicGroutDarkCanvas(): HTMLCanvasElement | null {
+  if (realisticCeramicGroutDarkCanvas) return realisticCeramicGroutDarkCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const patch = (pFbm(x, y, 8, 8, size, 3, 1423) - 0.5) * 18;
+      const sand = (pHash(x, y, size, size, 1439) - 0.5) * 20;
+      const base = 112 + patch + sand;
+      data[idx] = clampByte(base);
+      data[idx + 1] = clampByte(base + 2);
+      data[idx + 2] = clampByte(base + 5);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  realisticCeramicGroutDarkCanvas = canvas;
+  return canvas;
+}
+
+function drawGrassTuftCanvas(ctx: CanvasRenderingContext2D, size: number): void {
+  ctx.clearRect(0, 0, size, size);
+
+  const rand = seededRand(8421);
+  const bladeCount = 28;
+
+  interface BladeSpec {
+    baseX: number;
+    tipX: number;
+    tipY: number;
+    ctrlX: number;
+    ctrlY: number;
+    baseHalfW: number;
+    depthShade: number;
+  }
+
+  const blades: BladeSpec[] = [];
+  for (let i = 0; i < bladeCount; i++) {
+    const t = i / (bladeCount - 1);
+    const baseX = size * (0.14 + t * 0.72 + (rand() - 0.5) * 0.04);
+    const lean = (t - 0.5) * 1.15 + (rand() - 0.5) * 0.55;
+    const h = size * (0.44 + rand() * 0.50);
+    const tipX = Math.max(8, Math.min(size - 8, baseX + lean * size * 0.24));
+    const tipY = Math.max(6, size - h);
+    const ctrlX = (baseX + tipX) * 0.5 + lean * size * 0.05;
+    const ctrlY = size - h * 0.55;
+    const baseHalfW = 4.2 + rand() * 3.6;
+    const depthShade = 0.74 + rand() * 0.34;
+    blades.push({ baseX, tipX, tipY, ctrlX, ctrlY, baseHalfW, depthShade });
+  }
+
+  blades.sort((a, b) => a.depthShade - b.depthShade);
+
+  for (const b of blades) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(b.baseX - b.baseHalfW, size);
+    ctx.quadraticCurveTo(b.ctrlX - b.baseHalfW * 0.45, b.ctrlY, b.tipX, b.tipY);
+    ctx.quadraticCurveTo(b.ctrlX + b.baseHalfW * 0.45, b.ctrlY, b.baseX + b.baseHalfW, size);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(0, size, 0, b.tipY);
+    grad.addColorStop(0, b.depthShade > 0.9 ? '#449e27' : '#37891f');
+    grad.addColorStop(0.5, b.depthShade > 0.9 ? '#6ed341' : '#59be34');
+    grad.addColorStop(1, b.depthShade > 0.9 ? '#a6f266' : '#8ce352');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Subtle sunlit midrib highlight along center of blade
+    ctx.strokeStyle = 'rgba(210, 255, 145, 0.28)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(b.baseX, size);
+    ctx.quadraticCurveTo(b.ctrlX, b.ctrlY, b.tipX, b.tipY);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Two bright 3-leaf clover accents
+  const clovers = [
+    { cx: size * 0.34, cy: size * 0.64, scale: 0.9, rot: -0.2 },
+    { cx: size * 0.68, cy: size * 0.58, scale: 0.8, rot: 0.25 },
+  ];
+  for (const cl of clovers) {
+    ctx.save();
+    ctx.translate(cl.cx, cl.cy);
+    ctx.rotate(cl.rot);
+    ctx.scale(cl.scale, cl.scale);
+    ctx.strokeStyle = '#4eb02a';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, size * 0.38);
+    ctx.stroke();
+
+    for (let l = 0; l < 3; l++) {
+      const ang = -Math.PI * 0.5 + (l - 1) * 1.15;
+      const lx = Math.cos(ang) * 9;
+      const ly = Math.sin(ang) * 8;
+      ctx.beginPath();
+      ctx.ellipse(lx, ly, 7.5, 5.5, ang, 0, Math.PI * 2);
+      ctx.fillStyle = l === 1 ? '#87e354' : '#6acc3c';
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+export function createGrassTuftTexture(scene: Scene): DynamicTexture {
+  const size = 256;
   const tex = new DynamicTexture(
-    'voxel-atlas',
-    { width: ATLAS_SIZE, height: ATLAS_SIZE },
+    'grass-tuft-tex',
+    { width: size, height: size },
     scene,
-    false,
-    Texture.NEAREST_SAMPLINGMODE
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE
   );
   tex.hasAlpha = true;
   tex.wrapU = Texture.CLAMP_ADDRESSMODE;
   tex.wrapV = Texture.CLAMP_ADDRESSMODE;
 
-  const ctx = tex.getContext();
+  const ctx = tex.getContext() as CanvasRenderingContext2D;
+  drawGrassTuftCanvas(ctx, size);
+  tex.update(true);
+  return tex;
+}
+
+function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
+  switch (tileIdx) {
+    case TileIndex.BRICKS:
+      return getRealisticBricksCanvas();
+    case TileIndex.PLASTER:
+      return getRealisticPlasterCanvas(false);
+    case TileIndex.PLASTER_PAINT_BASE:
+      return getRealisticPlasterCanvas(true);
+    case TileIndex.GRASS_TOP:
+      return getRealisticGrassTopCanvas();
+    case TileIndex.DIRT:
+      return getRealisticDirtCanvas();
+    case TileIndex.GRASS_SIDE:
+      return getRealisticGrassSideCanvas();
+    case TileIndex.STONE:
+      return getRealisticStoneCanvas();
+    case TileIndex.COBBLESTONE:
+      return getRealisticCobbleCanvas();
+    case TileIndex.SAND:
+      return getRealisticSandCanvas();
+    case TileIndex.PLANKS:
+      return getRealisticPlanksCanvas();
+    case TileIndex.LOG_SIDE:
+      return getRealisticLogSideCanvas();
+    case TileIndex.LOG_TOP:
+      return getRealisticLogTopCanvas();
+    case TileIndex.ROOF_TILES:
+      return getRealisticRoofTilesCanvas();
+    case TileIndex.CERAMIC_WHITE:
+      return getRealisticCeramicWhiteCanvas();
+    case TileIndex.CERAMIC_GROUT:
+      return getRealisticCeramicGroutCanvas();
+    case TileIndex.CERAMIC_MARBLE:
+      return getRealisticCeramicMarbleCanvas();
+    case TileIndex.CERAMIC_GROUT_DARK:
+      return getRealisticCeramicGroutDarkCanvas();
+    default:
+      return null;
+  }
+}
+
+export function createVoxelAtlasTexture(scene: Scene): DynamicTexture {
+  const tex = new DynamicTexture(
+    'voxel-atlas',
+    { width: ATLAS_SIZE, height: ATLAS_SIZE },
+    scene,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE
+  );
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.anisotropicFilteringLevel = 4;
+
+  const ctx = tex.getContext() as CanvasRenderingContext2D;
   if ('imageSmoothingEnabled' in ctx) {
-    (ctx as CanvasRenderingContext2D).imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = false;
   }
   ctx.clearRect(0, 0, ATLAS_SIZE, ATLAS_SIZE);
-
-  const bricksCanvas = getRealisticBricksCanvas();
 
   const allTileIndices = Object.values(TileIndex);
   for (const tileIdx of allTileIndices) {
@@ -1198,23 +2521,9 @@ export function createVoxelAtlasTexture(scene: Scene): DynamicTexture {
     const cellX = col * CELL_SIZE;
     const cellY = row * CELL_SIZE;
 
-    if (tileIdx === TileIndex.BRICKS && bricksCanvas) {
-      // Draw photorealistic 192x192 seamless ceramic bricks + 32px clamp edge padding
-      const ix = cellX + INNER_OFFSET;
-      const iy = cellY + INNER_OFFSET;
-      ctx.drawImage(bricksCanvas, ix, iy, INNER_SIZE, INNER_SIZE);
-
-      // Top & bottom edge strips
-      ctx.drawImage(bricksCanvas, 0, 0, INNER_SIZE, 1, ix, cellY, INNER_SIZE, INNER_OFFSET);
-      ctx.drawImage(bricksCanvas, 0, INNER_SIZE - 1, INNER_SIZE, 1, ix, iy + INNER_SIZE, INNER_SIZE, INNER_OFFSET);
-      // Left & right edge strips
-      ctx.drawImage(bricksCanvas, 0, 0, 1, INNER_SIZE, cellX, iy, INNER_OFFSET, INNER_SIZE);
-      ctx.drawImage(bricksCanvas, INNER_SIZE - 1, 0, 1, INNER_SIZE, ix + INNER_SIZE, iy, INNER_OFFSET, INNER_SIZE);
-      // 4 corners
-      ctx.drawImage(bricksCanvas, 0, 0, 1, 1, cellX, cellY, INNER_OFFSET, INNER_OFFSET);
-      ctx.drawImage(bricksCanvas, INNER_SIZE - 1, 0, 1, 1, ix + INNER_SIZE, cellY, INNER_OFFSET, INNER_OFFSET);
-      ctx.drawImage(bricksCanvas, 0, INNER_SIZE - 1, 1, 1, cellX, iy + INNER_SIZE, INNER_OFFSET, INNER_OFFSET);
-      ctx.drawImage(bricksCanvas, INNER_SIZE - 1, INNER_SIZE - 1, 1, 1, ix + INNER_SIZE, iy + INNER_SIZE, INNER_OFFSET, INNER_OFFSET);
+    const hdCanvas = getHdTileCanvas(tileIdx);
+    if (hdCanvas) {
+      drawHdTileToAtlas(ctx, hdCanvas, cellX, cellY);
       continue;
     }
 
@@ -1320,6 +2629,92 @@ export function getBlockPreviewUrl(blockId: BlockIdType): string {
     return url;
   }
 
+  if (blockId === BlockId.TROWEL) {
+    // Realistic Mason's Trowel (Colher de Pedreiro)
+    ctx.save();
+    ctx.translate(32, 32);
+    ctx.rotate(-Math.PI / 4);
+    // Wooden handle
+    ctx.fillStyle = '#783f1a';
+    ctx.beginPath();
+    ctx.roundRect(-26, -5, 17, 10, 4);
+    ctx.fill();
+    ctx.fillStyle = '#b46936';
+    ctx.fillRect(-24, -3.5, 13, 4);
+    // Brass ferrule
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(-9, -4.5, 4, 9);
+    // Curved steel shank
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-5, -2, 8, 4);
+    // Flat pointed trowel steel blade
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.moveTo(2, -13);
+    ctx.lineTo(26, 0);
+    ctx.lineTo(2, 13);
+    ctx.lineTo(-1, 6);
+    ctx.lineTo(-1, -6);
+    ctx.closePath();
+    ctx.fill();
+    // Blade specular highlight
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(3, -10);
+    ctx.lineTo(22, 0);
+    ctx.lineTo(3, 1);
+    ctx.closePath();
+    ctx.fill();
+    // Edge shadow
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+    const url = canvas.toDataURL();
+    previewUrlCache.set(blockId, url);
+    return url;
+  }
+
+  if (blockId === BlockId.PAINT_ROLLER) {
+    // Realistic Paint Roller (Rolo de Pintura)
+    ctx.save();
+    ctx.translate(32, 32);
+    ctx.rotate(-Math.PI / 4);
+    // Ergonomic grip handle
+    ctx.fillStyle = '#1e40af';
+    ctx.beginPath();
+    ctx.roundRect(-26, -4.5, 18, 9, 4);
+    ctx.fill();
+    ctx.fillStyle = '#3b82f6';
+    ctx.fillRect(-24, -3, 14, 3.5);
+    // Chrome wire frame
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-8, 0);
+    ctx.lineTo(4, 0);
+    ctx.lineTo(4, -12);
+    ctx.lineTo(14, -12);
+    ctx.stroke();
+    // Plush paint roller cylinder
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.roundRect(8, -16, 14, 32, 4);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(10, -14, 5, 28);
+    // End caps
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(9, -17, 12, 3);
+    ctx.fillRect(9, 14, 12, 3);
+    ctx.restore();
+    const url = canvas.toDataURL();
+    previewUrlCache.set(blockId, url);
+    return url;
+  }
+
   if (blockId === BlockId.DOOR_WOOD || blockId === BlockId.DOOR_MODERN) {
     const isModern = blockId === BlockId.DOOR_MODERN;
     // Frame
@@ -1365,16 +2760,157 @@ export function getBlockPreviewUrl(blockId: BlockIdType): string {
     return url;
   }
 
+  if (blockId === BlockId.WHITE_CERAMIC) {
+    // 2.5D preview of white ceramic floor tiles with visible grout lines + wall baseboard (rodapé)
+    ctx.fillStyle = '#9ea6b0';
+    ctx.beginPath();
+    ctx.moveTo(32, 22);
+    ctx.lineTo(58, 36);
+    ctx.lineTo(32, 52);
+    ctx.lineTo(6, 36);
+    ctx.closePath();
+    ctx.fill();
+
+    // Grout side edge thickness
+    ctx.fillStyle = '#828a94';
+    ctx.beginPath();
+    ctx.moveTo(6, 36);
+    ctx.lineTo(32, 52);
+    ctx.lineTo(32, 56);
+    ctx.lineTo(6, 40);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#6c747e';
+    ctx.beginPath();
+    ctx.moveTo(58, 36);
+    ctx.lineTo(32, 52);
+    ctx.lineTo(32, 56);
+    ctx.lineTo(58, 40);
+    ctx.closePath();
+    ctx.fill();
+
+    // 4 glossy white ceramic tiles separated by crisp gray grout lines
+    const drawQuad = (pts: [number, number][], fill: string) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawQuad([[32, 24], [43, 30], [32, 36], [21, 30]], '#ffffff');
+    drawQuad([[19, 31], [30, 37], [19, 43], [9, 36]], '#f8fafc');
+    drawQuad([[45, 31], [55, 36], [45, 43], [34, 37]], '#f1f5f9');
+    drawQuad([[32, 38], [43, 44], [32, 50], [21, 44]], '#ffffff');
+
+    // Raised rectangular wall baseboard (rodapé) along the back-left edge with center grout seam
+    drawQuad([[8, 26], [19, 19], [19, 28], [8, 35]], '#e2e8f0');
+    drawQuad([[21, 18], [32, 11], [32, 20], [21, 27]], '#f8fafc');
+    // Grout cap behind baseboard
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(8, 26);
+    ctx.lineTo(32, 11);
+    ctx.stroke();
+
+    const url = canvas.toDataURL();
+    previewUrlCache.set(blockId, url);
+    return url;
+  }
+
+  if (blockId === BlockId.DIAGONAL_CERAMIC) {
+    // 2.5D 3/4 preview matching diagonal marbled ceramic tiles ("quadrado de ponta em pé") + dark grout + 3-piece rodapé
+    const drawPoly = (pts: [number, number][], fill: string) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    // Dark charcoal mortar bed & front thickness edge
+    drawPoly([[12, 23], [52, 23], [58, 52], [6, 52]], '#353c47');
+    drawPoly([[6, 52], [58, 52], [58, 56], [6, 56]], '#272c35');
+
+    // Segmented rectangular marbled rodapé along the back wall (3 pieces with dark mortar backing)
+    drawPoly([[12, 12], [52, 12], [52, 23], [12, 23]], '#3b424d');
+    drawPoly([[13, 14], [24, 14], [24, 22], [13, 22]], '#edeef0');
+    drawPoly([[26, 14], [38, 14], [38, 22], [26, 22]], '#e5e7eb');
+    drawPoly([[40, 14], [51, 14], [51, 22], [40, 22]], '#f3f4f6');
+
+    // Clip to floor slab surface and draw rotated standing-on-tip marbled diamonds (♦)
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(12.5, 23.5);
+    ctx.lineTo(51.5, 23.5);
+    ctx.lineTo(57.2, 51.2);
+    ctx.lineTo(6.8, 51.2);
+    ctx.closePath();
+    ctx.clip();
+
+    // Diamond grid rotated 45 deg
+    const diamonds: Array<{ cx: number; cy: number; rx: number; ry: number; col: string }> = [
+      { cx: 18, cy: 26, rx: 10.2, ry: 7.4, col: '#eceef1' },
+      { cx: 40, cy: 26, rx: 10.2, ry: 7.4, col: '#f5f6f8' },
+      { cx: 62, cy: 26, rx: 10.2, ry: 7.4, col: '#e6e9ed' },
+      { cx: 7, cy: 35, rx: 10.8, ry: 7.8, col: '#e9ecef' },
+      { cx: 29, cy: 35, rx: 10.8, ry: 7.8, col: '#f7f8fa' },
+      { cx: 51, cy: 35, rx: 10.8, ry: 7.8, col: '#eceff2' },
+      { cx: 18, cy: 44.5, rx: 11.4, ry: 8.2, col: '#f3f4f6' },
+      { cx: 40, cy: 44.5, rx: 11.4, ry: 8.2, col: '#eaedf1' },
+      { cx: 62, cy: 44.5, rx: 11.4, ry: 8.2, col: '#f6f7f9' },
+      { cx: 7, cy: 54, rx: 12.0, ry: 8.6, col: '#eff1f4' },
+      { cx: 29, cy: 54, rx: 12.0, ry: 8.6, col: '#e7eaee' },
+      { cx: 51, cy: 54, rx: 12.0, ry: 8.6, col: '#f4f5f7' },
+    ];
+    for (const d of diamonds) {
+      drawPoly(
+        [
+          [d.cx, d.cy - d.ry],
+          [d.cx + d.rx, d.cy],
+          [d.cx, d.cy + d.ry],
+          [d.cx - d.rx, d.cy],
+        ],
+        d.col
+      );
+    }
+
+    // Subtle smoky marble mineral veins across diamonds
+    ctx.strokeStyle = 'rgba(100, 112, 128, 0.36)';
+    ctx.lineWidth = 1.05;
+    ctx.beginPath();
+    ctx.moveTo(23, 33);
+    ctx.lineTo(28, 36);
+    ctx.lineTo(35, 34);
+    ctx.moveTo(13, 43);
+    ctx.lineTo(19, 46);
+    ctx.lineTo(24, 42);
+    ctx.moveTo(45, 35);
+    ctx.lineTo(52, 37);
+    ctx.moveTo(35, 45);
+    ctx.lineTo(42, 47);
+    ctx.stroke();
+
+    ctx.restore();
+
+    const url = canvas.toDataURL();
+    previewUrlCache.set(blockId, url);
+    return url;
+  }
+
   const renderTile = (tileIdx: number, shade: number): HTMLCanvasElement => {
     const c = document.createElement('canvas');
-    const hdBricks = tileIdx === TileIndex.BRICKS ? getRealisticBricksCanvas() : null;
-    const tileDim = hdBricks ? 48 : 16;
+    const hdTile = getHdTileCanvas(tileIdx);
+
+    const tileDim = hdTile ? 48 : 16;
     c.width = tileDim;
     c.height = tileDim;
     const tctx = c.getContext('2d')!;
-    if (hdBricks) {
+    if (hdTile) {
       tctx.imageSmoothingEnabled = true;
-      tctx.drawImage(hdBricks, 0, 0, tileDim, tileDim);
+      tctx.drawImage(hdTile, 0, 0, tileDim, tileDim);
     } else {
       const grid = getTilePixels(tileIdx);
       for (let y = 0; y < 16; y++) {

@@ -50,6 +50,13 @@ function ShapeSilhouette({ shape, active }: { shape: BlockShapeType; active: boo
           <line x1="3" y1="19" x2="21" y2="5" stroke={fillLight} strokeWidth="1.5" />
         </svg>
       );
+    case BlockShape.THIN_RAMP:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <polygon points="3,18 20,5 20,9.5 6.5,19.5" fill={fillPrimary} />
+          <line x1="3" y1="18" x2="20" y2="5" stroke={fillLight} strokeWidth="1.4" />
+        </svg>
+      );
     case BlockShape.CORNER_RAMP:
       return (
         <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
