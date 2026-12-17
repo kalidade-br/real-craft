@@ -1,0 +1,708 @@
+export const BlockShape = {
+  FULL: 0,
+  RAMP: 1,
+  CORNER_RAMP: 2,
+  STAIRS: 3,
+  WALL_EDGE: 4,
+  WALL_CENTER: 5,
+  SLAB_BOTTOM: 6,
+  SLAB_TOP: 7,
+  PILLAR: 8,
+  BEAM: 9,
+  ROOF_TIMBER: 10,
+  ROOF_RIDGE: 11,
+} as const;
+
+export type BlockShapeType = (typeof BlockShape)[keyof typeof BlockShape];
+export type BlockRotation = 0 | 1 | 2 | 3;
+export type WallAlignment = 'center' | 'front' | 'back';
+
+export interface ShapeDefinition {
+  id: BlockShapeType;
+  name: string;
+  shortName: string;
+  rotatable: boolean;
+  isRoofLike?: boolean;
+  description: string;
+}
+
+export const SHAPE_LIST: ShapeDefinition[] = [
+  { id: BlockShape.FULL, name: 'Bloco Inteiro', shortName: 'Inteiro', rotatable: false, description: 'Bloco sólido completo 1×1' },
+  { id: BlockShape.ROOF_TIMBER, name: 'Telhado c/ Madeira', shortName: 'Telhado', rotatable: true, isRoofLike: true, description: 'Telhado inclinado realista com caibros e beiral de madeira' },
+  { id: BlockShape.ROOF_RIDGE, name: 'Cumeeira do Telhado', shortName: 'Cumeeira', rotatable: true, description: 'Topo em V com madeira para fechar o telhado' },
+  { id: BlockShape.RAMP, name: 'Rampa Lisa', shortName: 'Rampa', rotatable: true, isRoofLike: true, description: 'Inclinação lisa 45° com encaixe de quinas' },
+  { id: BlockShape.CORNER_RAMP, name: 'Quina de Telhado', shortName: 'Quina', rotatable: true, description: 'Canto piramidal para cantos externos' },
+  { id: BlockShape.STAIRS, name: 'Escada', shortName: 'Escada', rotatable: true, isRoofLike: true, description: 'Degraus caminháveis com encaixe automático' },
+  { id: BlockShape.WALL_CENTER, name: 'Parede Fina (Centro)', shortName: 'Parede', rotatable: true, description: 'Parede fina central que conecta quinas, portas e janelas' },
+  { id: BlockShape.WALL_EDGE, name: 'Parede de Borda', shortName: 'Borda', rotatable: true, description: 'Parede fina alinhada na borda com encaixe de canto' },
+  { id: BlockShape.SLAB_BOTTOM, name: 'Laje Inferior', shortName: 'Laje ↓', rotatable: false, description: 'Meia altura no chão ou piso' },
+  { id: BlockShape.SLAB_TOP, name: 'Laje Superior', shortName: 'Laje ↑', rotatable: false, description: 'Meia altura no teto ou marquise' },
+  { id: BlockShape.PILLAR, name: 'Pilar Arquitetônico', shortName: 'Pilar', rotatable: false, description: 'Coluna estrutural com base e capitel' },
+  { id: BlockShape.BEAM, name: 'Viga Horizontal', shortName: 'Viga', rotatable: true, description: 'Viga de madeira ou concreto para teto' },
+];
+
+export const SHAPE_MAP: Record<BlockShapeType, ShapeDefinition> = SHAPE_LIST.reduce(
+  (acc, item) => {
+    acc[item.id] = item;
+    return acc;
+  },
+  {} as Record<BlockShapeType, ShapeDefinition>
+);
+
+// Bit-packed metadata inside 1 byte:
+// bits 0..3: shape (0..15)
+// bits 4..5: rotation (0..3 -> 0°, 90°, 180°, 270° around Y)
+// bit 6: open (for doors: 0=closed, 1=open)
+// bit 7: topHalf (for 2-block-tall doors: 0=bottom, 1=top)
+export function packMeta(
+  shape: BlockShapeType,
+  rot: BlockRotation = 0,
+  open = false,
+  topHalf = false
+): number {
+  return (shape & 0x0f) | ((rot & 0x03) << 4) | (open ? 0x40 : 0) | (topHalf ? 0x80 : 0);
+}
+
+export function unpackMeta(meta: number): {
+  shape: BlockShapeType;
+  rot: BlockRotation;
+  open: boolean;
+  topHalf: boolean;
+} {
+  const rawShape = meta & 0x0f;
+  const shape = (rawShape <= BlockShape.ROOF_RIDGE ? rawShape : BlockShape.FULL) as BlockShapeType;
+  const rot = ((meta >> 4) & 0x03) as BlockRotation;
+  const open = (meta & 0x40) !== 0;
+  const topHalf = (meta & 0x80) !== 0;
+  return { shape, rot, open, topHalf };
+}
+
+export function yawToRotation(yaw: number): BlockRotation {
+  const twoPi = Math.PI * 2;
+  const norm = ((yaw % twoPi) + twoPi) % twoPi;
+  const sector = Math.round(norm / (Math.PI / 2)) % 4;
+  return sector as BlockRotation;
+}
+
+export function rotateLocalPoint(x: number, y: number, z: number, rot: BlockRotation): [number, number, number] {
+  switch (rot) {
+    case 0:
+      return [x, y, z];
+    case 1:
+      return [z, y, 1 - x];
+    case 2:
+      return [1 - x, y, 1 - z];
+    case 3:
+      return [1 - z, y, x];
+  }
+}
+
+export function rotateLocalDir(dx: number, dy: number, dz: number, rot: BlockRotation): [number, number, number] {
+  switch (rot) {
+    case 0:
+      return [dx, dy, dz];
+    case 1:
+      return [dz, dy, -dx];
+    case 2:
+      return [-dx, dy, -dz];
+    case 3:
+      return [-dz, dy, dx];
+  }
+}
+
+/**
+ * Returns the world [dx, dz] unit direction in which a ramp/roof/stair rises (+Z in local coords).
+ */
+export function getClimbDirection(rot: BlockRotation): [number, number] {
+  const [dx, , dz] = rotateLocalDir(0, 0, 1, rot);
+  return [Math.round(dx), Math.round(dz)];
+}
+
+export interface AABB {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+function rotateAABB(box: AABB, rot: BlockRotation): AABB {
+  if (rot === 0) return box;
+  const [x1, , z1] = rotateLocalPoint(box.minX, 0, box.minZ, rot);
+  const [x2, , z2] = rotateLocalPoint(box.maxX, 0, box.maxZ, rot);
+  return {
+    minX: Math.min(x1, x2),
+    minY: box.minY,
+    minZ: Math.min(z1, z2),
+    maxX: Math.max(x1, x2),
+    maxY: box.maxY,
+    maxZ: Math.max(z1, z2),
+  };
+}
+
+export function getDoorBoundsForAlignment(alignment: WallAlignment): { z0: number; z1: number; flipSwing: boolean } {
+  if (alignment === 'front') return { z0: 0.04, z1: 0.20, flipSwing: false };
+  if (alignment === 'back') return { z0: 0.80, z1: 0.96, flipSwing: true };
+  return { z0: 0.42, z1: 0.58, flipSwing: false };
+}
+
+/**
+ * Returns local [0..1] collision boxes for any sculpted shape, door, or window.
+ */
+export function getLocalColliders(
+  shape: BlockShapeType,
+  rot: BlockRotation,
+  special?: 'door' | 'window',
+  open = false,
+  wallAlignment: WallAlignment = 'center'
+): AABB[] {
+  if (special === 'door') {
+    const { z0, z1, flipSwing } = getDoorBoundsForAlignment(wallAlignment);
+    if (open) {
+      if (!flipSwing) {
+        return [
+          rotateAABB({ minX: 0.0, minY: 0, minZ: z0 - 0.02, maxX: 0.22, maxY: 1, maxZ: Math.min(0.98, z0 + 0.82) }, rot),
+          rotateAABB({ minX: 0.9, minY: 0, minZ: z0 - 0.02, maxX: 1.0, maxY: 1, maxZ: z1 + 0.02 }, rot),
+        ];
+      }
+      return [
+        rotateAABB({ minX: 0.0, minY: 0, minZ: Math.max(0.02, z1 - 0.82), maxX: 0.22, maxY: 1, maxZ: z1 + 0.02 }, rot),
+        rotateAABB({ minX: 0.9, minY: 0, minZ: z0 - 0.02, maxX: 1.0, maxY: 1, maxZ: z1 + 0.02 }, rot),
+      ];
+    }
+    return [rotateAABB({ minX: 0, minY: 0, minZ: z0 - 0.02, maxX: 1, maxY: 1, maxZ: z1 + 0.02 }, rot)];
+  }
+
+  if (special === 'window') {
+    const { z0, z1 } = getDoorBoundsForAlignment(wallAlignment);
+    return [rotateAABB({ minX: 0, minY: 0, minZ: z0 - 0.02, maxX: 1, maxY: 1, maxZ: z1 + 0.02 }, rot)];
+  }
+
+  switch (shape) {
+    case BlockShape.FULL:
+      return [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 }];
+
+    case BlockShape.SLAB_BOTTOM:
+      return [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.5, maxZ: 1 }];
+
+    case BlockShape.SLAB_TOP:
+      return [{ minX: 0, minY: 0.5, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 }];
+
+    case BlockShape.WALL_EDGE:
+      return [rotateAABB({ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 0.24 }, rot)];
+
+    case BlockShape.WALL_CENTER:
+      return [rotateAABB({ minX: 0, minY: 0, minZ: 0.37, maxX: 1, maxY: 1, maxZ: 0.63 }, rot)];
+
+    case BlockShape.PILLAR:
+      return [{ minX: 0.28, minY: 0, minZ: 0.28, maxX: 0.72, maxY: 1, maxZ: 0.72 }];
+
+    case BlockShape.BEAM:
+      return [rotateAABB({ minX: 0.3, minY: 0.62, minZ: 0, maxX: 0.7, maxY: 1, maxZ: 1 }, rot)];
+
+    case BlockShape.STAIRS:
+      return [
+        rotateAABB({ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.5, maxZ: 1 }, rot),
+        rotateAABB({ minX: 0, minY: 0.5, minZ: 0.5, maxX: 1, maxY: 1, maxZ: 1 }, rot),
+      ];
+
+    case BlockShape.RAMP:
+    case BlockShape.ROOF_TIMBER:
+      return [
+        rotateAABB({ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.36, maxZ: 1 }, rot),
+        rotateAABB({ minX: 0, minY: 0.36, minZ: 0.34, maxX: 1, maxY: 0.7, maxZ: 1 }, rot),
+        rotateAABB({ minX: 0, minY: 0.7, minZ: 0.68, maxX: 1, maxY: 1.0, maxZ: 1 }, rot),
+      ];
+
+    case BlockShape.ROOF_RIDGE:
+      return [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.56, maxZ: 1 }];
+
+    case BlockShape.CORNER_RAMP:
+      return [
+        rotateAABB({ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.45, maxZ: 1 }, rot),
+        rotateAABB({ minX: 0.45, minY: 0.45, minZ: 0.45, maxX: 1, maxY: 1.0, maxZ: 1 }, rot),
+      ];
+  }
+}
+
+export interface MeshBuffers {
+  pos: number[];
+  norm: number[];
+  uv: number[];
+  col: number[];
+  idx: number[];
+}
+
+export interface BoxFaceUVs {
+  top: [number, number, number, number];
+  bottom: [number, number, number, number];
+  front: [number, number, number, number];
+  side: [number, number, number, number];
+}
+
+function shadeForNormal(nx: number, ny: number, nz: number, emissive: boolean): number {
+  if (emissive) return 1.12;
+  if (ny > 0.6) return 1.0;
+  if (ny < -0.6) return 0.56;
+  if (Math.abs(nz) > Math.abs(nx)) return nz < 0 ? 0.88 : 0.84;
+  return 0.76;
+}
+
+function mapTileRange(a: number, b: number, invert: boolean): [number, number] {
+  const len = b - a;
+  if (len >= 0.999) return [0, 1];
+  const clampedLen = Math.max(0.02, Math.min(1, len));
+  let start = a - Math.floor(a + 1e-5);
+  if (start + clampedLen > 1 + 1e-5) {
+    start = invert ? Math.max(0, 1 - clampedLen) : 0;
+  }
+  const end = Math.min(1, start + clampedLen);
+  if (invert) {
+    return [Math.max(0, 1 - end), Math.min(1, 1 - start)];
+  }
+  return [Math.max(0, start), end];
+}
+
+export function emitSubBox(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  faces: BoxFaceUVs,
+  emissive = false,
+  tint = 1.0
+): void {
+  const faceSpecs: {
+    dir: [number, number, number];
+    tile: [number, number, number, number];
+    uRange: [number, number];
+    vRange: [number, number];
+    pts: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]];
+  }[] = [
+    {
+      dir: [0, 1, 0],
+      tile: faces.top,
+      uRange: mapTileRange(x0, x1, false),
+      vRange: mapTileRange(z0, z1, false),
+      pts: [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+    },
+    {
+      dir: [0, -1, 0],
+      tile: faces.bottom,
+      uRange: mapTileRange(x0, x1, false),
+      vRange: mapTileRange(z0, z1, true),
+      pts: [[x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1]],
+    },
+    {
+      dir: [0, 0, 1],
+      tile: faces.side,
+      uRange: mapTileRange(x0, x1, true),
+      vRange: mapTileRange(y0, y1, false),
+      pts: [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]],
+    },
+    {
+      dir: [0, 0, -1],
+      tile: faces.front,
+      uRange: mapTileRange(x0, x1, false),
+      vRange: mapTileRange(y0, y1, false),
+      pts: [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]],
+    },
+    {
+      dir: [1, 0, 0],
+      tile: faces.side,
+      uRange: mapTileRange(z0, z1, false),
+      vRange: mapTileRange(y0, y1, false),
+      pts: [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+    },
+    {
+      dir: [-1, 0, 0],
+      tile: faces.side,
+      uRange: mapTileRange(z0, z1, true),
+      vRange: mapTileRange(y0, y1, false),
+      pts: [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]],
+    },
+  ];
+
+  for (const f of faceSpecs) {
+    const [rnx, rny, rnz] = rotateLocalDir(f.dir[0], f.dir[1], f.dir[2], rot);
+    const light = shadeForNormal(rnx, rny, rnz, emissive) * tint;
+    const [u0, v0, u1, v1] = f.tile;
+    const uSpan = u1 - u0;
+    const vSpan = v1 - v0;
+    const pu0 = u0 + uSpan * f.uRange[0];
+    const pu1 = u0 + uSpan * f.uRange[1];
+    const pv0 = v0 + vSpan * f.vRange[0];
+    const pv1 = v0 + vSpan * f.vRange[1];
+
+    const base = buf.pos.length / 3;
+    for (let c = 0; c < 4; c++) {
+      const [lx, ly, lz] = rotateLocalPoint(f.pts[c][0], f.pts[c][1], f.pts[c][2], rot);
+      buf.pos.push(wx + lx, wy + ly, wz + lz);
+      buf.norm.push(rnx, rny, rnz);
+      buf.col.push(light, light, light, 1);
+    }
+
+    buf.uv.push(pu0, pv0, pu0, pv1, pu1, pv1, pu1, pv0);
+    buf.idx.push(base, base + 3, base + 2, base, base + 2, base + 1);
+  }
+}
+
+export function emitQuad(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  pts: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]],
+  normal: [number, number, number],
+  tile: [number, number, number, number],
+  emissive: boolean,
+  tint = 1.0
+): void {
+  const [rnx, rny, rnz] = rotateLocalDir(normal[0], normal[1], normal[2], rot);
+  const light = shadeForNormal(rnx, rny, rnz, emissive) * tint;
+  const [u0, v0, u1, v1] = tile;
+  const base = buf.pos.length / 3;
+
+  for (let c = 0; c < 4; c++) {
+    const [lx, ly, lz] = rotateLocalPoint(pts[c][0], pts[c][1], pts[c][2], rot);
+    buf.pos.push(wx + lx, wy + ly, wz + lz);
+    buf.norm.push(rnx, rny, rnz);
+    buf.col.push(light, light, light, 1);
+  }
+  buf.uv.push(u0, v0, u0, v1, u1, v1, u1, v0);
+  buf.idx.push(base, base + 3, base + 2, base, base + 2, base + 1);
+}
+
+function emitTriangle(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  pts: [[number, number, number], [number, number, number], [number, number, number]],
+  normal: [number, number, number],
+  tile: [number, number, number, number],
+  uvCoords: [[number, number], [number, number], [number, number]],
+  emissive: boolean,
+  tint = 1.0
+): void {
+  const [rnx, rny, rnz] = rotateLocalDir(normal[0], normal[1], normal[2], rot);
+  const light = shadeForNormal(rnx, rny, rnz, emissive) * tint;
+  const [u0, v0, u1, v1] = tile;
+  const base = buf.pos.length / 3;
+
+  for (let c = 0; c < 3; c++) {
+    const [lx, ly, lz] = rotateLocalPoint(pts[c][0], pts[c][1], pts[c][2], rot);
+    buf.pos.push(wx + lx, wy + ly, wz + lz);
+    buf.norm.push(rnx, rny, rnz);
+    buf.col.push(light, light, light, 1);
+    buf.uv.push(
+      u0 + (u1 - u0) * uvCoords[c][0],
+      v0 + (v1 - v0) * uvCoords[c][1]
+    );
+  }
+  buf.idx.push(base, base + 2, base + 1);
+}
+
+export function emitRampMesh(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  faces: BoxFaceUVs,
+  emissive = false
+): void {
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]],
+    [0, -1, 0],
+    faces.bottom,
+    emissive
+  );
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 1], [1, 1, 1], [0, 1, 1], [0, 0, 1]],
+    [0, 0, 1],
+    faces.side,
+    emissive
+  );
+  const invSqrt2 = Math.SQRT1_2;
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [0, 1, 1], [1, 1, 1], [1, 0, 0]],
+    [0, invSqrt2, -invSqrt2],
+    faces.top,
+    emissive
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 0], [1, 1, 1], [1, 0, 1]],
+    [1, 0, 0],
+    faces.side,
+    [[0, 0], [1, 1], [1, 0]],
+    emissive
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 1], [0, 1, 1], [0, 0, 0]],
+    [-1, 0, 0],
+    faces.side,
+    [[0, 0], [0, 1], [1, 0]],
+    emissive
+  );
+}
+
+export function emitCornerRampMesh(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  faces: BoxFaceUVs,
+  emissive = false
+): void {
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]],
+    [0, -1, 0],
+    faces.bottom,
+    emissive
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 1], [1, 1, 1], [0, 0, 1]],
+    [0, 0, 1],
+    faces.side,
+    [[0, 0], [0, 1], [1, 0]],
+    emissive
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 0], [1, 1, 1], [1, 0, 1]],
+    [1, 0, 0],
+    faces.side,
+    [[0, 0], [1, 1], [1, 0]],
+    emissive
+  );
+  const invSqrt2 = Math.SQRT1_2;
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [1, 1, 1], [1, 0, 0]],
+    [0, invSqrt2, -invSqrt2],
+    faces.top,
+    [[0, 0], [1, 1], [1, 0]],
+    emissive
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 1], [1, 1, 1], [0, 0, 0]],
+    [-invSqrt2, invSqrt2, 0],
+    faces.top,
+    [[0, 0], [1, 1], [0, 1]],
+    emissive
+  );
+}
+
+/**
+ * Inner Valley Corner Ramp: full height along +Z and +X walls meeting in a sloped valley toward (0,0,0).
+ */
+export function emitInnerCornerRampMesh(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  faces: BoxFaceUVs,
+  emissive = false
+): void {
+  // Bottom (-Y)
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]],
+    [0, -1, 0],
+    faces.bottom,
+    emissive
+  );
+  // +Z full back face
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 1], [1, 1, 1], [0, 1, 1], [0, 0, 1]],
+    [0, 0, 1],
+    faces.side,
+    emissive
+  );
+  // +X full right face
+  emitQuad(
+    buf, wx, wy, wz, rot,
+    [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]],
+    [1, 0, 0],
+    faces.side,
+    emissive
+  );
+  // -Z triangle (0,0,0) -> (1,1,0) -> (1,0,0)
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [1, 1, 0], [1, 0, 0]],
+    [0, 0, -1],
+    faces.side,
+    [[0, 0], [1, 1], [1, 0]],
+    emissive
+  );
+  // -X triangle (0,0,1) -> (0,1,1) -> (0,0,0)
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 1], [0, 1, 1], [0, 0, 0]],
+    [-1, 0, 0],
+    faces.side,
+    [[0, 0], [0, 1], [1, 0]],
+    emissive
+  );
+  // Two sloped valley triangles meeting along diagonal (0,0,0) -> (1,1,1)
+  const invSqrt2 = Math.SQRT1_2;
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [0, 1, 1], [1, 1, 1]],
+    [0, invSqrt2, -invSqrt2],
+    faces.top,
+    [[0, 0], [0, 1], [1, 1]],
+    emissive
+  );
+  emitTriangle(
+    buf, wx, wy, wz, rot,
+    [[0, 0, 0], [1, 1, 1], [1, 1, 0]],
+    [-invSqrt2, invSqrt2, 0],
+    faces.top,
+    [[0, 0], [1, 1], [1, 0]],
+    emissive
+  );
+}
+
+/**
+ * Realistic Roof with Timber Under-Structure:
+ * - Stepped overhanging roof courses on top (using the block's texture)
+ * - Exposed wooden fascia trim & diagonal rafters + purlin underneath!
+ */
+export function emitTimberRoofMesh(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  roofFaces: BoxFaceUVs,
+  woodFaces: BoxFaceUVs,
+  emissive = false
+): void {
+  // 1. Overhanging wooden fascia lip at front eave + back header beam
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.0, -0.06, 1.0, 0.14, 0.14, woodFaces, false, 0.94);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.72, 0.80, 1.0, 0.86, 1.0, woodFaces, false, 0.88);
+
+  // 2. Exposed wooden rafters (caibros) stepping underneath the roof slope
+  const rafterXs: [number, number][] = [[0.14, 0.28], [0.72, 0.86]];
+  for (const [rx0, rx1] of rafterXs) {
+    emitSubBox(buf, wx, wy, wz, rot, rx0, 0.02, 0.04, rx1, 0.28, 0.38, woodFaces, false, 0.9);
+    emitSubBox(buf, wx, wy, wz, rot, rx0, 0.28, 0.32, rx1, 0.56, 0.68, woodFaces, false, 0.9);
+    emitSubBox(buf, wx, wy, wz, rot, rx0, 0.56, 0.64, rx1, 0.86, 0.98, woodFaces, false, 0.9);
+  }
+  // Cross purlin beam (terça)
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.34, 0.48, 1.0, 0.46, 0.64, woodFaces, false, 0.84);
+
+  // 3. Three realistic overlapping roof tile courses + top shingle slope
+  // Lower eave course (overhangs slightly at z=-0.09)
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.14, -0.09, 1.0, 0.36, 0.36, roofFaces, emissive, 1.0);
+  // Middle course
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.36, 0.24, 1.0, 0.66, 0.70, roofFaces, emissive, 0.98);
+  // Upper course
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.66, 0.58, 1.0, 0.98, 1.04, roofFaces, emissive, 1.02);
+}
+
+/**
+ * Peaked Ridge Cap (Cumeeira) with timber tie-beam underneath and angled roof wings meeting at center ridge.
+ */
+export function emitRoofRidgeMesh(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  rot: BlockRotation,
+  roofFaces: BoxFaceUVs,
+  woodFaces: BoxFaceUVs,
+  emissive = false
+): void {
+  // Timber tie-beam & end trusses
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.0, 0.08, 1.0, 0.14, 0.92, woodFaces, false, 0.88);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.14, 0.24, 1.0, 0.28, 0.76, woodFaces, false, 0.92);
+  // Left & Right sloped shingle wings
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.08, -0.04, 1.0, 0.32, 0.34, roofFaces, emissive, 0.98);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.08, 0.66, 1.0, 0.32, 1.04, roofFaces, emissive, 0.98);
+  // Raised center ridge cap (cumeeira)
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.28, 0.28, 1.0, 0.48, 0.72, roofFaces, emissive, 1.02);
+  emitSubBox(buf, wx, wy, wz, rot, 0.0, 0.46, 0.39, 1.0, 0.58, 0.61, roofFaces, emissive, 1.06);
+}
+
+/**
+ * Emits any non-full sculpted block shape into buf.
+ */
+export function emitSculptedShapeMesh(
+  buf: MeshBuffers,
+  wx: number,
+  wy: number,
+  wz: number,
+  shape: BlockShapeType,
+  rot: BlockRotation,
+  faces: BoxFaceUVs,
+  woodFaces: BoxFaceUVs,
+  emissive = false
+): void {
+  switch (shape) {
+    case BlockShape.SLAB_BOTTOM:
+      emitSubBox(buf, wx, wy, wz, 0, 0, 0, 0, 1, 0.5, 1, faces, emissive);
+      break;
+    case BlockShape.SLAB_TOP:
+      emitSubBox(buf, wx, wy, wz, 0, 0, 0.5, 0, 1, 1, 1, faces, emissive);
+      break;
+    case BlockShape.WALL_EDGE:
+      emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0, 1, 1, 0.24, faces, emissive);
+      break;
+    case BlockShape.WALL_CENTER:
+      emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0.37, 1, 1, 0.63, faces, emissive);
+      break;
+    case BlockShape.PILLAR:
+      // Column shaft + architectural base plinth & top capital
+      emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.0, 0.22, 0.78, 0.12, 0.78, faces, emissive, 0.94);
+      emitSubBox(buf, wx, wy, wz, 0, 0.30, 0.12, 0.30, 0.70, 0.88, 0.70, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.88, 0.22, 0.78, 1.0, 0.78, faces, emissive, 0.96);
+      break;
+    case BlockShape.BEAM:
+      emitSubBox(buf, wx, wy, wz, rot, 0.3, 0.62, 0, 0.7, 1, 1, faces, emissive);
+      break;
+    case BlockShape.STAIRS:
+      emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0, 1, 0.5, 1, faces, emissive);
+      emitSubBox(buf, wx, wy, wz, rot, 0, 0.5, 0.5, 1, 1, 1, faces, emissive);
+      break;
+    case BlockShape.RAMP:
+      emitRampMesh(buf, wx, wy, wz, rot, faces, emissive);
+      break;
+    case BlockShape.CORNER_RAMP:
+      emitCornerRampMesh(buf, wx, wy, wz, rot, faces, emissive);
+      break;
+    case BlockShape.ROOF_TIMBER:
+      emitTimberRoofMesh(buf, wx, wy, wz, rot, faces, woodFaces, emissive);
+      break;
+    case BlockShape.ROOF_RIDGE:
+      emitRoofRidgeMesh(buf, wx, wy, wz, rot, faces, woodFaces, emissive);
+      break;
+    default:
+      emitSubBox(buf, wx, wy, wz, 0, 0, 0, 0, 1, 1, 1, faces, emissive);
+      break;
+  }
+}

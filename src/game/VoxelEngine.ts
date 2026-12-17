@@ -1,0 +1,1705 @@
+import {
+  Color3,
+  Color4,
+  DirectionalLight,
+  DynamicTexture,
+  Engine,
+  FreeCamera,
+  HemisphericLight,
+  Matrix,
+  Mesh,
+  MeshBuilder,
+  Scene,
+  StandardMaterial,
+  Vector3,
+} from '@babylonjs/core';
+import { BLOCKS, BlockId, BlockIdType, InteractiveType } from './blocks';
+import {
+  BlockRotation,
+  BlockShape,
+  BlockShapeType,
+  getClimbDirection,
+  packMeta,
+  SHAPE_MAP,
+  unpackMeta,
+  yawToRotation,
+} from './shapes';
+import { soundManager } from './sound';
+import { createCrackTextures, createVoxelAtlasTexture, getTileUVBounds } from './textures';
+import {
+  RaycastHit,
+  VoxelWorld,
+  WORLD_SIZE_Y,
+} from './world';
+
+export type TimeOfDay = 'day' | 'sunset' | 'night';
+export type ControlMode = 'mobile' | 'pc';
+
+export interface EngineCallbacks {
+  onTargetChange?: (blockName: string | null) => void;
+  onPositionChange?: (x: number, y: number, z: number) => void;
+  onPointerLockChange?: (locked: boolean) => void;
+  onFlyModeChange?: (flying: boolean) => void;
+  onHotbarSlotChange?: (slot: number) => void;
+  onPickBlock?: (blockId: BlockIdType) => void;
+  onModifiedCountChange?: (count: number) => void;
+  onContextLostChange?: (lost: boolean) => void;
+  onBreakProgress?: (progress: number, x: number, y: number) => void;
+  onInteractBlock?: (type: InteractiveType, bx: number, by: number, bz: number) => void;
+  onBlockBroken?: (bx: number, by: number, bz: number, prevId: BlockIdType) => void;
+  onToast?: (message: string) => void;
+}
+
+interface BreakParticle {
+  mesh: Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+}
+
+interface ActiveTnt {
+  bx: number;
+  by: number;
+  bz: number;
+  timer: number;
+  mesh: Mesh;
+  mat: StandardMaterial;
+}
+
+const PLAYER_HALF_W = 0.28;
+const PLAYER_HEIGHT = 1.75;
+const PLAYER_EYE_H = 1.56;
+const GRAVITY = -22.0;
+const JUMP_VEL = 7.9;
+const WALK_SPEED = 4.9;
+const SPRINT_SPEED = 7.5;
+const FLY_SPEED = 9.5;
+const BASE_FOV = 1.02; // ~58 deg vertical FOV
+
+const BREAK_HOLD_DURATION = 1.0;
+
+export class VoxelEngine {
+  private canvas: HTMLCanvasElement;
+  private engine: Engine;
+  private scene: Scene;
+  private camera: FreeCamera;
+  private hemiLight: HemisphericLight;
+  private dirLight: DirectionalLight;
+  private world: VoxelWorld;
+  private opaqueMat: StandardMaterial;
+  private cutoutMat: StandardMaterial;
+  private transparentMat: StandardMaterial;
+  private targetBox: Mesh;
+  private crackBox: Mesh;
+  private crackMat: StandardMaterial;
+  private crackTextures: DynamicTexture[];
+  private handMesh: Mesh;
+  private sunDisc: Mesh;
+  private clouds: { mesh: Mesh; offsetX: number; offsetZ: number; y: number; speed: number }[] = [];
+  private particles: BreakParticle[] = [];
+  private activeTnts: ActiveTnt[] = [];
+
+  private callbacks: EngineCallbacks;
+
+  // Player state
+  private pos = new Vector3(0.5, 6.02, 0.5);
+  private vel = new Vector3(0, 0, 0);
+  private yaw = 0.55;
+  private pitch = -0.18;
+  private onGround = false;
+  private flyMode = false;
+  private started = false;
+  private pointerLocked = false;
+  private modalOpen = false;
+  private selectedBlock: BlockIdType = BlockId.PLANKS;
+  private activeSlot = 0;
+  private sculptShape: BlockShapeType = BlockShape.FULL;
+  private sculptRotationMode: 'auto' | BlockRotation = 'auto';
+  private adjustMode = false;
+
+  // Input state
+  private keys = new Set<string>();
+  private lastTarget: RaycastHit | null = null;
+  private lastTargetName: string | null = null;
+  private swingTimer = 0;
+  private walkBobPhase = 0;
+  private stepDistAccum = 0;
+  private orbitAngle = 0;
+  private hudThrottle = 0;
+  private savePosThrottle = 0;
+  private lastPosReport = '';
+  private timeOfDay: TimeOfDay = 'day';
+  private controlMode: ControlMode = 'mobile';
+  private disposed = false;
+
+  // Virtual Mobile HUD & Touch Mechanics
+  private virtualFwd = 0;
+  private virtualStrafe = 0;
+  private virtualJump = false;
+  private virtualDescend = false;
+  private virtualSprint = false;
+  private activeTouchId: number | null = null;
+  private touchStartX = 0;
+  private touchStartY = 0;
+  private touchStartTime = 0;
+  private touchCurrX = 0;
+  private touchCurrY = 0;
+  private lastLookX = 0;
+  private lastLookY = 0;
+  private isDraggingLook = false;
+  private holdBreakTimer = 0;
+  private holdDidBreak = false;
+  private holdSoundStep = 0;
+  private lastCrackStage = -1;
+
+  // Bound listeners for cleanup
+  private onResizeBound: () => void;
+  private onKeyDownBound: (e: KeyboardEvent) => void;
+  private onKeyUpBound: (e: KeyboardEvent) => void;
+  private onMouseMoveBound: (e: MouseEvent) => void;
+  private onMouseDownBound: (e: MouseEvent) => void;
+  private onPointerDownBound: (e: PointerEvent) => void;
+  private onPointerMoveBound: (e: PointerEvent) => void;
+  private onPointerUpBound: (e: PointerEvent) => void;
+  private onWheelBound: (e: WheelEvent) => void;
+  private onContextMenuBound: (e: MouseEvent) => void;
+  private onPointerLockChangeBound: () => void;
+  private onContextLostBound: (e: Event) => void;
+  private onContextRestoredBound: () => void;
+  private onBeforeUnloadBound: () => void;
+
+  constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks = {}) {
+    this.canvas = canvas;
+    this.callbacks = callbacks;
+
+    this.engine = new Engine(canvas, true, {
+      preserveDrawingBuffer: false,
+      stencil: false,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+
+    this.scene = new Scene(this.engine);
+    this.scene.fogMode = Scene.FOGMODE_LINEAR;
+    this.scene.fogStart = 38;
+    this.scene.fogEnd = 66;
+
+    this.camera = new FreeCamera('player-cam', this.pos.clone(), this.scene);
+    this.camera.minZ = 0.08;
+    this.camera.maxZ = 180;
+    this.camera.fov = BASE_FOV;
+
+    this.hemiLight = new HemisphericLight('hemi', new Vector3(0.1, 1, 0.05), this.scene);
+    this.dirLight = new DirectionalLight('sun-dir', new Vector3(-0.45, -1, -0.35), this.scene);
+    this.dirLight.position = new Vector3(0, 62, 0);
+
+    const atlasTex = createVoxelAtlasTexture(this.scene);
+
+    this.opaqueMat = new StandardMaterial('voxel-opaque-mat', this.scene);
+    this.opaqueMat.diffuseTexture = atlasTex;
+    this.opaqueMat.specularColor = new Color3(0.03, 0.03, 0.03);
+    this.opaqueMat.emissiveColor = new Color3(0.08, 0.08, 0.08);
+    this.opaqueMat.ambientColor = new Color3(0.35, 0.35, 0.35);
+    this.opaqueMat.backFaceCulling = true;
+
+    this.cutoutMat = new StandardMaterial('voxel-cutout-mat', this.scene);
+    this.cutoutMat.diffuseTexture = atlasTex;
+    this.cutoutMat.specularColor = new Color3(0.02, 0.02, 0.02);
+    this.cutoutMat.emissiveColor = new Color3(0.08, 0.08, 0.08);
+    this.cutoutMat.ambientColor = new Color3(0.35, 0.35, 0.35);
+    this.cutoutMat.backFaceCulling = true;
+    this.cutoutMat.useAlphaFromDiffuseTexture = true;
+    this.cutoutMat.transparencyMode = StandardMaterial.MATERIAL_ALPHATEST;
+    this.cutoutMat.alphaCutOff = 0.5;
+
+    this.transparentMat = new StandardMaterial('voxel-trans-mat', this.scene);
+    this.transparentMat.diffuseTexture = atlasTex;
+    this.transparentMat.specularColor = new Color3(0.08, 0.08, 0.08);
+    this.transparentMat.emissiveColor = new Color3(0.08, 0.08, 0.08);
+    this.transparentMat.backFaceCulling = true;
+    this.transparentMat.useAlphaFromDiffuseTexture = true;
+    this.transparentMat.transparencyMode = StandardMaterial.MATERIAL_ALPHABLEND;
+
+    this.world = new VoxelWorld(this.scene, this.opaqueMat, this.transparentMat, this.cutoutMat);
+    if (this.world.savedPlayer) {
+      const sp = this.world.savedPlayer;
+      this.pos.set(sp.x, Math.max(2, Math.min(WORLD_SIZE_Y - 1, sp.y)), sp.z);
+      this.yaw = sp.yaw;
+      this.pitch = sp.pitch;
+      this.flyMode = Boolean(sp.flyMode);
+    } else {
+      const surf = this.world.getSurfaceHeightAt(0, 0);
+      this.pos.set(0.5, surf.height + 1.02, 0.5);
+    }
+    this.camera.position.copyFrom(this.pos);
+    this.world.ensureInitialChunksAround(this.pos.x, this.pos.z);
+
+    this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+    this.callbacks.onPositionChange?.(Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z));
+    this.callbacks.onFlyModeChange?.(this.flyMode);
+
+    // Block highlight wireframe
+    this.targetBox = MeshBuilder.CreateBox('target-highlight', { size: 1.006 }, this.scene);
+    this.targetBox.visibility = 0;
+    this.targetBox.isPickable = false;
+    this.targetBox.enableEdgesRendering();
+    this.targetBox.edgesWidth = 2.6;
+    this.targetBox.edgesColor = new Color4(0.06, 0.09, 0.14, 0.92);
+    this.targetBox.setEnabled(false);
+
+    // Block break crack overlay box
+    this.crackTextures = createCrackTextures(this.scene);
+    this.crackMat = new StandardMaterial('crack-mat', this.scene);
+    this.crackMat.diffuseTexture = this.crackTextures[0];
+    this.crackMat.useAlphaFromDiffuseTexture = true;
+    this.crackMat.emissiveColor = new Color3(0.1, 0.1, 0.1);
+    this.crackMat.specularColor = Color3.Black();
+    this.crackMat.backFaceCulling = true;
+
+    this.crackBox = MeshBuilder.CreateBox('break-crack', { size: 1.008 }, this.scene);
+    this.crackBox.material = this.crackMat;
+    this.crackBox.isPickable = false;
+    this.crackBox.setEnabled(false);
+
+    // Sun & Clouds
+    this.sunDisc = MeshBuilder.CreateBox('sun-disc', { width: 9, height: 9, depth: 0.6 }, this.scene);
+    const sunMat = new StandardMaterial('sun-mat', this.scene);
+    sunMat.emissiveColor = new Color3(1, 0.94, 0.72);
+    sunMat.disableLighting = true;
+    this.sunDisc.material = sunMat;
+    this.sunDisc.isPickable = false;
+
+    this.createClouds();
+
+    // First-person held block
+    this.handMesh = this.createHandBlockMesh();
+    this.updateHandBlockUVs(this.selectedBlock);
+
+    this.setTimeOfDay('day');
+
+    // Bind events
+    this.onResizeBound = () => this.engine.resize();
+    this.onKeyDownBound = (e) => this.handleKeyDown(e);
+    this.onKeyUpBound = (e) => this.handleKeyUp(e);
+    this.onMouseMoveBound = (e) => this.handleMouseMove(e);
+    this.onMouseDownBound = (e) => this.handleMouseDown(e);
+    this.onPointerDownBound = (e) => this.handleCanvasPointerDown(e);
+    this.onPointerMoveBound = (e) => this.handleCanvasPointerMove(e);
+    this.onPointerUpBound = (e) => this.handleCanvasPointerUp(e);
+    this.onWheelBound = (e) => this.handleWheel(e);
+    this.onContextMenuBound = (e) => e.preventDefault();
+    this.onPointerLockChangeBound = () => this.handlePointerLockChange();
+    this.onContextLostBound = (e) => {
+      e.preventDefault();
+      this.callbacks.onContextLostChange?.(true);
+    };
+    this.onContextRestoredBound = () => {
+      this.callbacks.onContextLostChange?.(false);
+    };
+    this.onBeforeUnloadBound = () => {
+      this.persistPlayerNow();
+      this.world.saveToStorage();
+    };
+
+    window.addEventListener('resize', this.onResizeBound);
+    window.addEventListener('keydown', this.onKeyDownBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
+    document.addEventListener('mousemove', this.onMouseMoveBound);
+    this.canvas.addEventListener('mousedown', this.onMouseDownBound);
+    this.canvas.addEventListener('pointerdown', this.onPointerDownBound);
+    window.addEventListener('pointermove', this.onPointerMoveBound);
+    window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerUpBound);
+    window.addEventListener('wheel', this.onWheelBound, { passive: true });
+    this.canvas.addEventListener('contextmenu', this.onContextMenuBound);
+    document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
+    this.canvas.addEventListener('webglcontextlost', this.onContextLostBound);
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound);
+    window.addEventListener('beforeunload', this.onBeforeUnloadBound);
+
+    this.engine.runRenderLoop(() => {
+      if (this.disposed) return;
+      const dt = Math.min(this.engine.getDeltaTime() / 1000, 0.05);
+      this.update(dt);
+      this.scene.render();
+    });
+  }
+
+  private createClouds(): void {
+    const cloudMat = new StandardMaterial('cloud-mat', this.scene);
+    cloudMat.diffuseColor = new Color3(1, 1, 1);
+    cloudMat.emissiveColor = new Color3(0.85, 0.89, 0.96);
+    cloudMat.specularColor = Color3.Black();
+    cloudMat.alpha = 0.88;
+
+    const specs = [
+      { ox: -42, y: 34, oz: -34, w: 12, d: 6, speed: 0.45 },
+      { ox: -12, y: 36, oz: -22, w: 14, d: 7, speed: 0.35 },
+      { ox: 26, y: 35, oz: -38, w: 11, d: 6, speed: 0.5 },
+      { ox: -28, y: 34, oz: 26, w: 13, d: 6, speed: 0.4 },
+      { ox: 14, y: 36, oz: 34, w: 15, d: 7, speed: 0.36 },
+      { ox: 46, y: 35, oz: 12, w: 11, d: 5, speed: 0.48 },
+      { ox: -48, y: 35, oz: 42, w: 10, d: 5, speed: 0.42 },
+      { ox: 4, y: 37, oz: 4, w: 12, d: 6, speed: 0.38 },
+    ];
+
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      const box = MeshBuilder.CreateBox(`cloud_${i}`, { width: s.w, height: 1.1, depth: s.d }, this.scene);
+      box.position.set(this.pos.x + s.ox, s.y, this.pos.z + s.oz);
+      box.material = cloudMat;
+      box.isPickable = false;
+      this.clouds.push({ mesh: box, offsetX: s.ox, offsetZ: s.oz, y: s.y, speed: s.speed });
+    }
+  }
+
+  private createHandBlockMesh(): Mesh {
+    const box = MeshBuilder.CreateBox('held-block', { size: 0.28, updatable: true }, this.scene);
+    box.material = this.opaqueMat;
+    box.parent = this.camera;
+    box.position.set(0.42, -0.34, 0.68);
+    box.rotation.set(0.15, -0.55, 0.08);
+    box.isPickable = false;
+    box.renderingGroupId = 1;
+    // Set vertex colors to neutral bright so hand block is always crisp
+    const count = box.getTotalVertices();
+    const colors = new Array(count * 4).fill(1);
+    box.setVerticesData('color', colors);
+    return box;
+  }
+
+  private updateHandBlockUVs(blockId: BlockIdType): void {
+    const def = BLOCKS[blockId];
+    if (!def || blockId === BlockId.AIR) {
+      this.handMesh.setEnabled(false);
+      return;
+    }
+    this.handMesh.setEnabled(this.started && !this.modalOpen);
+    this.handMesh.material = def.alphaCutout
+      ? this.cutoutMat
+      : def.transparent && def.specialShape !== 'door' && def.specialShape !== 'window'
+        ? this.transparentMat
+        : this.opaqueMat;
+
+    if (def.specialShape === 'door') {
+      this.handMesh.scaling.set(0.85, 1.45, 0.22);
+    } else if (def.specialShape === 'window') {
+      this.handMesh.scaling.set(0.95, 0.95, 0.25);
+    } else if (def.sculptable && this.sculptShape !== BlockShape.FULL) {
+      switch (this.sculptShape) {
+        case BlockShape.SLAB_BOTTOM:
+        case BlockShape.SLAB_TOP:
+          this.handMesh.scaling.set(1, 0.52, 1);
+          break;
+        case BlockShape.WALL_CENTER:
+        case BlockShape.WALL_EDGE:
+          this.handMesh.scaling.set(1, 1, 0.28);
+          break;
+        case BlockShape.PILLAR:
+          this.handMesh.scaling.set(0.54, 1, 0.54);
+          break;
+        case BlockShape.BEAM:
+          this.handMesh.scaling.set(0.54, 0.45, 1);
+          break;
+        case BlockShape.ROOF_TIMBER:
+        case BlockShape.ROOF_RIDGE:
+        case BlockShape.RAMP:
+        case BlockShape.CORNER_RAMP:
+        case BlockShape.STAIRS:
+          this.handMesh.scaling.set(1, 0.78, 1);
+          break;
+        default:
+          this.handMesh.scaling.set(1, 1, 1);
+          break;
+      }
+    } else {
+      this.handMesh.scaling.set(1, 1, 1);
+    }
+
+    // Babylon CreateBox face order: 0:+Z, 1:-Z, 2:+X, 3:-X, 4:+Y, 5:-Y
+    const [sU0, sV0, sU1, sV1] = getTileUVBounds(def.faces.side);
+    const [fU0, fV0, fU1, fV1] = getTileUVBounds(def.faces.front ?? def.faces.side);
+    const [tU0, tV0, tU1, tV1] = getTileUVBounds(def.faces.top);
+    const [bU0, bV0, bU1, bV1] = getTileUVBounds(def.faces.bottom);
+
+    const uvs: number[] = [
+      // 0: +Z (BL, BR, TR, TL)
+      sU0, sV0, sU1, sV0, sU1, sV1, sU0, sV1,
+      // 1: -Z (TR, TL, BL, BR)
+      sU1, sV1, sU0, sV1, sU0, sV0, sU1, sV0,
+      // 2: +X (TL, BL, BR, TR)
+      sU0, sV1, sU0, sV0, sU1, sV0, sU1, sV1,
+      // 3: -X (TL, BL, BR, TR) — angled toward player camera
+      fU0, fV1, fU0, fV0, fU1, fV0, fU1, fV1,
+      // 4: +Y (TL, BL, BR, TR)
+      tU0, tV1, tU0, tV0, tU1, tV0, tU1, tV1,
+      // 5: -Y (BR, TR, TL, BL)
+      bU1, bV0, bU1, bV1, bU0, bV1, bU0, bV0,
+    ];
+    this.handMesh.updateVerticesData('uv', uvs);
+  }
+
+  public setSelectedBlock(blockId: BlockIdType, slotIndex?: number): void {
+    this.selectedBlock = blockId;
+    if (typeof slotIndex === 'number') {
+      this.activeSlot = slotIndex;
+    }
+    this.updateHandBlockUVs(blockId);
+  }
+
+  public setSculptShape(shape: BlockShapeType): void {
+    this.sculptShape = shape;
+    this.updateHandBlockUVs(this.selectedBlock);
+  }
+
+  public setSculptRotationMode(mode: 'auto' | BlockRotation): void {
+    this.sculptRotationMode = mode;
+  }
+
+  public setAdjustMode(enabled: boolean): void {
+    this.adjustMode = enabled;
+  }
+
+  public setModalOpen(open: boolean): void {
+    this.modalOpen = open;
+    if (open) {
+      this.resetTouchHold();
+      this.keys.clear();
+      this.virtualFwd = 0;
+      this.virtualStrafe = 0;
+      this.virtualJump = false;
+      this.virtualDescend = false;
+      if (document.pointerLockElement === this.canvas) {
+        document.exitPointerLock();
+      }
+    }
+    this.handMesh.setEnabled(this.started && !open);
+  }
+
+  public enterGame(): void {
+    this.started = true;
+    this.modalOpen = false;
+    this.handMesh.setEnabled(true);
+    if (this.controlMode === 'pc') {
+      this.requestLock();
+    }
+  }
+
+  public setControlMode(mode: ControlMode): void {
+    this.controlMode = mode;
+    if (mode === 'mobile' && document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+    }
+    this.virtualFwd = 0;
+    this.virtualStrafe = 0;
+    this.virtualJump = false;
+    this.virtualDescend = false;
+    this.resetTouchHold();
+  }
+
+  public setVirtualMove(fwd: number, strafe: number): void {
+    this.virtualFwd = fwd;
+    this.virtualStrafe = strafe;
+  }
+
+  public setVirtualJump(held: boolean): void {
+    this.virtualJump = held;
+  }
+
+  public setVirtualDescend(held: boolean): void {
+    this.virtualDescend = held;
+  }
+
+  public setVirtualSprint(sprinting: boolean): void {
+    this.virtualSprint = sprinting;
+  }
+
+  public triggerBreak(): void {
+    if (!this.started || this.modalOpen || !this.lastTarget) return;
+    this.breakBlockAtHit(this.lastTarget);
+  }
+
+  public triggerPlace(): void {
+    if (!this.started || this.modalOpen || !this.lastTarget) return;
+    this.placeBlockAtHit(this.lastTarget);
+  }
+
+  public triggerPick(): void {
+    if (!this.started || this.modalOpen) return;
+    this.pickTargetedBlock();
+  }
+
+  public requestLock(): void {
+    if (this.controlMode === 'pc' && document.pointerLockElement !== this.canvas) {
+      this.canvas.requestPointerLock?.();
+    }
+  }
+
+  public toggleFlyMode(): void {
+    this.flyMode = !this.flyMode;
+    this.vel.y = 0;
+    this.callbacks.onFlyModeChange?.(this.flyMode);
+    this.persistPlayerNow();
+  }
+
+  public setFlyMode(fly: boolean): void {
+    this.flyMode = fly;
+    this.vel.y = 0;
+    this.callbacks.onFlyModeChange?.(this.flyMode);
+    this.persistPlayerNow();
+  }
+
+  public setTimeOfDay(tod: TimeOfDay): void {
+    this.timeOfDay = tod;
+    if (tod === 'day') {
+      const sky = new Color4(0.51, 0.77, 0.98, 1);
+      this.scene.clearColor = sky;
+      this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
+      this.hemiLight.diffuse = new Color3(0.95, 0.97, 1.0);
+      this.hemiLight.groundColor = new Color3(0.38, 0.43, 0.36);
+      this.hemiLight.intensity = 0.85;
+      this.dirLight.diffuse = new Color3(1.0, 0.96, 0.86);
+      this.dirLight.intensity = 0.75;
+      this.dirLight.direction = new Vector3(-0.45, -1, -0.35);
+      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.94, 0.7);
+    } else if (tod === 'sunset') {
+      const sky = new Color4(0.84, 0.48, 0.36, 1);
+      this.scene.clearColor = sky;
+      this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
+      this.hemiLight.diffuse = new Color3(1.0, 0.74, 0.56);
+      this.hemiLight.groundColor = new Color3(0.28, 0.2, 0.24);
+      this.hemiLight.intensity = 0.72;
+      this.dirLight.diffuse = new Color3(1.0, 0.62, 0.32);
+      this.dirLight.intensity = 0.85;
+      this.dirLight.direction = new Vector3(-0.85, -0.35, -0.25);
+      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.55, 0.24);
+    } else {
+      const sky = new Color4(0.05, 0.08, 0.16, 1);
+      this.scene.clearColor = sky;
+      this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
+      this.hemiLight.diffuse = new Color3(0.32, 0.4, 0.64);
+      this.hemiLight.groundColor = new Color3(0.08, 0.1, 0.15);
+      this.hemiLight.intensity = 0.48;
+      this.dirLight.diffuse = new Color3(0.55, 0.68, 0.96);
+      this.dirLight.intensity = 0.4;
+      this.dirLight.direction = new Vector3(0.4, -0.8, 0.3);
+      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(0.86, 0.91, 1);
+    }
+    this.updateSunPosition();
+  }
+
+  private updateSunPosition(): void {
+    if (this.timeOfDay === 'day') {
+      this.sunDisc.position.set(this.pos.x + 42, 64, this.pos.z + 32);
+    } else if (this.timeOfDay === 'sunset') {
+      this.sunDisc.position.set(this.pos.x + 62, 24, this.pos.z + 18);
+    } else {
+      this.sunDisc.position.set(this.pos.x - 42, 60, this.pos.z - 32);
+    }
+    this.sunDisc.lookAt(new Vector3(this.pos.x, 5, this.pos.z));
+  }
+
+  private persistPlayerNow(): void {
+    this.world.updatePlayerSaveState({
+      x: this.pos.x,
+      y: this.pos.y,
+      z: this.pos.z,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      flyMode: this.flyMode,
+    });
+  }
+
+  public resetWorld(): void {
+    this.clearActiveTnts();
+    this.world.resetWorld();
+    const surf = this.world.getSurfaceHeightAt(0, 0);
+    this.pos.set(0.5, surf.height + 1.02, 0.5);
+    this.vel.set(0, 0, 0);
+    this.yaw = 0.55;
+    this.pitch = -0.18;
+    this.flyMode = false;
+    this.callbacks.onFlyModeChange?.(false);
+    this.resetTouchHold();
+    this.callbacks.onModifiedCountChange?.(0);
+    this.callbacks.onPositionChange?.(0, Math.floor(this.pos.y), 0);
+  }
+
+  public saveWorld(): void {
+    this.world.saveToStorage();
+  }
+
+  private handlePointerLockChange(): void {
+    this.pointerLocked = document.pointerLockElement === this.canvas;
+    if (!this.pointerLocked) {
+      this.keys.clear();
+    }
+    this.callbacks.onPointerLockChange?.(this.pointerLocked);
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (this.modalOpen) return;
+
+    this.keys.add(e.code);
+
+    if (!this.started) return;
+
+    // Hotbar 1-9
+    if (e.code >= 'Digit1' && e.code <= 'Digit9') {
+      const slot = parseInt(e.code.replace('Digit', ''), 10) - 1;
+      soundManager.playSelect();
+      this.callbacks.onHotbarSlotChange?.(slot);
+    }
+
+    if (e.code === 'KeyV') {
+      this.toggleFlyMode();
+    }
+
+    // Trackpad-friendly break / interact-or-place / pick keys
+    if (this.pointerLocked || this.controlMode === 'mobile') {
+      if ((e.code === 'KeyE' || e.code === 'KeyF') && this.lastTarget) {
+        this.handleContextUseOrPlace(this.lastTarget, e.shiftKey);
+      } else if (e.code === 'KeyX' && this.lastTarget) {
+        this.breakBlockAtHit(this.lastTarget);
+      } else if (e.code === 'KeyQ') {
+        this.pickTargetedBlock();
+      }
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.keys.delete(e.code);
+  }
+
+  private handleMouseMove(e: MouseEvent): void {
+    if (!this.pointerLocked || this.modalOpen) return;
+    const sens = 0.0022;
+    this.yaw += e.movementX * sens;
+    this.pitch -= e.movementY * sens;
+    const maxPitch = 1.52;
+    if (this.pitch > maxPitch) this.pitch = maxPitch;
+    if (this.pitch < -maxPitch) this.pitch = -maxPitch;
+  }
+
+  private handleMouseDown(e: MouseEvent): void {
+    if (this.modalOpen || this.controlMode === 'mobile') return;
+
+    if (!this.pointerLocked) {
+      if (this.started) {
+        this.requestLock();
+      }
+      return;
+    }
+
+    if (e.button === 0 && this.lastTarget) {
+      this.breakBlockAtHit(this.lastTarget);
+    } else if (e.button === 2 && this.lastTarget) {
+      const shiftHeld = e.shiftKey || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+      this.handleContextUseOrPlace(this.lastTarget, shiftHeld);
+    } else if (e.button === 1) {
+      e.preventDefault();
+      this.pickTargetedBlock();
+    }
+  }
+
+  private raycastFromScreen(clientX: number, clientY: number, maxDist = 7.5): RaycastHit {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return { hit: false, bx: 0, by: 0, bz: 0, nx: 0, ny: 0, nz: 0, blockId: BlockId.AIR, distance: 0 };
+    }
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const view = this.scene.getViewMatrix();
+    const proj = this.scene.getProjectionMatrix();
+    const nearPt = Vector3.Unproject(new Vector3(sx, sy, 0), rect.width, rect.height, Matrix.Identity(), view, proj);
+    const farPt = Vector3.Unproject(new Vector3(sx, sy, 1), rect.width, rect.height, Matrix.Identity(), view, proj);
+    const dir = farPt.subtract(nearPt).normalize();
+    return this.world.raycast(nearPt.x, nearPt.y, nearPt.z, dir.x, dir.y, dir.z, maxDist);
+  }
+
+  private resetTouchHold(): void {
+    this.activeTouchId = null;
+    this.isDraggingLook = false;
+    this.holdBreakTimer = 0;
+    this.holdDidBreak = false;
+    this.holdSoundStep = 0;
+    this.lastCrackStage = -1;
+    this.crackBox.setEnabled(false);
+    this.callbacks.onBreakProgress?.(0, 0, 0);
+  }
+
+  private handleCanvasPointerDown(e: PointerEvent): void {
+    if (!this.started || this.modalOpen || this.controlMode !== 'mobile') return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    if (this.activeTouchId === null) {
+      this.activeTouchId = e.pointerId;
+      this.touchStartX = e.clientX;
+      this.touchStartY = e.clientY;
+      this.touchStartTime = performance.now();
+      this.touchCurrX = e.clientX;
+      this.touchCurrY = e.clientY;
+      this.lastLookX = e.clientX;
+      this.lastLookY = e.clientY;
+      this.isDraggingLook = false;
+      this.holdBreakTimer = 0;
+      this.holdDidBreak = false;
+      this.holdSoundStep = 0;
+      this.lastCrackStage = -1;
+    }
+  }
+
+  private handleCanvasPointerMove(e: PointerEvent): void {
+    if (!this.started || this.modalOpen || this.controlMode !== 'mobile') return;
+    if (this.activeTouchId !== e.pointerId) return;
+
+    this.touchCurrX = e.clientX;
+    this.touchCurrY = e.clientY;
+
+    if (!this.isDraggingLook) {
+      const moved = Math.hypot(e.clientX - this.touchStartX, e.clientY - this.touchStartY);
+      if (moved > 6) {
+        this.isDraggingLook = true;
+        this.holdBreakTimer = 0;
+        this.lastCrackStage = -1;
+        this.crackBox.setEnabled(false);
+        this.callbacks.onBreakProgress?.(0, 0, 0);
+      }
+    }
+
+    if (this.isDraggingLook) {
+      const rawDx = e.clientX - this.lastLookX;
+      const rawDy = e.clientY - this.lastLookY;
+      this.lastLookX = e.clientX;
+      this.lastLookY = e.clientY;
+
+      const dx = Math.max(-80, Math.min(80, rawDx));
+      const dy = Math.max(-80, Math.min(80, rawDy));
+
+      const sens = 0.0036;
+      this.yaw += dx * sens;
+      this.pitch -= dy * sens;
+      const maxPitch = 1.52;
+      if (this.pitch > maxPitch) this.pitch = maxPitch;
+      if (this.pitch < -maxPitch) this.pitch = -maxPitch;
+    } else {
+      this.lastLookX = e.clientX;
+      this.lastLookY = e.clientY;
+    }
+  }
+
+  private handleCanvasPointerUp(e: PointerEvent): void {
+    if (this.activeTouchId !== e.pointerId) return;
+    e.preventDefault();
+
+    if (this.started && !this.modalOpen && this.controlMode === 'mobile') {
+      const elapsedMs = performance.now() - this.touchStartTime;
+      const movedPx = Math.hypot(e.clientX - this.touchStartX, e.clientY - this.touchStartY);
+      const isCleanQuickTap =
+        !this.isDraggingLook &&
+        !this.holdDidBreak &&
+        this.holdBreakTimer < 0.2 &&
+        elapsedMs < 220 &&
+        movedPx <= 6;
+
+      if (isCleanQuickTap) {
+        const hit = this.raycastFromScreen(e.clientX, e.clientY, 5.5);
+        if (hit.hit) {
+          this.handleContextUseOrPlace(hit, false);
+        }
+      }
+    }
+
+    this.resetTouchHold();
+  }
+
+  private handleWheel(e: WheelEvent): void {
+    if (!this.started || this.modalOpen) return;
+    if (this.controlMode === 'pc' && !this.pointerLocked) return;
+    const dir = e.deltaY > 0 ? 1 : -1;
+    const nextSlot = (this.activeSlot + dir + 9) % 9;
+    soundManager.playSelect();
+    this.callbacks.onHotbarSlotChange?.(nextSlot);
+  }
+
+  private getLookDirection(): Vector3 {
+    const cosPitch = Math.cos(this.pitch);
+    return new Vector3(
+      Math.sin(this.yaw) * cosPitch,
+      Math.sin(this.pitch),
+      Math.cos(this.yaw) * cosPitch
+    );
+  }
+
+  private handleContextUseOrPlace(hit: RaycastHit, bypassInteract: boolean): void {
+    if (!hit.hit) return;
+
+    if (this.adjustMode || bypassInteract) {
+      if (this.adjustBlockAtHit(hit)) {
+        return;
+      }
+      if (this.adjustMode) {
+        if (this.interactWithBlockAtHit(hit)) return;
+        this.callbacks.onToast?.('Esse bloco não pode ser girado');
+        return;
+      }
+    }
+
+    if (!bypassInteract && this.interactWithBlockAtHit(hit)) {
+      return;
+    }
+    this.placeBlockAtHit(hit);
+  }
+
+  private adjustBlockAtHit(hit: RaycastHit): boolean {
+    if (!hit.hit) return false;
+    const { bx, by, bz, blockId } = hit;
+    const def = BLOCKS[blockId];
+    if (!def) return false;
+
+    const currentMeta = this.world.getBlockMeta(bx, by, bz);
+    const { shape: curShape, rot: curRot, open: curOpen, topHalf } = unpackMeta(currentMeta);
+
+    // Rotate 2-block-tall Door cleanly (both halves)
+    if (def.specialShape === 'door') {
+      const nextRot = ((curRot + 1) % 4) as BlockRotation;
+      this.world.setBlockMetaAndUpdate(bx, by, bz, packMeta(curShape, nextRot, curOpen, topHalf));
+      const partnerY = topHalf ? by - 1 : by + 1;
+      if (this.world.getBlock(bx, partnerY, bz) === blockId) {
+        const pMeta = unpackMeta(this.world.getBlockMeta(bx, partnerY, bz));
+        this.world.setBlockMetaAndUpdate(
+          bx,
+          partnerY,
+          bz,
+          packMeta(pMeta.shape, nextRot, curOpen, !topHalf)
+        );
+      }
+      this.swingTimer = 1.0;
+      soundManager.playChisel();
+      this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      this.callbacks.onToast?.(`Porta girada (${nextRot * 90}°)`);
+      return true;
+    }
+
+    // Rotate Window frame cleanly
+    if (def.specialShape === 'window') {
+      const nextRot = ((curRot + 1) % 4) as BlockRotation;
+      if (this.world.setBlockMetaAndUpdate(bx, by, bz, packMeta(curShape, nextRot, false, false))) {
+        this.swingTimer = 1.0;
+        soundManager.playChisel();
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+        this.callbacks.onToast?.(`Janela girada (${nextRot * 90}°)`);
+      }
+      return true;
+    }
+
+    if (!def.sculptable) return false;
+
+    // If holding FULL shape while adjusting an already-sculpted rotatable block, rotate it in place instead of flattening
+    const holdingDef = BLOCKS[this.selectedBlock];
+    const targetShape: BlockShapeType =
+      holdingDef?.sculptable && (this.sculptShape !== BlockShape.FULL || curShape === BlockShape.FULL)
+        ? this.sculptShape
+        : curShape;
+    const targetDef = SHAPE_MAP[targetShape];
+
+    let nextRot: BlockRotation =
+      this.sculptRotationMode !== 'auto' ? this.sculptRotationMode : yawToRotation(this.yaw);
+    if (!targetDef.rotatable) {
+      nextRot = 0;
+    } else if (curShape === targetShape) {
+      nextRot = ((curRot + 1) % 4) as BlockRotation;
+    }
+
+    const nextMeta = packMeta(targetShape, nextRot, false, false);
+    if (this.world.setBlockMetaAndUpdate(bx, by, bz, nextMeta)) {
+      this.swingTimer = 1.0;
+      soundManager.playChisel();
+      this.spawnBreakParticles(bx, by, bz, def.particleColor);
+      this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      const rotLabel = targetDef.rotatable ? ` (${nextRot * 90}°)` : '';
+      this.callbacks.onToast?.(`${targetDef.name}${rotLabel}`);
+      return true;
+    }
+    return false;
+  }
+
+  private interactWithBlockAtHit(hit: RaycastHit): boolean {
+    if (!hit.hit) return false;
+    const def = BLOCKS[hit.blockId];
+    if (!def?.interactive) return false;
+
+    const { bx, by, bz, blockId } = hit;
+    this.swingTimer = 0.85;
+
+    switch (def.interactive) {
+      case 'tnt':
+        this.igniteTnt(bx, by, bz, 2.2);
+        return true;
+
+      case 'lamp': {
+        const nextId = blockId === BlockId.LAMP_OFF ? BlockId.LAMP_ON : BlockId.LAMP_OFF;
+        if (this.world.setBlockAndUpdate(bx, by, bz, nextId)) {
+          soundManager.playClick();
+          this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+          this.callbacks.onToast?.(nextId === BlockId.LAMP_ON ? 'Lâmpada acesa' : 'Lâmpada apagada');
+        }
+        return true;
+      }
+
+      case 'door': {
+        const metaVal = this.world.getBlockMeta(bx, by, bz);
+        const { shape, rot, open, topHalf } = unpackMeta(metaVal);
+        const nextOpen = !open;
+        this.world.setBlockMetaAndUpdate(bx, by, bz, packMeta(shape, rot, nextOpen, topHalf));
+        const partnerY = topHalf ? by - 1 : by + 1;
+        if (this.world.getBlock(bx, partnerY, bz) === blockId) {
+          const pMeta = unpackMeta(this.world.getBlockMeta(bx, partnerY, bz));
+          this.world.setBlockMetaAndUpdate(
+            bx,
+            partnerY,
+            bz,
+            packMeta(pMeta.shape, rot, nextOpen, !topHalf)
+          );
+        }
+        soundManager.playDoor(nextOpen);
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+        return true;
+      }
+
+      case 'chest':
+        soundManager.playChestOpen(true);
+        this.callbacks.onInteractBlock?.('chest', bx, by, bz);
+        return true;
+
+      case 'furnace':
+      case 'crafting':
+        soundManager.playClick();
+        this.callbacks.onInteractBlock?.(def.interactive, bx, by, bz);
+        return true;
+
+      case 'note':
+        this.callbacks.onInteractBlock?.('note', bx, by, bz);
+        return true;
+    }
+  }
+
+  private igniteTnt(bx: number, by: number, bz: number, delay = 2.2): void {
+    const existing = this.activeTnts.find((t) => t.bx === bx && t.by === by && t.bz === bz);
+    if (existing) return;
+
+    const mat = new StandardMaterial('tnt-fuse-mat', this.scene);
+    mat.diffuseColor = new Color3(1, 1, 1);
+    mat.emissiveColor = new Color3(1, 0.9, 0.85);
+    mat.alpha = 0.85;
+
+    const mesh = MeshBuilder.CreateBox('tnt-fuse', { size: 1.03 }, this.scene);
+    mesh.position.set(bx + 0.5, by + 0.5, bz + 0.5);
+    mesh.material = mat;
+    mesh.isPickable = false;
+
+    this.activeTnts.push({ bx, by, bz, timer: delay, mesh, mat });
+    soundManager.playFuse();
+    this.callbacks.onToast?.('TNT acesa! Afaste-se!');
+  }
+
+  private cancelTntAt(bx: number, by: number, bz: number): void {
+    const idx = this.activeTnts.findIndex((t) => t.bx === bx && t.by === by && t.bz === bz);
+    if (idx !== -1) {
+      const t = this.activeTnts[idx];
+      t.mesh.dispose();
+      t.mat.dispose();
+      this.activeTnts.splice(idx, 1);
+    }
+  }
+
+  private clearActiveTnts(): void {
+    for (const t of this.activeTnts) {
+      t.mesh.dispose();
+      t.mat.dispose();
+    }
+    this.activeTnts = [];
+  }
+
+  private updateActiveTnts(dt: number): void {
+    for (let i = this.activeTnts.length - 1; i >= 0; i--) {
+      const t = this.activeTnts[i];
+      if (this.world.getBlock(t.bx, t.by, t.bz) !== BlockId.TNT) {
+        t.mesh.dispose();
+        t.mat.dispose();
+        this.activeTnts.splice(i, 1);
+        continue;
+      }
+      t.timer -= dt;
+      // Accelerating white flash before detonation
+      const freq = t.timer < 0.8 ? 16 : 7;
+      const pulse = Math.sin(t.timer * freq * Math.PI) > 0;
+      t.mesh.setEnabled(pulse);
+      const scale = 1.02 + Math.max(0, 1 - t.timer / 2.2) * 0.14;
+      t.mesh.scaling.setAll(scale);
+
+      if (t.timer <= 0) {
+        t.mesh.dispose();
+        t.mat.dispose();
+        this.activeTnts.splice(i, 1);
+        this.detonateTnt(t.bx, t.by, t.bz);
+      }
+    }
+  }
+
+  private detonateTnt(cx: number, cy: number, cz: number): void {
+    const radius = 2.8;
+    const rCeil = Math.ceil(radius);
+    const edits: { wx: number; wy: number; wz: number; id: BlockIdType }[] = [];
+    const chainTnts: { wx: number; wy: number; wz: number }[] = [];
+
+    for (let dx = -rCeil; dx <= rCeil; dx++) {
+      for (let dy = -rCeil; dy <= rCeil; dy++) {
+        for (let dz = -rCeil; dz <= rCeil; dz++) {
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist > radius) continue;
+          const wx = cx + dx;
+          const wy = cy + dy;
+          const wz = cz + dz;
+          const id = this.world.getBlock(wx, wy, wz);
+          if (id === BlockId.AIR || !BLOCKS[id].breakable) continue;
+          if (id === BlockId.TNT && (dx !== 0 || dy !== 0 || dz !== 0)) {
+            chainTnts.push({ wx, wy, wz });
+            continue;
+          }
+          edits.push({ wx, wy, wz, id: BlockId.AIR });
+        }
+      }
+    }
+
+    const applied = this.world.setBlocksBatch(edits);
+    for (const item of applied) {
+      this.callbacks.onBlockBroken?.(item.wx, item.wy, item.wz, item.prevId);
+    }
+
+    soundManager.playExplosion();
+    this.spawnBreakParticles(cx, cy, cz, '#f97316');
+    this.spawnBreakParticles(cx, cy + 0.5, cz, '#ef4444');
+    this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+
+    for (const ct of chainTnts) {
+      this.igniteTnt(ct.wx, ct.wy, ct.wz, 0.25);
+    }
+  }
+
+  private breakBlockAtHit(hit: RaycastHit): void {
+    if (!hit.hit) return;
+    const { bx, by, bz, blockId } = hit;
+    if (!BLOCKS[blockId]?.breakable) return;
+
+    if (blockId === BlockId.TNT) {
+      this.cancelTntAt(bx, by, bz);
+    }
+
+    const isDoor = BLOCKS[blockId].specialShape === 'door';
+    const doorMeta = isDoor ? unpackMeta(this.world.getBlockMeta(bx, by, bz)) : null;
+
+    if (this.world.setBlockAndUpdate(bx, by, bz, BlockId.AIR)) {
+      if (isDoor && doorMeta) {
+        const partnerY = doorMeta.topHalf ? by - 1 : by + 1;
+        if (this.world.getBlock(bx, partnerY, bz) === blockId) {
+          this.world.setBlockAndUpdate(bx, partnerY, bz, BlockId.AIR);
+        }
+      }
+      this.swingTimer = 1.0;
+      soundManager.playBreak(blockId);
+      this.spawnBreakParticles(bx, by, bz, BLOCKS[blockId].particleColor);
+      this.callbacks.onBlockBroken?.(bx, by, bz, blockId);
+      this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+    }
+  }
+
+  private isOverlappingPlayer(x: number, y: number, z: number, height = 1): boolean {
+    return (
+      x < this.pos.x + PLAYER_HALF_W &&
+      x + 1 > this.pos.x - PLAYER_HALF_W &&
+      y < this.pos.y + PLAYER_HEIGHT &&
+      y + height > this.pos.y &&
+      z < this.pos.z + PLAYER_HALF_W &&
+      z + 1 > this.pos.z - PLAYER_HALF_W
+    );
+  }
+
+  private inferWallOpeningRotation(wx: number, wy: number, wz: number, fallbackRot: BlockRotation): BlockRotation {
+    if (this.sculptRotationMode !== 'auto') return this.sculptRotationMode;
+
+    const east = this.world.getBlockState(wx + 1, wy, wz);
+    const west = this.world.getBlockState(wx - 1, wy, wz);
+    const north = this.world.getBlockState(wx, wy, wz + 1);
+    const south = this.world.getBlockState(wx, wy, wz - 1);
+
+    const isOpening = (id: BlockIdType) => {
+      const s = BLOCKS[id]?.specialShape;
+      return s === 'window' || s === 'door';
+    };
+
+    // 1. Prefer snapping parallel to adjacent WALL_EDGE or existing aligned door/window
+    for (const st of [east, west]) {
+      if (st.id === BlockId.AIR) continue;
+      if (
+        (st.shape === BlockShape.WALL_EDGE || isOpening(st.id)) &&
+        (st.rot === 0 || st.rot === 2)
+      ) {
+        return st.rot;
+      }
+    }
+    for (const st of [north, south]) {
+      if (st.id === BlockId.AIR) continue;
+      if (
+        (st.shape === BlockShape.WALL_EDGE || isOpening(st.id)) &&
+        (st.rot === 1 || st.rot === 3)
+      ) {
+        return st.rot;
+      }
+    }
+
+    // 2. Check directly below / above (e.g. placing a window on top of a WALL_EDGE wall or stacked window)
+    for (const cy of [wy - 1, wy + 1, wy - 2]) {
+      if (!this.world.inYBounds(cy)) continue;
+      const vst = this.world.getBlockState(wx, cy, wz);
+      if (vst.id !== BlockId.AIR && (vst.shape === BlockShape.WALL_EDGE || isOpening(vst.id))) {
+        return vst.rot;
+      }
+    }
+
+    // 3. Snap parallel to adjacent WALL_CENTER
+    const hasEWCenter =
+      (east.id !== BlockId.AIR && east.shape === BlockShape.WALL_CENTER) ||
+      (west.id !== BlockId.AIR && west.shape === BlockShape.WALL_CENTER);
+    const hasNSCenter =
+      (north.id !== BlockId.AIR && north.shape === BlockShape.WALL_CENTER) ||
+      (south.id !== BlockId.AIR && south.shape === BlockShape.WALL_CENTER);
+
+    if (hasEWCenter && !hasNSCenter) return 0;
+    if (hasNSCenter && !hasEWCenter) return 1;
+
+    // 4. Fallback: check flanking walls at wy - 1 or wy + 1
+    for (const cy of [wy - 1, wy + 1]) {
+      if (!this.world.inYBounds(cy)) continue;
+      for (const st of [this.world.getBlockState(wx + 1, cy, wz), this.world.getBlockState(wx - 1, cy, wz)]) {
+        if (st.id !== BlockId.AIR && st.shape === BlockShape.WALL_EDGE && (st.rot === 0 || st.rot === 2)) {
+          return st.rot;
+        }
+      }
+      for (const st of [this.world.getBlockState(wx, cy, wz + 1), this.world.getBlockState(wx, cy, wz - 1)]) {
+        if (st.id !== BlockId.AIR && st.shape === BlockShape.WALL_EDGE && (st.rot === 1 || st.rot === 3)) {
+          return st.rot;
+        }
+      }
+    }
+
+    return fallbackRot;
+  }
+
+  private placeBlockAtHit(hit: RaycastHit): void {
+    if (!hit.hit) return;
+    if (this.selectedBlock === BlockId.AIR || BLOCKS[this.selectedBlock]?.isTool) return;
+
+    let tx = hit.bx + hit.nx;
+    let ty = hit.by + hit.ny;
+    let tz = hit.bz + hit.nz;
+
+    if (!this.world.inYBounds(ty)) return;
+
+    const def = BLOCKS[this.selectedBlock];
+
+    // Special 2-block realistic Door placement (auto-aligned to adjacent thin or full walls)
+    if (def.specialShape === 'door') {
+      if (!this.world.inYBounds(ty + 1)) return;
+      if (this.world.getBlock(tx, ty + 1, tz) !== BlockId.AIR) {
+        this.callbacks.onToast?.('Precisa de 2 blocos livres de altura para a porta');
+        return;
+      }
+      if (this.isOverlappingPlayer(tx, ty, tz, 2)) return;
+
+      const rot = this.inferWallOpeningRotation(tx, ty, tz, yawToRotation(this.yaw));
+      const bottomMeta = packMeta(BlockShape.FULL, rot, false, false);
+      const topMeta = packMeta(BlockShape.FULL, rot, false, true);
+      if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, bottomMeta)) {
+        this.world.setBlockAndUpdate(tx, ty + 1, tz, this.selectedBlock, topMeta);
+        this.swingTimer = 1.0;
+        soundManager.playPlace(this.selectedBlock);
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      }
+      return;
+    }
+
+    // Special Window placement (auto-aligned to adjacent thin or full walls)
+    if (def.specialShape === 'window') {
+      if (this.isOverlappingPlayer(tx, ty, tz, 1)) return;
+      const rot = this.inferWallOpeningRotation(tx, ty, tz, yawToRotation(this.yaw));
+      const metaVal = packMeta(BlockShape.FULL, rot);
+      if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, metaVal)) {
+        this.swingTimer = 1.0;
+        soundManager.playPlace(this.selectedBlock);
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      }
+      return;
+    }
+
+    const targetShape: BlockShapeType = def.sculptable ? this.sculptShape : BlockShape.FULL;
+    const shapeDef = SHAPE_MAP[targetShape];
+    const hitState = this.world.getBlockState(hit.bx, hit.by, hit.bz);
+
+    // Half-slab stacking: clicking top of a matching bottom slab combines into a FULL block
+    if (
+      targetShape === BlockShape.SLAB_BOTTOM &&
+      hit.ny === 1 &&
+      hit.blockId === this.selectedBlock &&
+      hitState.shape === BlockShape.SLAB_BOTTOM
+    ) {
+      if (!this.isOverlappingPlayer(hit.bx, hit.by, hit.bz, 1)) {
+        if (this.world.setBlockMetaAndUpdate(hit.bx, hit.by, hit.bz, 0)) {
+          this.swingTimer = 1.0;
+          soundManager.playPlace(this.selectedBlock);
+          this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+        }
+        return;
+      }
+    }
+
+    let forcedRot: BlockRotation | null = null;
+
+    // Smart Rising Roofline Snapping:
+    // Tapping TOP face of a roof climbs +1Y inward; tapping ALONG the roofline extends the horizontal row
+    if (shapeDef.isRoofLike && SHAPE_MAP[hitState.shape]?.isRoofLike) {
+      const alongRoofRow = hit.ny === 0 && (hitState.rot % 2 === 0 ? hit.nx !== 0 : hit.nz !== 0);
+      if (hit.ny === 1) {
+        const [cdx, cdz] = getClimbDirection(hitState.rot);
+        const cx = hit.bx + cdx;
+        const cy = hit.by + 1;
+        const cz = hit.bz + cdz;
+        if (this.world.inYBounds(cy) && this.world.getBlock(cx, cy, cz) === BlockId.AIR) {
+          tx = cx;
+          ty = cy;
+          tz = cz;
+          forcedRot = this.sculptRotationMode !== 'auto' ? this.sculptRotationMode : hitState.rot;
+        }
+      } else if (alongRoofRow) {
+        forcedRot = this.sculptRotationMode !== 'auto' ? this.sculptRotationMode : hitState.rot;
+      }
+    }
+
+    if (this.isOverlappingPlayer(tx, ty, tz, 1)) return;
+
+    let finalRot: BlockRotation = yawToRotation(this.yaw);
+    if (this.sculptRotationMode !== 'auto') {
+      finalRot = this.sculptRotationMode;
+    } else if (forcedRot !== null) {
+      finalRot = forcedRot;
+    } else if (!shapeDef.rotatable) {
+      finalRot = 0;
+    } else if (
+      hit.ny === 0 &&
+      hitState.shape === targetShape &&
+      (targetShape === BlockShape.WALL_EDGE || targetShape === BlockShape.ROOF_RIDGE) &&
+      (hitState.rot % 2 === 0 ? hit.nx !== 0 : hit.nz !== 0)
+    ) {
+      finalRot = hitState.rot;
+    }
+
+    const metaVal = targetShape === BlockShape.FULL ? 0 : packMeta(targetShape, finalRot, false, false);
+
+    if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, metaVal)) {
+      this.swingTimer = 1.0;
+      soundManager.playPlace(this.selectedBlock);
+      this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+    }
+  }
+
+  private pickTargetedBlock(): void {
+    if (!this.lastTarget || !this.lastTarget.hit) return;
+    const id = this.lastTarget.blockId;
+    if (id !== BlockId.AIR && id !== BlockId.BEDROCK) {
+      soundManager.playSelect();
+      this.callbacks.onPickBlock?.(id);
+    }
+  }
+
+  private spawnBreakParticles(bx: number, by: number, bz: number, hexColor: string): void {
+    const color = Color3.FromHexString(hexColor);
+    for (let i = 0; i < 10; i++) {
+      const p = MeshBuilder.CreateBox('particle', { size: 0.14 }, this.scene);
+      p.position.set(
+        bx + 0.2 + Math.random() * 0.6,
+        by + 0.2 + Math.random() * 0.6,
+        bz + 0.2 + Math.random() * 0.6
+      );
+      const mat = new StandardMaterial('p-mat', this.scene);
+      mat.diffuseColor = color;
+      mat.emissiveColor = color.scale(0.35);
+      mat.specularColor = Color3.Black();
+      p.material = mat;
+      p.isPickable = false;
+
+      this.particles.push({
+        mesh: p,
+        vx: (Math.random() - 0.5) * 3.8,
+        vy: 1.8 + Math.random() * 3.2,
+        vz: (Math.random() - 0.5) * 3.8,
+        life: 0,
+        maxLife: 0.35 + Math.random() * 0.2,
+      });
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.mesh.material?.dispose();
+        p.mesh.dispose();
+        this.particles.splice(i, 1);
+        continue;
+      }
+      p.vy += GRAVITY * 0.75 * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.rotation.x += dt * 7;
+      p.mesh.rotation.y += dt * 6;
+      const scale = Math.max(0.05, 1 - p.life / p.maxLife);
+      p.mesh.scaling.setAll(scale);
+    }
+  }
+
+  private collidesAt(x: number, y: number, z: number): boolean {
+    return this.getCollisionVerticalBounds(x, y, z) !== null;
+  }
+
+  private getCollisionVerticalBounds(x: number, y: number, z: number): { maxY: number; minY: number } | null {
+    const pMinX = x - PLAYER_HALF_W;
+    const pMaxX = x + PLAYER_HALF_W;
+    const pMinY = y;
+    const pMaxY = y + PLAYER_HEIGHT - 0.01;
+    const pMinZ = z - PLAYER_HALF_W;
+    const pMaxZ = z + PLAYER_HALF_W;
+
+    const minX = Math.floor(pMinX - 0.3);
+    const maxX = Math.floor(pMaxX + 0.3);
+    const minY = Math.floor(pMinY);
+    const maxY = Math.floor(pMaxY);
+    const minZ = Math.floor(pMinZ - 0.3);
+    const maxZ = Math.floor(pMaxZ + 0.3);
+
+    let hitAny = false;
+    let highestMaxY = -Infinity;
+    let lowestMinY = Infinity;
+
+    for (let by = minY; by <= maxY; by++) {
+      for (let bx = minX; bx <= maxX; bx++) {
+        for (let bz = minZ; bz <= maxZ; bz++) {
+          const colliders = this.world.getBlockColliders(bx, by, bz);
+          for (const c of colliders) {
+            if (
+              pMinX < c.maxX &&
+              pMaxX > c.minX &&
+              pMinY < c.maxY &&
+              pMaxY > c.minY &&
+              pMinZ < c.maxZ &&
+              pMaxZ > c.minZ
+            ) {
+              hitAny = true;
+              if (c.maxY > highestMaxY) highestMaxY = c.maxY;
+              if (c.minY < lowestMinY) lowestMinY = c.minY;
+            }
+          }
+        }
+      }
+    }
+    return hitAny ? { maxY: highestMaxY, minY: lowestMinY } : null;
+  }
+
+  private tryMoveWithAutoStep(targetX: number, targetZ: number): void {
+    const bounds = this.getCollisionVerticalBounds(targetX, this.pos.y, targetZ);
+    if (!bounds) {
+      this.pos.x = targetX;
+      this.pos.z = targetZ;
+      return;
+    }
+    // Auto-step smoothly up slabs, stairs, and ramps (<= 0.55 block height)
+    if (!this.flyMode) {
+      const stepDelta = bounds.maxY - this.pos.y;
+      if (stepDelta > 0 && stepDelta <= 0.55) {
+        const steppedY = bounds.maxY + 0.001;
+        if (!this.collidesAt(targetX, steppedY, targetZ) && !this.collidesAt(this.pos.x, steppedY, this.pos.z)) {
+          this.pos.x = targetX;
+          this.pos.z = targetZ;
+          this.pos.y = steppedY;
+          this.onGround = true;
+        }
+      }
+    }
+  }
+
+  private updatePlayer(dt: number): void {
+    const canAcceptInput = this.pointerLocked || (this.controlMode === 'mobile' && !this.modalOpen);
+
+    // Movement input (Keyboard + Mobile Virtual D-Pad)
+    let fwd = this.controlMode === 'mobile' ? this.virtualFwd : 0;
+    let strafe = this.controlMode === 'mobile' ? this.virtualStrafe : 0;
+    if (canAcceptInput) {
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwd += 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fwd -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) strafe += 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) strafe -= 1;
+    }
+
+    const len = Math.hypot(fwd, strafe);
+    if (len > 1) {
+      fwd /= len;
+      strafe /= len;
+    }
+
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    const moveX = sinY * fwd + cosY * strafe;
+    const moveZ = cosY * fwd - sinY * strafe;
+
+    const sprinting =
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      (this.controlMode === 'mobile' && this.virtualSprint);
+
+    if (this.flyMode) {
+      const speed = FLY_SPEED;
+      this.vel.x = moveX * speed;
+      this.vel.z = moveZ * speed;
+      let vert = 0;
+      if (canAcceptInput) {
+        if (this.keys.has('Space') || this.virtualJump) vert += 1;
+        if (this.keys.has('ShiftLeft') || this.keys.has('KeyC') || this.virtualDescend) vert -= 1;
+      }
+      this.vel.y = vert * speed * 0.85;
+      this.onGround = false;
+    } else {
+      const speed = sprinting && fwd > 0 ? SPRINT_SPEED : WALK_SPEED;
+      this.vel.x = moveX * speed;
+      this.vel.z = moveZ * speed;
+      this.vel.y += GRAVITY * dt;
+      if (this.vel.y < -35) this.vel.y = -35;
+
+      if (canAcceptInput && (this.keys.has('Space') || this.virtualJump) && this.onGround) {
+        this.vel.y = JUMP_VEL;
+        this.onGround = false;
+      }
+    }
+
+    // Smooth FOV sprint cue
+    const targetFov = sprinting && len > 0 && !this.flyMode ? BASE_FOV + 0.08 : BASE_FOV;
+    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
+
+    // Axis-separated AABB collision resolution + smooth stair/ramp auto-step
+    const nextX = this.pos.x + this.vel.x * dt;
+    this.tryMoveWithAutoStep(nextX, this.pos.z);
+
+    const nextZ = this.pos.z + this.vel.z * dt;
+    this.tryMoveWithAutoStep(this.pos.x, nextZ);
+
+    const nextY = this.pos.y + this.vel.y * dt;
+    const yBounds = this.getCollisionVerticalBounds(this.pos.x, nextY, this.pos.z);
+    if (!yBounds) {
+      this.pos.y = Math.max(1.05, Math.min(WORLD_SIZE_Y - 1.5, nextY));
+      this.onGround = false;
+    } else {
+      if (this.vel.y < 0) {
+        this.pos.y = yBounds.maxY + 0.0002;
+        this.onGround = true;
+      }
+      this.vel.y = 0;
+    }
+
+    // Head bob & footstep audio
+    const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
+    if (this.onGround && horizSpeed > 0.5 && len > 0) {
+      this.walkBobPhase += dt * horizSpeed * 2.2;
+      this.stepDistAccum += horizSpeed * dt;
+      if (this.stepDistAccum >= 2.2) {
+        this.stepDistAccum = 0;
+        const underId = this.world.getBlock(
+          Math.floor(this.pos.x),
+          Math.floor(this.pos.y - 0.2),
+          Math.floor(this.pos.z)
+        );
+        if (underId !== BlockId.AIR) {
+          soundManager.playStep(underId);
+        }
+      }
+    } else {
+      this.walkBobPhase = 0;
+    }
+
+    const bobY = this.onGround ? Math.sin(this.walkBobPhase) * 0.038 : 0;
+    const eyePos = new Vector3(this.pos.x, this.pos.y + PLAYER_EYE_H + bobY, this.pos.z);
+    this.camera.position.copyFrom(eyePos);
+
+    const lookDir = this.getLookDirection();
+    this.camera.setTarget(eyePos.add(lookDir));
+
+    // Hand block swing & bob animation
+    if (this.swingTimer > 0) {
+      this.swingTimer = Math.max(0, this.swingTimer - dt * 5.2);
+    }
+    const swing = Math.sin(this.swingTimer * Math.PI);
+    const handBobX = this.onGround ? Math.cos(this.walkBobPhase * 0.5) * 0.015 : 0;
+    const handBobY = this.onGround ? Math.abs(Math.sin(this.walkBobPhase * 0.5)) * 0.018 : 0;
+    this.handMesh.position.set(0.42 + handBobX - swing * 0.14, -0.34 - handBobY + swing * 0.06, 0.68 - swing * 0.12);
+    this.handMesh.rotation.set(0.15 - swing * 0.65, -0.55 + swing * 0.2, 0.08 + swing * 0.25);
+
+    // Raycast for targeted block (screen touch point when holding in Mobile mode, or center look ray in PC mode)
+    const isTouchHolding =
+      this.controlMode === 'mobile' && this.activeTouchId !== null && !this.isDraggingLook && !this.holdDidBreak;
+    const hit = isTouchHolding
+      ? this.raycastFromScreen(this.touchCurrX, this.touchCurrY, 5.5)
+      : this.world.raycast(eyePos.x, eyePos.y, eyePos.z, lookDir.x, lookDir.y, lookDir.z, 6.0);
+    this.lastTarget = hit;
+
+    if (hit.hit && (this.controlMode === 'pc' || isTouchHolding)) {
+      this.targetBox.setEnabled(true);
+      this.targetBox.position.set(hit.bx + 0.5, hit.by + 0.5, hit.bz + 0.5);
+    } else {
+      this.targetBox.setEnabled(false);
+    }
+
+    if (hit.hit) {
+      const name = BLOCKS[hit.blockId]?.name ?? null;
+      if (name !== this.lastTargetName) {
+        this.lastTargetName = name;
+        this.callbacks.onTargetChange?.(name);
+      }
+    } else if (this.lastTargetName !== null) {
+      this.lastTargetName = null;
+      this.callbacks.onTargetChange?.(null);
+    }
+
+    // Mobile 1-second hold-to-break mechanic (visual indicator starts after 0.18s so quick taps don't flicker)
+    if (isTouchHolding && hit.hit && BLOCKS[hit.blockId]?.breakable) {
+      this.holdBreakTimer += dt;
+      if (this.holdBreakTimer > 0.18) {
+        const progress = Math.min(1, (this.holdBreakTimer - 0.18) / (BREAK_HOLD_DURATION - 0.18));
+        const stage = Math.min(4, Math.floor(progress * 5));
+
+        this.crackBox.setEnabled(true);
+        this.crackBox.position.set(hit.bx + 0.5, hit.by + 0.5, hit.bz + 0.5);
+        if (stage !== this.lastCrackStage) {
+          this.lastCrackStage = stage;
+          this.crackMat.diffuseTexture = this.crackTextures[stage];
+        }
+
+        const soundStep = Math.floor((this.holdBreakTimer - 0.18) / 0.22);
+        if (soundStep > this.holdSoundStep && progress < 1) {
+          this.holdSoundStep = soundStep;
+          soundManager.playStep(hit.blockId);
+          this.swingTimer = 0.55;
+        }
+
+        this.callbacks.onBreakProgress?.(progress, this.touchCurrX, this.touchCurrY);
+      }
+
+      if (this.holdBreakTimer >= BREAK_HOLD_DURATION) {
+        this.breakBlockAtHit(hit);
+        this.holdBreakTimer = 0;
+        this.holdDidBreak = true;
+        this.lastCrackStage = -1;
+        this.crackBox.setEnabled(false);
+        this.callbacks.onBreakProgress?.(0, 0, 0);
+      }
+    } else {
+      if (this.holdBreakTimer > 0 || this.crackBox.isEnabled()) {
+        this.holdBreakTimer = 0;
+        this.lastCrackStage = -1;
+        this.crackBox.setEnabled(false);
+        this.callbacks.onBreakProgress?.(0, 0, 0);
+      }
+    }
+
+    // Throttled coordinate HUD updates & periodic player state save
+    this.hudThrottle += dt;
+    if (this.hudThrottle >= 0.08) {
+      this.hudThrottle = 0;
+      const rx = Math.floor(this.pos.x);
+      const ry = Math.floor(this.pos.y);
+      const rz = Math.floor(this.pos.z);
+      const key = `${rx},${ry},${rz}`;
+      if (key !== this.lastPosReport) {
+        this.lastPosReport = key;
+        this.callbacks.onPositionChange?.(rx, ry, rz);
+      }
+    }
+
+    this.savePosThrottle += dt;
+    if (this.savePosThrottle >= 1.5) {
+      this.savePosThrottle = 0;
+      this.persistPlayerNow();
+    }
+  }
+
+  private update(dt: number): void {
+    // Stream infinite chunks around player (throttled per frame to prevent lag)
+    this.world.updateStreaming(this.pos.x, this.pos.z);
+
+    // Drift clouds gently relative to player
+    for (const c of this.clouds) {
+      c.offsetX += c.speed * dt;
+      if (c.offsetX > 72) {
+        c.offsetX = -72;
+      }
+      c.mesh.position.set(this.pos.x + c.offsetX, c.y, this.pos.z + c.offsetZ);
+    }
+    this.updateSunPosition();
+
+    this.updateParticles(dt);
+    this.updateActiveTnts(dt);
+
+    if (!this.started) {
+      // Gentle scenic orbit camera around current position on start screen
+      this.orbitAngle += dt * 0.14;
+      const cx = this.pos.x + Math.cos(this.orbitAngle) * 18;
+      const cz = this.pos.z + Math.sin(this.orbitAngle) * 18;
+      this.camera.position.set(cx, this.pos.y + 8.5, cz);
+      this.camera.setTarget(new Vector3(this.pos.x, this.pos.y + 1.0, this.pos.z));
+      this.targetBox.setEnabled(false);
+      this.crackBox.setEnabled(false);
+      this.handMesh.setEnabled(false);
+      return;
+    }
+
+    this.updatePlayer(dt);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    window.removeEventListener('resize', this.onResizeBound);
+    window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
+    document.removeEventListener('mousemove', this.onMouseMoveBound);
+    this.canvas.removeEventListener('mousedown', this.onMouseDownBound);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
+    window.removeEventListener('pointermove', this.onPointerMoveBound);
+    window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerUpBound);
+    window.removeEventListener('wheel', this.onWheelBound);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLostBound);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
+    window.removeEventListener('beforeunload', this.onBeforeUnloadBound);
+
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+    }
+    this.persistPlayerNow();
+    this.clearActiveTnts();
+    this.world.dispose();
+    this.scene.dispose();
+    this.engine.dispose();
+  }
+}

@@ -1,0 +1,1176 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Box,
+  Compass,
+  Feather,
+  Gamepad2,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  Moon,
+  MoreHorizontal,
+  Pause,
+  Play,
+  RotateCcw,
+  Smartphone,
+  Sun,
+  Sunset,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { ActiveStation, InteractiveBlockModal } from './components/InteractiveBlockModal';
+import { MobileHudControls } from './components/MobileHudControls';
+import { RotationMode, ShapeBar } from './components/ShapeBar';
+import {
+  BLOCKS,
+  BlockId,
+  BlockIdType,
+  DEFAULT_HOTBAR,
+  InteractiveType,
+  PLACEABLE_BLOCKS,
+} from './game/blocks';
+import {
+  ChestSlot,
+  clearPersistedEntities,
+  createEmptyChest,
+  createEmptyFurnace,
+  FurnaceState,
+  getFuelSeconds,
+  getSmeltOutput,
+  loadPersistedEntities,
+  NOTE_NAMES,
+  PersistedEntities,
+  savePersistedEntities,
+} from './game/interactions';
+import { BlockRotation, BlockShape, BlockShapeType } from './game/shapes';
+import { soundManager } from './game/sound';
+import { getBlockPreviewUrl } from './game/textures';
+import { ControlMode, TimeOfDay, VoxelEngine } from './game/VoxelEngine';
+
+type CatalogFilter = 'Todos' | 'Arquitetura' | 'Construção' | 'Interativo' | 'Natural' | 'Especial';
+
+const PREFS_STORAGE_KEY = 'blococraft_prefs_v1';
+
+interface SavedPrefs {
+  controlMode: ControlMode;
+  hotbar: BlockIdType[];
+  activeSlot: number;
+  timeOfDay: TimeOfDay;
+  muted: boolean;
+  sculptShape: BlockShapeType;
+  sculptRotationMode: RotationMode;
+}
+
+function loadPrefs(): SavedPrefs {
+  const defaults: SavedPrefs = {
+    controlMode: 'mobile',
+    hotbar: [...DEFAULT_HOTBAR],
+    activeSlot: 0,
+    timeOfDay: 'day',
+    muted: false,
+    sculptShape: BlockShape.FULL,
+    sculptRotationMode: 'auto',
+  };
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<SavedPrefs>;
+    const rawHotbar =
+      Array.isArray(parsed.hotbar) &&
+      parsed.hotbar.length === 9 &&
+      parsed.hotbar.every((id) => typeof id === 'number' && id in BLOCKS)
+        ? (parsed.hotbar as BlockIdType[])
+        : [...defaults.hotbar];
+    // Migrate away any removed CHISEL slot cleanly
+    const validHotbar = rawHotbar.map((id, idx) =>
+      id === BlockId.CHISEL
+        ? (DEFAULT_HOTBAR.find((d) => !rawHotbar.includes(d)) ?? DEFAULT_HOTBAR[idx] ?? BlockId.PLANKS)
+        : id
+    );
+    const validSlot =
+      typeof parsed.activeSlot === 'number' && parsed.activeSlot >= 0 && parsed.activeSlot < 9
+        ? Math.floor(parsed.activeSlot)
+        : defaults.activeSlot;
+    const validMode: ControlMode = parsed.controlMode === 'pc' ? 'pc' : 'mobile';
+    const validTime: TimeOfDay =
+      parsed.timeOfDay === 'sunset' || parsed.timeOfDay === 'night' ? parsed.timeOfDay : 'day';
+    const validShape: BlockShapeType =
+      typeof parsed.sculptShape === 'number' && parsed.sculptShape >= 0 && parsed.sculptShape <= BlockShape.ROOF_RIDGE
+        ? (parsed.sculptShape as BlockShapeType)
+        : defaults.sculptShape;
+    const validRotMode: RotationMode =
+      parsed.sculptRotationMode === 0 ||
+      parsed.sculptRotationMode === 1 ||
+      parsed.sculptRotationMode === 2 ||
+      parsed.sculptRotationMode === 3
+        ? parsed.sculptRotationMode
+        : 'auto';
+    return {
+      controlMode: validMode,
+      hotbar: validHotbar,
+      activeSlot: validSlot,
+      timeOfDay: validTime,
+      muted: Boolean(parsed.muted),
+      sculptShape: validShape,
+      sculptRotationMode: validRotMode,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export default function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<VoxelEngine | null>(null);
+  const initialPrefs = useMemo(() => loadPrefs(), []);
+
+  const [started, setStarted] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [pointerLocked, setPointerLocked] = useState(false);
+  const [controlMode, setControlMode] = useState<ControlMode>(initialPrefs.controlMode);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('Todos');
+  const [hotbar, setHotbar] = useState<BlockIdType[]>(initialPrefs.hotbar);
+  const [activeSlot, setActiveSlot] = useState(initialPrefs.activeSlot);
+  const [targetBlockName, setTargetBlockName] = useState<string | null>(null);
+  const [coords, setCoords] = useState({ x: 0, y: 6, z: 0 });
+  const [flyMode, setFlyMode] = useState(false);
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialPrefs.timeOfDay);
+  const [muted, setMuted] = useState(initialPrefs.muted);
+  const [modifiedCount, setModifiedCount] = useState(0);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [breakRing, setBreakRing] = useState({ progress: 0, x: 0, y: 0 });
+  const [activeStation, setActiveStation] = useState<ActiveStation | null>(null);
+  const [entities, setEntities] = useState<PersistedEntities>(() => loadPersistedEntities());
+  const [actionToast, setActionToast] = useState<string | null>(null);
+  const [sculptShape, setSculptShape] = useState<BlockShapeType>(initialPrefs.sculptShape);
+  const [sculptRotationMode, setSculptRotationMode] = useState<RotationMode>(initialPrefs.sculptRotationMode);
+  const [adjustMode, setAdjustMode] = useState(false);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const activeBlockId = hotbar[activeSlot];
+  const activeBlockDef = BLOCKS[activeBlockId];
+
+  // Precompute isometric block thumbnails
+  const blockPreviews = useMemo(() => {
+    const map: Record<number, string> = {};
+    for (const id of PLACEABLE_BLOCKS) {
+      map[id] = getBlockPreviewUrl(id);
+    }
+    return map;
+  }, []);
+
+  const hotbarRef = useRef(hotbar);
+  hotbarRef.current = hotbar;
+  const activeSlotRef = useRef(activeSlot);
+  activeSlotRef.current = activeSlot;
+
+  useEffect(() => {
+    try {
+      const payload: SavedPrefs = {
+        controlMode,
+        hotbar,
+        activeSlot,
+        timeOfDay,
+        muted,
+        sculptShape,
+        sculptRotationMode,
+      };
+      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+  }, [controlMode, hotbar, activeSlot, timeOfDay, muted, sculptShape, sculptRotationMode]);
+
+  const selectHotbarSlot = useCallback((slot: number) => {
+    const clamped = ((slot % 9) + 9) % 9;
+    setActiveSlot(clamped);
+    const blockId = hotbarRef.current[clamped];
+    const def = BLOCKS[blockId];
+    if (!def?.sculptable && def?.specialShape !== 'door' && def?.specialShape !== 'window') {
+      setAdjustMode(false);
+      engineRef.current?.setAdjustMode(false);
+    }
+    engineRef.current?.setSelectedBlock(blockId, clamped);
+  }, []);
+
+  const handlePickBlock = useCallback((blockId: BlockIdType) => {
+    const existingIdx = hotbarRef.current.indexOf(blockId);
+    if (existingIdx !== -1) {
+      selectHotbarSlot(existingIdx);
+      return;
+    }
+    const slot = activeSlotRef.current;
+    setHotbar((prev) => {
+      const next = [...prev];
+      next[slot] = blockId;
+      return next;
+    });
+    engineRef.current?.setSelectedBlock(blockId, slot);
+  }, [selectHotbarSlot]);
+
+  const showActionToast = useCallback((msg: string) => {
+    setActionToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setActionToast(null);
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    savePersistedEntities(entities);
+  }, [entities]);
+
+  // Live background smelting loop for all active furnaces
+  useEffect(() => {
+    const tickSec = 0.2;
+    const cookDurationSec = 2.0;
+    const timer = window.setInterval(() => {
+      setEntities((prev) => {
+        let changed = false;
+        const nextFurnaces: Record<string, FurnaceState> = { ...prev.furnaces };
+
+        for (const [key, f] of Object.entries(prev.furnaces)) {
+          const outId = getSmeltOutput(f.input);
+          const canOutput =
+            outId !== null &&
+            f.inputCount > 0 &&
+            (f.output === null || (f.output === outId && f.outputCount < 64));
+
+          if (f.burnTime <= 0 && !canOutput) continue;
+
+          const nf = { ...f };
+          changed = true;
+
+          if (nf.burnTime > 0) {
+            nf.burnTime = Math.max(0, nf.burnTime - tickSec);
+          }
+
+          if (canOutput && nf.burnTime <= 0 && nf.fuel && nf.fuelCount > 0) {
+            const fuelSec = getFuelSeconds(nf.fuel);
+            if (fuelSec > 0) {
+              nf.burnTime = fuelSec;
+              nf.maxBurnTime = fuelSec;
+              nf.fuelCount -= 1;
+              if (nf.fuelCount <= 0) nf.fuel = null;
+            }
+          }
+
+          if (canOutput && nf.burnTime > 0 && outId !== null) {
+            nf.cookProgress += tickSec / cookDurationSec;
+            if (nf.cookProgress >= 1) {
+              nf.cookProgress = 0;
+              nf.inputCount -= 1;
+              if (nf.inputCount <= 0) nf.input = null;
+              if (nf.output === outId) {
+                nf.outputCount = Math.min(64, nf.outputCount + 1);
+              } else {
+                nf.output = outId;
+                nf.outputCount = 1;
+              }
+            }
+          } else {
+            nf.cookProgress = 0;
+          }
+
+          nextFurnaces[key] = nf;
+        }
+
+        return changed ? { ...prev, furnaces: nextFurnaces } : prev;
+      });
+    }, 200);
+
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleInteractBlock = useCallback(
+    (type: InteractiveType, bx: number, by: number, bz: number) => {
+      const key = `${bx},${by},${bz}`;
+      if (type === 'note') {
+        setEntities((prev) => {
+          const curr = prev.notePitches[key] ?? -1;
+          const nextPitch = (curr + 1) % NOTE_NAMES.length;
+          soundManager.playNote(nextPitch);
+          showActionToast(`♪ Nota: ${NOTE_NAMES[nextPitch]}`);
+          return {
+            ...prev,
+            notePitches: { ...prev.notePitches, [key]: nextPitch },
+          };
+        });
+        return;
+      }
+      if (type === 'chest' || type === 'furnace' || type === 'crafting') {
+        setCatalogOpen(false);
+        setActiveStation({ type, key, bx, by, bz });
+        engineRef.current?.setModalOpen(true);
+      }
+    },
+    [showActionToast]
+  );
+
+  const handleBlockBroken = useCallback((bx: number, by: number, bz: number) => {
+    const key = `${bx},${by},${bz}`;
+    setEntities((prev) => {
+      if (!(key in prev.chests) && !(key in prev.furnaces) && !(key in prev.notePitches)) {
+        return prev;
+      }
+      const chests = { ...prev.chests };
+      const furnaces = { ...prev.furnaces };
+      const notePitches = { ...prev.notePitches };
+      delete chests[key];
+      delete furnaces[key];
+      delete notePitches[key];
+      return { chests, furnaces, notePitches };
+    });
+    setActiveStation((curr) => (curr && curr.key === key ? null : curr));
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const engine = new VoxelEngine(canvas, {
+      onTargetChange: (name) => setTargetBlockName(name),
+      onPositionChange: (x, y, z) => setCoords({ x, y, z }),
+      onPointerLockChange: (locked) => setPointerLocked(locked),
+      onFlyModeChange: (flying) => setFlyMode(flying),
+      onHotbarSlotChange: (slot) => selectHotbarSlot(slot),
+      onPickBlock: (id) => handlePickBlock(id),
+      onModifiedCountChange: (count) => setModifiedCount(count),
+      onContextLostChange: (lost) => setContextLost(lost),
+      onBreakProgress: (progress, x, y) => setBreakRing({ progress, x, y }),
+      onInteractBlock: (type, bx, by, bz) => handleInteractBlock(type, bx, by, bz),
+      onBlockBroken: (bx, by, bz) => handleBlockBroken(bx, by, bz),
+      onToast: (msg) => showActionToast(msg),
+    });
+
+    engineRef.current = engine;
+    engine.setControlMode(initialPrefs.controlMode);
+    engine.setTimeOfDay(initialPrefs.timeOfDay);
+    engine.setSculptShape(initialPrefs.sculptShape);
+    engine.setSculptRotationMode(initialPrefs.sculptRotationMode);
+    engine.setSelectedBlock(initialPrefs.hotbar[initialPrefs.activeSlot], initialPrefs.activeSlot);
+    soundManager.setMuted(initialPrefs.muted);
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [
+    handlePickBlock,
+    selectHotbarSlot,
+    handleInteractBlock,
+    handleBlockBroken,
+    showActionToast,
+    initialPrefs,
+  ]);
+
+  // Keyboard shortcuts for Catalog (B / Tab) & Pause (ESC)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!started) return;
+      if (e.code === 'KeyB' || e.code === 'Tab') {
+        e.preventDefault();
+        if (activeStation) {
+          setActiveStation(null);
+        }
+        setCatalogOpen((prev) => {
+          const next = !prev;
+          engineRef.current?.setModalOpen(next || paused);
+          if (!next && !paused && controlMode === 'pc') {
+            engineRef.current?.requestLock();
+          }
+          return next;
+        });
+      } else if (e.code === 'Escape') {
+        if (activeStation) {
+          if (activeStation.type === 'chest') soundManager.playChestOpen(false);
+          setActiveStation(null);
+          engineRef.current?.setModalOpen(paused);
+          if (!paused && controlMode === 'pc') {
+            engineRef.current?.requestLock();
+          }
+        } else if (catalogOpen) {
+          setCatalogOpen(false);
+          engineRef.current?.setModalOpen(paused);
+        } else if (controlMode === 'mobile') {
+          setPaused((prev) => {
+            const next = !prev;
+            engineRef.current?.setModalOpen(next);
+            return next;
+          });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [started, catalogOpen, activeStation, paused, controlMode]);
+
+  const handleEnterGame = () => {
+    setStarted(true);
+    setPaused(false);
+    setCatalogOpen(false);
+    setActiveStation(null);
+    setConfirmReset(false);
+    engineRef.current?.setModalOpen(false);
+    engineRef.current?.enterGame();
+  };
+
+  const handleOpenPause = () => {
+    setPaused(true);
+    setCatalogOpen(false);
+    setActiveStation(null);
+    engineRef.current?.setModalOpen(true);
+  };
+
+  const handleControlModeChange = (mode: ControlMode) => {
+    setControlMode(mode);
+    engineRef.current?.setControlMode(mode);
+  };
+
+  const handleTimeChange = (tod: TimeOfDay) => {
+    setTimeOfDay(tod);
+    engineRef.current?.setTimeOfDay(tod);
+  };
+
+  const handleToggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    soundManager.setMuted(next);
+  };
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      window.dispatchEvent(new Event('resize'));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const handleToggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+
+  const handleToggleFly = () => {
+    engineRef.current?.toggleFlyMode();
+  };
+
+  const handleSelectSculptShape = (shape: BlockShapeType) => {
+    setSculptShape(shape);
+    engineRef.current?.setSculptShape(shape);
+  };
+
+  const handleCycleRotation = () => {
+    const order: RotationMode[] = ['auto', 0, 1, 2, 3];
+    const next = order[(order.indexOf(sculptRotationMode) + 1) % order.length];
+    setSculptRotationMode(next);
+    engineRef.current?.setSculptRotationMode(next);
+    showActionToast(next === 'auto' ? 'Direção: Automática' : `Direção travada: ${(next as BlockRotation) * 90}°`);
+  };
+
+  const handleToggleAdjustMode = () => {
+    const next = !adjustMode;
+    setAdjustMode(next);
+    engineRef.current?.setAdjustMode(next);
+    showActionToast(next ? 'Modo Girar Bloco ativo' : 'Modo Construir ativo');
+  };
+
+  const handleResetWorld = () => {
+    if (!confirmReset) {
+      setConfirmReset(true);
+      return;
+    }
+    clearPersistedEntities();
+    setEntities({ chests: {}, furnaces: {}, notePitches: {} });
+    setActiveStation(null);
+    engineRef.current?.resetWorld();
+    setConfirmReset(false);
+    setPaused(false);
+    setStarted(true);
+    engineRef.current?.setModalOpen(false);
+    engineRef.current?.enterGame();
+  };
+
+  const handleSelectCatalogBlock = (blockId: BlockIdType) => {
+    const slot = activeSlot;
+    setHotbar((prev) => {
+      const next = [...prev];
+      next[slot] = blockId;
+      return next;
+    });
+    engineRef.current?.setSelectedBlock(blockId, slot);
+    soundManager.playSelect();
+    setCatalogOpen(false);
+    engineRef.current?.setModalOpen(paused);
+    if (!paused && controlMode === 'pc') {
+      engineRef.current?.requestLock();
+    }
+  };
+
+  const filteredCatalogBlocks = useMemo(() => {
+    if (catalogFilter === 'Todos') return PLACEABLE_BLOCKS;
+    return PLACEABLE_BLOCKS.filter((id) => BLOCKS[id].category === catalogFilter);
+  }, [catalogFilter]);
+
+  const showPauseOverlay =
+    (!started || paused || (controlMode === 'pc' && !pointerLocked && !catalogOpen && !activeStation)) &&
+    !contextLost;
+
+  const isActivelyPlaying =
+    started &&
+    !paused &&
+    !catalogOpen &&
+    !activeStation &&
+    !contextLost &&
+    (controlMode === 'mobile' || pointerLocked);
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-slate-950 touch-none select-none">
+      {/* Babylon.js WebGL Viewport */}
+      <canvas
+        ref={canvasRef}
+        className={`block w-full h-full outline-none touch-none ${
+          controlMode === 'pc' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+        }`}
+        aria-label="Mundo 3D estilo Minecraft em Babylon.js"
+      />
+
+      {/* WebGL Context Lost Fallback */}
+      {contextLost && (
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/95 p-6 text-center">
+          <Box className="w-10 h-10 text-emerald-400 mb-4" />
+          <h2 className="font-display text-2xl font-bold text-white mb-2">
+            Contexto gráfico WebGL interrompido
+          </h2>
+          <p className="text-sm text-slate-300 max-w-md mb-6">
+            O navegador suspendeu temporariamente a renderização 3D. Recarregue a página para restaurar o mundo.
+          </p>
+          <button
+            onClick={() => window.location.reload()}
+            className="px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors"
+          >
+            Recarregar Mundo
+          </button>
+        </div>
+      )}
+
+      {/* Active Gameplay HUD */}
+      {started && !contextLost && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-4">
+          {/* Top HUD Strip (Compact <= 52px height) */}
+          <div className="flex items-start justify-between gap-2">
+            {/* Top-left Coordinates & Target Telemetry */}
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              className="pointer-events-auto bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 text-[11px] sm:text-xs text-slate-200 shadow"
+            >
+              <div className="flex items-center gap-2">
+                <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="font-mono-tabular tracking-tight text-white">
+                  {coords.x}, {coords.y}, {coords.z}
+                </span>
+                {targetBlockName && (
+                  <>
+                    <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
+                    <span className="text-emerald-300 font-medium hidden sm:inline truncate max-w-[140px]">
+                      {targetBlockName}
+                    </span>
+                  </>
+                )}
+              </div>
+              {targetBlockName && (
+                <div className="sm:hidden text-[10px] text-emerald-300 font-medium truncate max-w-[140px] mt-0.5">
+                  {targetBlockName}
+                </div>
+              )}
+            </div>
+
+            {/* Classic Mobile Top-Center / Top-Right Quick Buttons */}
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              className="pointer-events-auto flex items-center gap-1 bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg p-1 shadow"
+            >
+              <button
+                type="button"
+                onClick={handleToggleFly}
+                className={`min-w-[40px] h-9 px-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  flyMode
+                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                    : 'text-slate-200 hover:bg-white/10'
+                }`}
+                title="Alternar Modo Voo (V)"
+              >
+                <Feather className="w-4 h-4" />
+                <span className="hidden md:inline">{flyMode ? 'Voando' : 'Voar'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  handleTimeChange(
+                    timeOfDay === 'day' ? 'sunset' : timeOfDay === 'sunset' ? 'night' : 'day'
+                  )
+                }
+                aria-label="Alternar horário do dia"
+                title="Alternar Dia / Tarde / Noite"
+                className="min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 transition-colors"
+              >
+                {timeOfDay === 'day' && <Sun className="w-4 h-4 text-amber-300" />}
+                {timeOfDay === 'sunset' && <Sunset className="w-4 h-4 text-orange-300" />}
+                {timeOfDay === 'night' && <Moon className="w-4 h-4 text-sky-300" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={muted ? 'Ativar som' : 'Silenciar som'}
+                className="min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 transition-colors"
+              >
+                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleFullscreen}
+                aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                className="min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 transition-colors"
+              >
+                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenPause}
+                aria-label="Pausar e Menu"
+                title="Menu e Configurações (ESC)"
+                className="min-w-[40px] h-9 px-2.5 rounded-md flex items-center justify-center gap-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors"
+              >
+                <Pause className="w-4 h-4" />
+                <span className="hidden sm:inline">Menu</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Center Crosshair (PC Mode) */}
+          {isActivelyPlaying && controlMode === 'pc' && (
+            <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
+              <div className="relative w-5 h-5">
+                <div className="absolute left-1/2 top-0 -translate-x-1/2 w-[2px] h-full bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+                <div className="absolute top-1/2 left-0 -translate-y-1/2 h-[2px] w-full bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+              </div>
+            </div>
+          )}
+
+          {/* Action Feedback Toast (Note Block / TNT / Lamp) */}
+          {actionToast && (
+            <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-30 bg-slate-950/80 backdrop-blur-sm border border-white/20 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white shadow-xl">
+              {actionToast}
+            </div>
+          )}
+
+          {/* Classic Mobile Touch Hold-to-Break Circle */}
+          {controlMode === 'mobile' && breakRing.progress > 0 && !paused && !catalogOpen && !activeStation && (
+            <div
+              className="pointer-events-none fixed z-30 -translate-x-1/2 -translate-y-1/2"
+              style={{ left: breakRing.x, top: breakRing.y }}
+            >
+              <svg width="64" height="64" viewBox="0 0 64 64" className="-rotate-90 drop-shadow">
+                <circle
+                  cx="32"
+                  cy="32"
+                  r="24"
+                  fill="rgba(15, 23, 42, 0.25)"
+                  stroke="rgba(255, 255, 255, 0.25)"
+                  strokeWidth="4"
+                />
+                <circle
+                  cx="32"
+                  cy="32"
+                  r="24"
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeWidth="4"
+                  strokeDasharray={2 * Math.PI * 24}
+                  strokeDashoffset={2 * Math.PI * 24 * (1 - breakRing.progress)}
+                  strokeLinecap="round"
+                />
+              </svg>
+            </div>
+          )}
+
+          {/* Classic Mobile Touch Controls (D-Pad + Jump/Fly Only) */}
+          {controlMode === 'mobile' && !paused && !catalogOpen && !activeStation && (
+            <MobileHudControls
+              flyMode={flyMode}
+              onMove={(fwd, strafe) => engineRef.current?.setVirtualMove(fwd, strafe)}
+              onJumpChange={(held) => engineRef.current?.setVirtualJump(held)}
+              onDescendChange={(held) => engineRef.current?.setVirtualDescend(held)}
+              onSprintChange={(sprinting) => engineRef.current?.setVirtualSprint(sprinting)}
+            />
+          )}
+
+          {/* Bottom-Center: Direct Block Shape Selector + Classic Stone-Framed Hotbar + [...] */}
+          <div className="flex flex-col items-center gap-1.5 pb-0.5">
+            {!paused &&
+              !catalogOpen &&
+              !activeStation &&
+              (Boolean(activeBlockDef?.sculptable) ||
+                activeBlockDef?.specialShape === 'door' ||
+                activeBlockDef?.specialShape === 'window') && (
+                <ShapeBar
+                  selectedShape={sculptShape}
+                  onSelectShape={handleSelectSculptShape}
+                  rotationMode={sculptRotationMode}
+                  onCycleRotation={handleCycleRotation}
+                  adjustMode={adjustMode}
+                  onToggleAdjustMode={handleToggleAdjustMode}
+                  orientationOnly={!activeBlockDef?.sculptable}
+                />
+              )}
+
+            {/* Active Block Name Toast */}
+            <div className="bg-slate-950/70 backdrop-blur-sm border border-white/15 rounded px-2.5 py-0.5 text-[11px] font-medium text-white shadow">
+              {activeBlockDef?.name}
+            </div>
+
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              className="pointer-events-auto flex items-center bg-slate-900/85 backdrop-blur-sm border-2 border-slate-400/60 rounded-lg p-1 shadow-2xl gap-1"
+            >
+              {hotbar.map((blockId, idx) => {
+                const isSelected = idx === activeSlot;
+                const def = BLOCKS[blockId];
+                // On compact portrait mobile (<640px), show 6 slots + [...] to fit cleanly inside 375px
+                const hideOnSmall = idx >= 6 ? 'hidden sm:flex' : 'flex';
+                return (
+                  <button
+                    key={`${idx}-${blockId}`}
+                    type="button"
+                    onClick={() => {
+                      soundManager.playSelect();
+                      selectHotbarSlot(idx);
+                    }}
+                    title={`${idx + 1}. ${def.name}`}
+                    className={`${hideOnSmall} relative w-10 h-10 sm:w-11 sm:h-11 rounded items-center justify-center transition-transform duration-100 ${
+                      isSelected
+                        ? 'bg-slate-600/80 border-2 border-white shadow-inner scale-[1.04]'
+                        : 'bg-slate-800/75 border border-slate-600/70 hover:bg-slate-700/80'
+                    }`}
+                  >
+                    <img
+                      src={blockPreviews[blockId]}
+                      alt={def.name}
+                      className="w-7 h-7 sm:w-8 sm:h-8 object-contain pixelated pointer-events-none"
+                    />
+                    {controlMode === 'pc' && (
+                      <span className="absolute top-0.5 left-1 font-mono-tabular text-[9px] text-slate-300/85">
+                        {idx + 1}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {/* Classic Mobile [...] More Blocks / Inventory Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !catalogOpen;
+                  setCatalogOpen(next);
+                  engineRef.current?.setModalOpen(next || paused);
+                }}
+                aria-label="Abrir catálogo de blocos"
+                title="Mais blocos (B)"
+                className="flex w-10 h-10 sm:w-11 sm:h-11 rounded items-center justify-center bg-slate-800/90 border border-slate-500/80 hover:bg-slate-700 text-white transition-colors"
+              >
+                <MoreHorizontal className="w-5 h-5" />
+              </button>
+            </div>
+
+            {controlMode === 'pc' && (
+              <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-200/85 bg-slate-950/50 backdrop-blur-sm px-3 py-1 rounded-md border border-white/10">
+                <span>WASD Mover</span>
+                <span aria-hidden="true">·</span>
+                <span>Espaço Pular</span>
+                <span aria-hidden="true">·</span>
+                <span>Esq Quebrar</span>
+                <span aria-hidden="true">·</span>
+                <span>Dir Colocar</span>
+                <span aria-hidden="true">·</span>
+                <span>B Blocos</span>
+                <span aria-hidden="true">·</span>
+                <span>V Voar</span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Block Catalog Modal (B / Tab / [...]) */}
+      {catalogOpen && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-xl bg-slate-900/95 border border-white/15 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
+              <div>
+                <h2 className="font-display text-lg font-bold text-white">
+                  Inventário de Blocos
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Toque em um bloco para equipar no slot {activeSlot + 1}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCatalogOpen(false);
+                  engineRef.current?.setModalOpen(paused);
+                  if (!paused && controlMode === 'pc') {
+                    engineRef.current?.requestLock();
+                  }
+                }}
+                aria-label="Fechar catálogo"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Category Filter Tabs */}
+            <div className="px-5 pt-4 overflow-x-auto">
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-950/70 rounded-lg border border-white/10">
+                {(['Todos', 'Arquitetura', 'Construção', 'Interativo', 'Natural', 'Especial'] as CatalogFilter[]).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCatalogFilter(cat)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      catalogFilter === cat
+                        ? 'bg-emerald-500 text-slate-950 font-semibold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Block Grid */}
+            <div className="p-5 grid grid-cols-3 sm:grid-cols-5 gap-2.5 max-h-[55vh] overflow-y-auto">
+              {filteredCatalogBlocks.map((blockId) => {
+                const def = BLOCKS[blockId];
+                const isActive = blockId === activeBlockId;
+                return (
+                  <button
+                    key={blockId}
+                    type="button"
+                    onClick={() => handleSelectCatalogBlock(blockId)}
+                    className={`flex flex-col items-center gap-2 p-3 rounded-xl border transition-colors text-center ${
+                      isActive
+                        ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                        : 'bg-slate-800/60 border-white/10 text-slate-200 hover:bg-slate-800 hover:border-white/25'
+                    }`}
+                  >
+                    <img
+                      src={blockPreviews[blockId]}
+                      alt={def.name}
+                      className="w-11 h-11 object-contain pixelated"
+                    />
+                    <span className="text-[11px] font-medium leading-tight line-clamp-2">
+                      {def.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Station Modal (Baú / Fornalha / Bancada) */}
+      {activeStation && (
+        <InteractiveBlockModal
+          station={activeStation}
+          blockPreviews={blockPreviews}
+          hotbar={hotbar}
+          activeSlot={activeSlot}
+          chestSlots={entities.chests[activeStation.key] ?? createEmptyChest()}
+          furnaceState={entities.furnaces[activeStation.key] ?? createEmptyFurnace()}
+          onClose={() => {
+            if (activeStation.type === 'chest') {
+              soundManager.playChestOpen(false);
+            }
+            setActiveStation(null);
+            engineRef.current?.setModalOpen(paused);
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+          onEquipToHotbar={(blockId) => {
+            const existingIdx = hotbarRef.current.indexOf(blockId);
+            if (existingIdx !== -1) {
+              selectHotbarSlot(existingIdx);
+              return;
+            }
+            setHotbar((prev) => {
+              const next = [...prev];
+              next[activeSlotRef.current] = blockId;
+              return next;
+            });
+            engineRef.current?.setSelectedBlock(blockId, activeSlotRef.current);
+          }}
+          onUpdateChest={(slots: (ChestSlot | null)[]) => {
+            const stationKey = activeStation.key;
+            setEntities((prev) => ({
+              ...prev,
+              chests: { ...prev.chests, [stationKey]: slots },
+            }));
+          }}
+          onUpdateFurnace={(nextState: FurnaceState) => {
+            const stationKey = activeStation.key;
+            setEntities((prev) => ({
+              ...prev,
+              furnaces: { ...prev.furnaces, [stationKey]: nextState },
+            }));
+          }}
+        />
+      )}
+
+      {/* Start / Pause Menu Overlay */}
+      {showPauseOverlay && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-20 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-4 sm:p-6"
+        >
+          <div className="w-full max-w-lg bg-slate-900/95 border border-white/15 rounded-2xl p-5 sm:p-7 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-4 mb-2">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                BlocoCraft 3D
+              </h1>
+              <span className="text-xs font-medium text-emerald-400 whitespace-nowrap">
+                Mundo Infinito · Babylon.js
+              </span>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed mb-5">
+              Explore um mundo infinito gerado automaticamente com planícies, florestas, desertos e montanhas. Construa e explore sem travamentos — todo o seu progresso é salvo automaticamente.
+            </p>
+
+            {/* Primary Action */}
+            <button
+              type="button"
+              onClick={handleEnterGame}
+              className="w-full flex items-center justify-center gap-2.5 py-3 px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors shadow-lg mb-5"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>{started ? 'Continuar Jogando' : 'Entrar no Mundo'}</span>
+            </button>
+
+            {/* Control Mode + Sky + Movement Options */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
+              {/* HUD Style Switcher */}
+              <div className="sm:col-span-2 bg-slate-950/60 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
+                  <Gamepad2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Estilo de Controles</span>
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => handleControlModeChange('mobile')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      controlMode === 'mobile'
+                        ? 'bg-emerald-500 text-slate-950 font-semibold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>Mobile Clássico</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleControlModeChange('pc')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      controlMode === 'pc'
+                        ? 'bg-emerald-500 text-slate-950 font-semibold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    <span>PC / Mouse</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-slate-950/60 border border-white/10 rounded-xl p-3">
+                <div className="text-xs font-medium text-slate-400 mb-2">Horário do Céu</div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleTimeChange('day')}
+                    className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                      timeOfDay === 'day' ? 'bg-white/15 text-amber-300' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Dia
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTimeChange('sunset')}
+                    className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                      timeOfDay === 'sunset' ? 'bg-white/15 text-orange-300' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Tarde
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTimeChange('night')}
+                    className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                      timeOfDay === 'night' ? 'bg-white/15 text-sky-300' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Noite
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-slate-950/60 border border-white/10 rounded-xl p-3 flex flex-col justify-between">
+                <div className="text-xs font-medium text-slate-400 mb-2">Movimento</div>
+                <button
+                  type="button"
+                  onClick={handleToggleFly}
+                  className={`w-full py-1.5 px-3 rounded-md text-xs font-medium transition-colors ${
+                    flyMode
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                      : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  {flyMode ? 'Modo Voo: Ativo' : 'Modo Caminhada'}
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Controls Summary */}
+            <div className="border-t border-white/10 pt-4 mb-5">
+              {controlMode === 'mobile' ? (
+                <div className="grid grid-cols-2 gap-y-2 gap-x-4 text-xs">
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-slate-400">Andar</span>
+                    <span className="text-white font-medium">Setas D-Pad</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-slate-400">Girar Câmera</span>
+                    <span className="text-white font-medium">Arrastar Tela</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-slate-400">Quebrar Bloco</span>
+                    <span className="text-white font-medium">Segurar 1s</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-slate-400">Colocar / Usar</span>
+                    <span className="text-white font-medium">1 Clique no Local</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-y-2 gap-x-4 text-xs">
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-slate-400">Mover / Correr</span>
+                    <span className="font-mono-tabular text-white">WASD / Shift</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-slate-400">Quebrar Bloco</span>
+                    <span className="font-mono-tabular text-white">Clique Esq / X</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-slate-400">Pular / Subir</span>
+                    <span className="font-mono-tabular text-white">Espaço</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span className="text-slate-400">Colocar / Usar</span>
+                    <span className="font-mono-tabular text-white">Clique Dir / E</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Footer Utilities */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleToggleMute}
+                  className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  <span>{muted ? 'Som Desativado' : 'Som Ativo'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreen}
+                  className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                  <span>{isFullscreen ? 'Sair Tela Cheia' : 'Tela Cheia'}</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {modifiedCount > 0 && (
+                  <span className="font-mono-tabular text-xs text-slate-400">
+                    {modifiedCount} {modifiedCount === 1 ? 'edição' : 'edições'}
+                  </span>
+                )}
+                {started && (
+                  <>
+                    {confirmReset && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReset(false)}
+                        className="px-3 py-2 rounded-lg text-xs font-medium text-slate-400 hover:text-white transition-colors"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleResetWorld}
+                      className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors ${
+                        confirmReset
+                          ? 'bg-red-500/20 text-red-300 border border-red-400/40 hover:bg-red-500/30'
+                          : 'text-slate-300 hover:text-white hover:bg-white/10'
+                      }`}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{confirmReset ? 'Confirmar Novo Mundo' : 'Resetar Mundo'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,207 @@
+import { RotateCw, Wrench } from 'lucide-react';
+import { BlockRotation, BlockShape, BlockShapeType, SHAPE_LIST, SHAPE_MAP } from '../game/shapes';
+import { soundManager } from '../game/sound';
+
+export type RotationMode = 'auto' | BlockRotation;
+
+interface ShapeBarProps {
+  selectedShape: BlockShapeType;
+  onSelectShape: (shape: BlockShapeType) => void;
+  rotationMode: RotationMode;
+  onCycleRotation: () => void;
+  adjustMode: boolean;
+  onToggleAdjustMode: () => void;
+  orientationOnly?: boolean;
+}
+
+function ShapeSilhouette({ shape, active }: { shape: BlockShapeType; active: boolean }) {
+  const fillPrimary = active ? '#0f172a' : '#e2e8f0';
+  const fillShade = active ? '#1e293b' : '#94a3b8';
+  const fillLight = active ? '#334155' : '#f8fafc';
+  const woodAccent = active ? '#78350f' : '#d97706';
+
+  switch (shape) {
+    case BlockShape.FULL:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <rect x="4" y="5" width="16" height="14" rx="1" fill={fillPrimary} />
+          <path d="M4 9h16" stroke={fillShade} strokeWidth="1.5" />
+        </svg>
+      );
+    case BlockShape.ROOF_TIMBER:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <polygon points="2,16 21,5 21,9 5,18" fill={fillPrimary} />
+          <polygon points="4,18 20,9 20,13 6,20" fill={woodAccent} />
+          <rect x="3" y="18" width="18" height="2.2" rx="0.5" fill={woodAccent} />
+        </svg>
+      );
+    case BlockShape.ROOF_RIDGE:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <polygon points="2,17 12,7 22,17 19,17 12,10 5,17" fill={fillPrimary} />
+          <rect x="6" y="15.5" width="12" height="3" rx="0.5" fill={woodAccent} />
+        </svg>
+      );
+    case BlockShape.RAMP:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <polygon points="3,19 21,19 21,5" fill={fillPrimary} />
+          <line x1="3" y1="19" x2="21" y2="5" stroke={fillLight} strokeWidth="1.5" />
+        </svg>
+      );
+    case BlockShape.CORNER_RAMP:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <polygon points="12,4 21,18 12,20" fill={fillPrimary} />
+          <polygon points="12,4 3,18 12,20" fill={fillShade} />
+        </svg>
+      );
+    case BlockShape.STAIRS:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <polygon points="3,19 3,12 12,12 12,5 21,5 21,19" fill={fillPrimary} />
+        </svg>
+      );
+    case BlockShape.WALL_EDGE:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <rect x="14" y="3" width="6" height="18" rx="1" fill={fillPrimary} />
+          <rect x="4" y="18" width="16" height="2" fill={fillShade} opacity="0.5" />
+        </svg>
+      );
+    case BlockShape.WALL_CENTER:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <rect x="9" y="3" width="6" height="18" rx="1" fill={fillPrimary} />
+          <rect x="4" y="18" width="16" height="2" fill={fillShade} opacity="0.45" />
+        </svg>
+      );
+    case BlockShape.SLAB_BOTTOM:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <rect x="3" y="12" width="18" height="8" rx="1" fill={fillPrimary} />
+        </svg>
+      );
+    case BlockShape.SLAB_TOP:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="8" rx="1" fill={fillPrimary} />
+          <line x1="3" y1="20" x2="21" y2="20" stroke={fillShade} strokeWidth="1.5" strokeDasharray="2 2" />
+        </svg>
+      );
+    case BlockShape.PILLAR:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <rect x="8" y="3" width="8" height="18" rx="1" fill={fillPrimary} />
+          <rect x="6" y="3" width="12" height="2.5" rx="0.5" fill={fillShade} />
+          <rect x="6" y="18.5" width="12" height="2.5" rx="0.5" fill={fillShade} />
+        </svg>
+      );
+    case BlockShape.BEAM:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="7" rx="1" fill={fillPrimary} />
+          <rect x="5" y="11" width="3" height="9" fill={fillShade} opacity="0.55" />
+          <rect x="16" y="11" width="3" height="9" fill={fillShade} opacity="0.55" />
+        </svg>
+      );
+  }
+}
+
+export function ShapeBar({
+  selectedShape,
+  onSelectShape,
+  rotationMode,
+  onCycleRotation,
+  adjustMode,
+  onToggleAdjustMode,
+  orientationOnly = false,
+}: ShapeBarProps) {
+  const activeDef = SHAPE_MAP[selectedShape];
+  const rotLabel = rotationMode === 'auto' ? 'Auto' : `${rotationMode * 90}°`;
+
+  return (
+    <div
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      className="pointer-events-auto fixed top-14 left-1/2 -translate-x-1/2 z-20 sm:static sm:translate-x-0 flex flex-col items-center gap-1 max-w-[95vw]"
+    >
+      {/* Top Info & Orientation / Adjust Controls */}
+      <div className="flex items-center gap-1.5 bg-slate-950/80 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow">
+        {!orientationOnly && (
+          <span className="text-emerald-300 font-semibold truncate max-w-[130px] sm:max-w-none">
+            {activeDef.name}
+          </span>
+        )}
+        {orientationOnly && (
+          <span className="text-emerald-300 font-semibold">Encaixe / Posição</span>
+        )}
+
+        <span className="text-slate-600" aria-hidden="true">|</span>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundManager.playSelect();
+            onCycleRotation();
+          }}
+          title="Escolher direção/ângulo fixo ou automático ao colocar"
+          className={`flex items-center gap-1 px-2 py-0.5 rounded border transition-colors whitespace-nowrap ${
+            rotationMode === 'auto'
+              ? 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
+              : 'bg-sky-500/25 border-sky-400/50 text-sky-200 font-semibold'
+          }`}
+        >
+          <RotateCw className="w-3 h-3" />
+          <span>Dir: {rotLabel}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundManager.playSelect();
+            onToggleAdjustMode();
+          }}
+          title="Ativar modo Ajustar para girar ou remodelar blocos já colocados"
+          className={`flex items-center gap-1 px-2 py-0.5 rounded border transition-colors whitespace-nowrap ${
+            adjustMode
+              ? 'bg-amber-400 text-slate-950 border-amber-300 font-semibold'
+              : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
+          }`}
+        >
+          <Wrench className="w-3 h-3" />
+          <span>{adjustMode ? 'Girando Blocos' : 'Girar Bloco'}</span>
+        </button>
+      </div>
+
+      {/* Format Strip when holding any sculptable block */}
+      {!orientationOnly && (
+        <div className="flex items-center gap-1 bg-slate-900/90 backdrop-blur-sm border border-white/15 rounded-xl p-1 shadow-xl overflow-x-auto max-w-[95vw]">
+          {SHAPE_LIST.map((item) => {
+            const isSelected = item.id === selectedShape;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  soundManager.playSelect();
+                  onSelectShape(item.id);
+                }}
+                title={`${item.name}: ${item.description}`}
+                className={`min-h-[40px] px-2 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors shrink-0 ${
+                  isSelected
+                    ? 'bg-emerald-400 text-slate-950 font-semibold'
+                    : 'text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <ShapeSilhouette shape={item.id} active={isSelected} />
+                <span className="text-[9px] leading-none whitespace-nowrap">{item.shortName}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

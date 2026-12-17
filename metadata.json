@@ -1,0 +1,6 @@
+{
+  "name": "BlocoCraft 3D",
+  "description": "Jogo estilo Minecraft em Babylon.js com mundo plano texturizado de grama, quebra e colocação de blocos e física em primeira pessoa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
