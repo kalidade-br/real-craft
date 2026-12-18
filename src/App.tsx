@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Armchair,
   Box,
   Compass,
   Eye,
@@ -21,6 +22,8 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { FurnitureBar } from './components/FurnitureBar';
+import { FurnitureCatalogModal } from './components/FurnitureCatalogModal';
 import { ActiveStation, InteractiveBlockModal } from './components/InteractiveBlockModal';
 import { MobileHudControls } from './components/MobileHudControls';
 import { PAINT_PRESETS, PaintBar } from './components/PaintBar';
@@ -33,6 +36,7 @@ import {
   InteractiveType,
   PLACEABLE_BLOCKS,
 } from './game/blocks';
+import { FURNITURE_BY_ID, FurnitureDefinition } from './game/furniture';
 import {
   ChestSlot,
   clearPersistedEntities,
@@ -237,10 +241,16 @@ export default function App() {
   const [fillSpaceMode, setFillSpaceMode] = useState<boolean>(Boolean(initialPrefs.fillSpaceMode));
   const [paintColor, setPaintColor] = useState<string>(initialPrefs.paintColor);
   const [hudHidden, setHudHidden] = useState<boolean>(Boolean(initialPrefs.hudHidden));
+  const [furnitureCatalogOpen, setFurnitureCatalogOpen] = useState(false);
+  const [heldFurnitureId, setHeldFurnitureId] = useState<string | null>(null);
+  const [furnitureYaw, setFurnitureYaw] = useState(0);
+  const [furniturePreviews, setFurniturePreviews] = useState<Record<string, string>>({});
+  const [furnitureSizes, setFurnitureSizes] = useState<Record<string, [number, number, number]>>({});
   const toastTimerRef = useRef<number | null>(null);
 
   const activeBlockId = hotbar[activeSlot];
   const activeBlockDef = BLOCKS[activeBlockId];
+  const heldFurnitureDef = heldFurnitureId ? FURNITURE_BY_ID[heldFurnitureId] : null;
 
   // Precompute isometric block thumbnails
   const blockPreviews = useMemo(() => {
@@ -284,6 +294,8 @@ export default function App() {
   const selectHotbarSlot = useCallback((slot: number) => {
     const clamped = ((slot % 9) + 9) % 9;
     setActiveSlot(clamped);
+    setHeldFurnitureId(null);
+    engineRef.current?.setHeldFurniture(null);
     const blockId = hotbarRef.current[clamped];
     const def = BLOCKS[blockId];
     if (!def?.sculptable && def?.specialShape !== 'door' && def?.specialShape !== 'window') {
@@ -294,6 +306,8 @@ export default function App() {
   }, []);
 
   const handlePickBlock = useCallback((blockId: BlockIdType) => {
+    setHeldFurnitureId(null);
+    engineRef.current?.setHeldFurniture(null);
     const existingIdx = hotbarRef.current.indexOf(blockId);
     if (existingIdx !== -1) {
       selectHotbarSlot(existingIdx);
@@ -317,6 +331,18 @@ export default function App() {
       setActionToast(null);
     }, 1800);
   }, []);
+
+  const handlePickFurniture = useCallback(
+    (furnitureId: string) => {
+      setHeldFurnitureId(furnitureId);
+      engineRef.current?.setHeldFurniture(furnitureId);
+      const def = FURNITURE_BY_ID[furnitureId];
+      if (def) {
+        showActionToast(`Móvel selecionado: ${def.name}`);
+      }
+    },
+    [showActionToast]
+  );
 
   const handleToggleHud = useCallback(() => {
     setHudHidden((prev) => {
@@ -410,6 +436,7 @@ export default function App() {
       }
       if (type === 'chest' || type === 'furnace' || type === 'crafting') {
         setCatalogOpen(false);
+        setFurnitureCatalogOpen(false);
         setActiveStation({ type, key, bx, by, bz });
         engineRef.current?.setModalOpen(true);
       }
@@ -445,6 +472,11 @@ export default function App() {
       onFlyModeChange: (flying) => setFlyMode(flying),
       onHotbarSlotChange: (slot) => selectHotbarSlot(slot),
       onPickBlock: (id) => handlePickBlock(id),
+      onPickFurniture: (id) => handlePickFurniture(id),
+      onFurnitureReady: (previews, sizes) => {
+        setFurniturePreviews(previews);
+        setFurnitureSizes(sizes);
+      },
       onModifiedCountChange: (count) => setModifiedCount(count),
       onContextLostChange: (lost) => setContextLost(lost),
       onBreakProgress: (progress, x, y) => setBreakRing({ progress, x, y }),
@@ -471,6 +503,7 @@ export default function App() {
     };
   }, [
     handlePickBlock,
+    handlePickFurniture,
     selectHotbarSlot,
     handleInteractBlock,
     handleBlockBroken,
@@ -478,7 +511,7 @@ export default function App() {
     initialPrefs,
   ]);
 
-  // Keyboard shortcuts for Catalog (B / Tab) & Pause (ESC)
+  // Keyboard shortcuts for Catalog (B / Tab), Furniture (M), Rotate (R), & Pause (ESC)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!started) return;
@@ -487,7 +520,22 @@ export default function App() {
         if (activeStation) {
           setActiveStation(null);
         }
+        setFurnitureCatalogOpen(false);
         setCatalogOpen((prev) => {
+          const next = !prev;
+          engineRef.current?.setModalOpen(next || paused);
+          if (!next && !paused && controlMode === 'pc') {
+            engineRef.current?.requestLock();
+          }
+          return next;
+        });
+      } else if (e.code === 'KeyM') {
+        e.preventDefault();
+        if (activeStation) {
+          setActiveStation(null);
+        }
+        setCatalogOpen(false);
+        setFurnitureCatalogOpen((prev) => {
           const next = !prev;
           engineRef.current?.setModalOpen(next || paused);
           if (!next && !paused && controlMode === 'pc') {
@@ -503,6 +551,9 @@ export default function App() {
           if (!paused && controlMode === 'pc') {
             engineRef.current?.requestLock();
           }
+        } else if (furnitureCatalogOpen) {
+          setFurnitureCatalogOpen(false);
+          engineRef.current?.setModalOpen(paused);
         } else if (catalogOpen) {
           setCatalogOpen(false);
           engineRef.current?.setModalOpen(paused);
@@ -515,9 +566,24 @@ export default function App() {
         }
       } else if (
         e.code === 'KeyR' &&
+        heldFurnitureId !== null &&
+        !paused &&
+        !catalogOpen &&
+        !furnitureCatalogOpen &&
+        !activeStation
+      ) {
+        const nextYaw = engineRef.current?.rotateHeldFurniture(Math.PI / 4) ?? 0;
+        setFurnitureYaw(nextYaw);
+        soundManager.playSelect();
+        const deg = Math.round((((nextYaw * 180) / Math.PI) % 360 + 360) % 360);
+        showActionToast(`Ângulo do móvel: ${deg}°`);
+      } else if (
+        e.code === 'KeyR' &&
+        heldFurnitureId === null &&
         activeBlockId === BlockId.PAINT_ROLLER &&
         !paused &&
         !catalogOpen &&
+        !furnitureCatalogOpen &&
         !activeStation
       ) {
         const curIdx = PAINT_PRESETS.findIndex((p) => p.hex.toLowerCase() === paintColor.toLowerCase());
@@ -526,19 +592,38 @@ export default function App() {
         engineRef.current?.setPaintColor(nextPreset.hex);
         soundManager.playSelect();
         showActionToast(`Cor da tinta: ${nextPreset.name}`);
-      } else if (e.code === 'KeyH' && !paused && !catalogOpen && !activeStation) {
+      } else if (
+        e.code === 'KeyH' &&
+        !paused &&
+        !catalogOpen &&
+        !furnitureCatalogOpen &&
+        !activeStation
+      ) {
         e.preventDefault();
         handleToggleHud();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [started, catalogOpen, activeStation, paused, controlMode, activeBlockId, paintColor, showActionToast, handleToggleHud]);
+  }, [
+    started,
+    catalogOpen,
+    furnitureCatalogOpen,
+    heldFurnitureId,
+    activeStation,
+    paused,
+    controlMode,
+    activeBlockId,
+    paintColor,
+    showActionToast,
+    handleToggleHud,
+  ]);
 
   const handleEnterGame = () => {
     setStarted(true);
     setPaused(false);
     setCatalogOpen(false);
+    setFurnitureCatalogOpen(false);
     setActiveStation(null);
     setConfirmReset(false);
     engineRef.current?.setModalOpen(false);
@@ -548,6 +633,7 @@ export default function App() {
   const handleOpenPause = () => {
     setPaused(true);
     setCatalogOpen(false);
+    setFurnitureCatalogOpen(false);
     setActiveStation(null);
     engineRef.current?.setModalOpen(true);
   };
@@ -656,6 +742,9 @@ export default function App() {
     clearPersistedEntities();
     setEntities({ chests: {}, furnaces: {}, notePitches: {} });
     setActiveStation(null);
+    setFurnitureCatalogOpen(false);
+    setHeldFurnitureId(null);
+    engineRef.current?.setHeldFurniture(null);
     engineRef.current?.resetWorld();
     setConfirmReset(false);
     setPaused(false);
@@ -671,6 +760,8 @@ export default function App() {
       next[slot] = blockId;
       return next;
     });
+    setHeldFurnitureId(null);
+    engineRef.current?.setHeldFurniture(null);
     engineRef.current?.setSelectedBlock(blockId, slot);
     soundManager.playSelect();
     setCatalogOpen(false);
@@ -680,19 +771,45 @@ export default function App() {
     }
   };
 
+  const handleSelectFurniture = (item: FurnitureDefinition) => {
+    setHeldFurnitureId(item.id);
+    engineRef.current?.setHeldFurniture(item.id);
+    setFurnitureCatalogOpen(false);
+    setCatalogOpen(false);
+    engineRef.current?.setModalOpen(paused);
+    showActionToast(`Móvel selecionado: ${item.name}`);
+    if (!paused && controlMode === 'pc') {
+      engineRef.current?.requestLock();
+    }
+  };
+
+  const handleExitFurnitureMode = () => {
+    setHeldFurnitureId(null);
+    engineRef.current?.setHeldFurniture(null);
+    showActionToast('Modo Blocos ativo');
+  };
+
+  const handleRotateHeldFurniture = (stepRad: number) => {
+    const nextYaw = engineRef.current?.rotateHeldFurniture(stepRad) ?? 0;
+    setFurnitureYaw(nextYaw);
+  };
+
   const filteredCatalogBlocks = useMemo(() => {
     if (catalogFilter === 'Todos') return PLACEABLE_BLOCKS;
     return PLACEABLE_BLOCKS.filter((id) => BLOCKS[id].category === catalogFilter);
   }, [catalogFilter]);
 
   const showPauseOverlay =
-    (!started || paused || (controlMode === 'pc' && !pointerLocked && !catalogOpen && !activeStation)) &&
+    (!started ||
+      paused ||
+      (controlMode === 'pc' && !pointerLocked && !catalogOpen && !furnitureCatalogOpen && !activeStation)) &&
     !contextLost;
 
   const isActivelyPlaying =
     started &&
     !paused &&
     !catalogOpen &&
+    !furnitureCatalogOpen &&
     !activeStation &&
     !contextLost &&
     (controlMode === 'mobile' || pointerLocked);
@@ -859,7 +976,12 @@ export default function App() {
           )}
 
           {/* Classic Mobile Touch Hold-to-Break Circle */}
-          {controlMode === 'mobile' && breakRing.progress > 0 && !paused && !catalogOpen && !activeStation && (
+          {controlMode === 'mobile' &&
+            breakRing.progress > 0 &&
+            !paused &&
+            !catalogOpen &&
+            !furnitureCatalogOpen &&
+            !activeStation && (
             <div
               className="pointer-events-none fixed z-30 -translate-x-1/2 -translate-y-1/2"
               style={{ left: breakRing.x, top: breakRing.y }}
@@ -889,7 +1011,7 @@ export default function App() {
           )}
 
           {/* Classic Mobile Touch Controls (D-Pad + Jump/Fly Only) */}
-          {controlMode === 'mobile' && !paused && !catalogOpen && !activeStation && (
+          {controlMode === 'mobile' && !paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && (
             <MobileHudControls
               flyMode={flyMode}
               onMove={(fwd, strafe) => engineRef.current?.setVirtualMove(fwd, strafe)}
@@ -899,12 +1021,28 @@ export default function App() {
             />
           )}
 
-          {/* Bottom-Center: Direct Block Shape Selector + Classic Stone-Framed Hotbar + [...] */}
+          {/* Bottom-Center: Furniture Bar OR Block Shape Selector + Classic Stone-Framed Hotbar + [...] + [Móveis] */}
           <div className="flex flex-col items-center gap-1.5 pb-0.5">
+            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && heldFurnitureId && (
+              <FurnitureBar
+                furnitureId={heldFurnitureId}
+                previewUrl={furniturePreviews[heldFurnitureId]}
+                yawRad={furnitureYaw}
+                onRotate={handleRotateHeldFurniture}
+                onOpenCatalog={() => {
+                  setFurnitureCatalogOpen(true);
+                  engineRef.current?.setModalOpen(true);
+                }}
+                onExitFurnitureMode={handleExitFurnitureMode}
+              />
+            )}
+
             {!hudHidden &&
               !paused &&
               !catalogOpen &&
+              !furnitureCatalogOpen &&
               !activeStation &&
+              !heldFurnitureId &&
               (Boolean(activeBlockDef?.sculptable) ||
                 activeBlockDef?.specialShape === 'door' ||
                 activeBlockDef?.specialShape === 'window') && (
@@ -925,19 +1063,31 @@ export default function App() {
                 />
               )}
 
-            {!hudHidden && !paused && !catalogOpen && !activeStation && activeBlockId === BlockId.PAINT_ROLLER && (
+            {!hudHidden &&
+              !paused &&
+              !catalogOpen &&
+              !furnitureCatalogOpen &&
+              !activeStation &&
+              !heldFurnitureId &&
+              activeBlockId === BlockId.PAINT_ROLLER && (
               <PaintBar selectedColor={paintColor} onSelectColor={handleSelectPaintColor} />
             )}
 
-            {!hudHidden && !paused && !catalogOpen && !activeStation && activeBlockId === BlockId.TROWEL && (
+            {!hudHidden &&
+              !paused &&
+              !catalogOpen &&
+              !furnitureCatalogOpen &&
+              !activeStation &&
+              !heldFurnitureId &&
+              activeBlockId === BlockId.TROWEL && (
               <div className="bg-slate-950/80 backdrop-blur-sm border border-white/15 rounded-lg px-3 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow text-center">
                 Toque/clique em qualquer lado do bloco para aplicar reboco
               </div>
             )}
 
-              {/* Active Block Name Toast */}
+              {/* Active Item Name Toast */}
               <div className="bg-slate-950/70 backdrop-blur-sm border border-white/15 rounded px-2.5 py-0.5 text-[11px] font-medium text-white shadow">
-                {activeBlockDef?.name}
+                {heldFurnitureDef ? `${heldFurnitureDef.name} · Móvel 3D` : activeBlockDef?.name}
               </div>
 
               <div
@@ -946,9 +1096,9 @@ export default function App() {
                 className="pointer-events-auto flex items-center bg-slate-900/85 backdrop-blur-sm border-2 border-slate-400/60 rounded-lg p-1 shadow-2xl gap-1"
               >
                 {hotbar.map((blockId, idx) => {
-                  const isSelected = idx === activeSlot;
+                  const isSelected = heldFurnitureId === null && idx === activeSlot;
                   const def = BLOCKS[blockId];
-                  // On compact portrait mobile (<640px), show 6 slots + [...] to fit cleanly inside 375px
+                  // On compact portrait mobile (<640px), show 6 slots + [...] + Móveis to fit cleanly
                   const hideOnSmall = idx >= 6 ? 'hidden sm:flex' : 'flex';
                   return (
                     <button
@@ -984,6 +1134,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     const next = !catalogOpen;
+                    setFurnitureCatalogOpen(false);
                     setCatalogOpen(next);
                     engineRef.current?.setModalOpen(next || paused);
                   }}
@@ -993,13 +1144,33 @@ export default function App() {
                 >
                   <MoreHorizontal className="w-5 h-5" />
                 </button>
+
+                {/* Separate 3D Furniture & Decor Catalog Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    const next = !furnitureCatalogOpen;
+                    setCatalogOpen(false);
+                    setFurnitureCatalogOpen(next);
+                    engineRef.current?.setModalOpen(next || paused);
+                  }}
+                  aria-label="Abrir catálogo de móveis e decoração"
+                  title="Móveis e Decoração 3D (M)"
+                  className={`flex h-10 sm:h-11 px-2.5 sm:px-3 rounded items-center justify-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
+                    heldFurnitureId !== null || furnitureCatalogOpen
+                      ? 'bg-amber-400 text-slate-950 border-amber-300 font-semibold shadow-inner'
+                      : 'bg-amber-500/20 border-amber-400/50 hover:bg-amber-500/30 text-amber-200 font-medium'
+                  }`}
+                >
+                  <Armchair className="w-4 h-4 shrink-0" />
+                  <span className="text-[11px] sm:text-xs">Móveis</span>
+                </button>
               </div>
 
               {controlMode === 'pc' && (
                 <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-200/85 bg-slate-950/50 backdrop-blur-sm px-3 py-1 rounded-md border border-white/10">
                   <span>WASD Mover</span>
-                  <span aria-hidden="true">·</span>
-                  <span>Espaço Pular</span>
                   <span aria-hidden="true">·</span>
                   <span>Esq Quebrar</span>
                   <span aria-hidden="true">·</span>
@@ -1007,7 +1178,11 @@ export default function App() {
                   <span aria-hidden="true">·</span>
                   <span>B Blocos</span>
                   <span aria-hidden="true">·</span>
-                  <span>H Ocultar Formatos</span>
+                  <span>M Móveis</span>
+                  <span aria-hidden="true">·</span>
+                  <span>R Girar</span>
+                  <span aria-hidden="true">·</span>
+                  <span>H Formatos</span>
                 </div>
               )}
             </div>
@@ -1097,6 +1272,31 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Separate 3D Furniture & Decor Catalog Modal (M / [Móveis]) */}
+      {furnitureCatalogOpen && (
+        <FurnitureCatalogModal
+          activeFurnitureId={heldFurnitureId}
+          previews={furniturePreviews}
+          sizes={furnitureSizes}
+          onSelectFurniture={handleSelectFurniture}
+          onClearFurniture={() => {
+            handleExitFurnitureMode();
+            setFurnitureCatalogOpen(false);
+            engineRef.current?.setModalOpen(paused);
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+          onClose={() => {
+            setFurnitureCatalogOpen(false);
+            engineRef.current?.setModalOpen(paused);
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+        />
       )}
 
       {/* Interactive Station Modal (Baú / Fornalha / Bancada) */}

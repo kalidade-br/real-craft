@@ -16,6 +16,9 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { BLOCKS, BlockId, BlockIdType, InteractiveType } from './blocks';
+import { FURNITURE_BY_ID } from './furniture';
+import { FurnitureManager, FurnitureRaycastHit } from './FurnitureManager';
+import { NOTE_NAMES } from './interactions';
 import {
   AABB,
   BlockRotation,
@@ -59,6 +62,11 @@ export interface EngineCallbacks {
   onFlyModeChange?: (flying: boolean) => void;
   onHotbarSlotChange?: (slot: number) => void;
   onPickBlock?: (blockId: BlockIdType) => void;
+  onPickFurniture?: (furnitureId: string) => void;
+  onFurnitureReady?: (
+    previews: Record<string, string>,
+    sizes: Record<string, [number, number, number]>
+  ) => void;
   onModifiedCountChange?: (count: number) => void;
   onContextLostChange?: (lost: boolean) => void;
   onBreakProgress?: (progress: number, x: number, y: number) => void;
@@ -66,6 +74,11 @@ export interface EngineCallbacks {
   onBlockBroken?: (bx: number, by: number, bz: number, prevId: BlockIdType) => void;
   onToast?: (message: string) => void;
 }
+
+type CombinedTarget =
+  | { kind: 'none' }
+  | { kind: 'voxel'; voxel: RaycastHit }
+  | { kind: 'furniture'; furn: FurnitureRaycastHit };
 
 interface BreakParticle {
   mesh: Mesh;
@@ -144,7 +157,7 @@ export class VoxelEngine {
 
   // Input state
   private keys = new Set<string>();
-  private lastTarget: RaycastHit | null = null;
+  private lastTarget: CombinedTarget = { kind: 'none' };
   private lastTargetName: string | null = null;
   private swingTimer = 0;
   private walkBobPhase = 0;
@@ -156,6 +169,12 @@ export class VoxelEngine {
   private timeOfDay: TimeOfDay = 'day';
   private controlMode: ControlMode = 'mobile';
   private disposed = false;
+
+  // 3D Furniture & Decor subsystem
+  private furnitureManager: FurnitureManager;
+  private heldFurnitureId: string | null = null;
+  private furnitureYaw = 0;
+  private furnitureNoteIdx = 0;
 
   // Virtual Mobile HUD & Touch Mechanics
   private virtualFwd = 0;
@@ -402,6 +421,12 @@ export class VoxelEngine {
     this.handMesh = this.createHandBlockMesh();
     this.updateHandBlockUVs(this.selectedBlock);
 
+    // 3D Furniture Manager (GLB loader + town interior decor + placement)
+    this.furnitureManager = new FurnitureManager(this.scene, (previews) => {
+      this.callbacks.onFurnitureReady?.(previews, this.furnitureManager.getAllSizes());
+    });
+    void this.furnitureManager.loadAsync();
+
     this.setTimeOfDay('day');
 
     // Bind events
@@ -497,7 +522,7 @@ export class VoxelEngine {
 
   private updateHandBlockUVs(blockId: BlockIdType): void {
     const def = BLOCKS[blockId];
-    if (!def || blockId === BlockId.AIR) {
+    if (!def || blockId === BlockId.AIR || this.heldFurnitureId !== null) {
       this.handMesh.setEnabled(false);
       return;
     }
@@ -618,6 +643,25 @@ export class VoxelEngine {
     this.paintColor = hex;
   }
 
+  public setHeldFurniture(furnitureId: string | null): void {
+    this.heldFurnitureId = furnitureId;
+    if (furnitureId) {
+      this.handMesh.setEnabled(false);
+    } else {
+      this.furnitureManager.hideGhost();
+      this.updateHandBlockUVs(this.selectedBlock);
+    }
+  }
+
+  public setFurnitureYaw(yaw: number): void {
+    this.furnitureYaw = yaw;
+  }
+
+  public rotateHeldFurniture(deltaRad = Math.PI / 4): number {
+    this.furnitureYaw = (this.furnitureYaw + deltaRad) % (Math.PI * 2);
+    return this.furnitureYaw;
+  }
+
   public setModalOpen(open: boolean): void {
     this.modalOpen = open;
     if (open) {
@@ -627,17 +671,18 @@ export class VoxelEngine {
       this.virtualStrafe = 0;
       this.virtualJump = false;
       this.virtualDescend = false;
+      this.furnitureManager.hideGhost();
       if (document.pointerLockElement === this.canvas) {
         document.exitPointerLock();
       }
     }
-    this.handMesh.setEnabled(this.started && !open);
+    this.handMesh.setEnabled(this.started && !open && this.heldFurnitureId === null);
   }
 
   public enterGame(): void {
     this.started = true;
     this.modalOpen = false;
-    this.handMesh.setEnabled(true);
+    this.handMesh.setEnabled(this.heldFurnitureId === null);
     if (this.controlMode === 'pc') {
       this.requestLock();
     }
@@ -673,13 +718,13 @@ export class VoxelEngine {
   }
 
   public triggerBreak(): void {
-    if (!this.started || this.modalOpen || !this.lastTarget) return;
-    this.breakBlockAtHit(this.lastTarget);
+    if (!this.started || this.modalOpen || this.lastTarget.kind === 'none') return;
+    this.breakTarget(this.lastTarget);
   }
 
   public triggerPlace(): void {
-    if (!this.started || this.modalOpen || !this.lastTarget) return;
-    this.placeBlockAtHit(this.lastTarget);
+    if (!this.started || this.modalOpen || this.lastTarget.kind === 'none') return;
+    this.handleContextUseOrPlace(this.lastTarget, false);
   }
 
   public triggerPick(): void {
@@ -749,6 +794,7 @@ export class VoxelEngine {
     this.grassMat.setColor3('fogColor', this.scene.fogColor);
     this.grassMat.setFloat('fogStart', this.scene.fogStart);
     this.grassMat.setFloat('fogEnd', this.scene.fogEnd);
+    this.furnitureManager?.setTimeOfDayLighting(tod);
     this.updateSunPosition();
   }
 
@@ -777,6 +823,7 @@ export class VoxelEngine {
   public resetWorld(): void {
     this.clearActiveTnts();
     this.world.resetWorld();
+    this.furnitureManager.resetToDefaults();
     this.pos.set(TOWN_SPAWN.x, TOWN_SPAWN.y, TOWN_SPAWN.z);
     this.vel.set(0, 0, 0);
     this.yaw = TOWN_SPAWN.yaw;
@@ -820,10 +867,10 @@ export class VoxelEngine {
 
     // Trackpad-friendly break / interact-or-place / pick keys
     if (this.pointerLocked || this.controlMode === 'mobile') {
-      if ((e.code === 'KeyE' || e.code === 'KeyF') && this.lastTarget) {
+      if ((e.code === 'KeyE' || e.code === 'KeyF') && this.lastTarget.kind !== 'none') {
         this.handleContextUseOrPlace(this.lastTarget, e.shiftKey);
-      } else if (e.code === 'KeyX' && this.lastTarget) {
-        this.breakBlockAtHit(this.lastTarget);
+      } else if (e.code === 'KeyX' && this.lastTarget.kind !== 'none') {
+        this.breakTarget(this.lastTarget);
       } else if (e.code === 'KeyQ') {
         this.pickTargetedBlock();
       }
@@ -854,9 +901,9 @@ export class VoxelEngine {
       return;
     }
 
-    if (e.button === 0 && this.lastTarget) {
-      this.breakBlockAtHit(this.lastTarget);
-    } else if (e.button === 2 && this.lastTarget) {
+    if (e.button === 0 && this.lastTarget.kind !== 'none') {
+      this.breakTarget(this.lastTarget);
+    } else if (e.button === 2 && this.lastTarget.kind !== 'none') {
       const shiftHeld = e.shiftKey || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
       this.handleContextUseOrPlace(this.lastTarget, shiftHeld);
     } else if (e.button === 1) {
@@ -865,10 +912,30 @@ export class VoxelEngine {
     }
   }
 
-  private raycastFromScreen(clientX: number, clientY: number, maxDist = 7.5): RaycastHit {
+  private raycastCombined(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number
+  ): CombinedTarget {
+    const voxelHit = this.world.raycast(ox, oy, oz, dx, dy, dz, maxDist);
+    const furnHit = this.furnitureManager.raycast(ox, oy, oz, dx, dy, dz, maxDist);
+    if (furnHit && (!voxelHit.hit || furnHit.distance <= voxelHit.distance + 0.01)) {
+      return { kind: 'furniture', furn: furnHit };
+    }
+    if (voxelHit.hit) {
+      return { kind: 'voxel', voxel: voxelHit };
+    }
+    return { kind: 'none' };
+  }
+
+  private raycastFromScreen(clientX: number, clientY: number, maxDist = 7.5): CombinedTarget {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
-      return { hit: false, bx: 0, by: 0, bz: 0, nx: 0, ny: 0, nz: 0, blockId: BlockId.AIR, distance: 0 };
+      return { kind: 'none' };
     }
     const sx = clientX - rect.left;
     const sy = clientY - rect.top;
@@ -877,7 +944,7 @@ export class VoxelEngine {
     const nearPt = Vector3.Unproject(new Vector3(sx, sy, 0), rect.width, rect.height, Matrix.Identity(), view, proj);
     const farPt = Vector3.Unproject(new Vector3(sx, sy, 1), rect.width, rect.height, Matrix.Identity(), view, proj);
     const dir = farPt.subtract(nearPt).normalize();
-    return this.world.raycast(nearPt.x, nearPt.y, nearPt.z, dir.x, dir.y, dir.z, maxDist);
+    return this.raycastCombined(nearPt.x, nearPt.y, nearPt.z, dir.x, dir.y, dir.z, maxDist);
   }
 
   private resetTouchHold(): void {
@@ -967,7 +1034,7 @@ export class VoxelEngine {
 
       if (isCleanQuickTap) {
         const hit = this.raycastFromScreen(e.clientX, e.clientY, 6.5);
-        if (hit.hit) {
+        if (hit.kind !== 'none') {
           this.handleContextUseOrPlace(hit, false);
         }
       }
@@ -994,7 +1061,190 @@ export class VoxelEngine {
     );
   }
 
-  private handleContextUseOrPlace(hit: RaycastHit, bypassInteract: boolean): void {
+  private computeFurniturePlacement(target: CombinedTarget): {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    valid: boolean;
+  } | null {
+    if (!this.heldFurnitureId || target.kind === 'none') return null;
+
+    let px = 0;
+    let py = 0;
+    let pz = 0;
+
+    if (target.kind === 'furniture') {
+      const f = target.furn;
+      if (f.ny > 0.55) {
+        px = f.hitX;
+        py = f.hitY;
+        pz = f.hitZ;
+      } else {
+        const off = this.furnitureManager.getSupportOffsetAlongNormal(
+          this.heldFurnitureId,
+          f.nx,
+          f.nz,
+          this.furnitureYaw
+        );
+        px = f.hitX + f.nx * off;
+        pz = f.hitZ + f.nz * off;
+        py = f.worldBox.minY;
+      }
+    } else {
+      const h = target.voxel;
+      const hitDef = BLOCKS[h.blockId];
+      if (h.ny > 0.5 && h.hitX !== undefined && h.hitY !== undefined && h.hitZ !== undefined) {
+        px = h.hitX;
+        pz = h.hitZ;
+        py = !hitDef?.solid && hitDef?.specialShape !== 'ceramic' && hitDef?.specialShape !== 'asphalt'
+          ? h.by
+          : h.hitY;
+      } else {
+        const hx = h.hitX ?? h.bx + 0.5 + h.nx * 0.5;
+        const hz = h.hitZ ?? h.bz + 0.5 + h.nz * 0.5;
+        const off = this.furnitureManager.getSupportOffsetAlongNormal(
+          this.heldFurnitureId,
+          h.nx,
+          h.nz,
+          this.furnitureYaw
+        );
+        px = hx + h.nx * off;
+        pz = hz + h.nz * off;
+        const cellX = Math.floor(px);
+        const cellZ = Math.floor(pz);
+        py = h.by;
+        const baseSt = this.world.getBlockState(cellX, h.by, cellZ);
+        const baseSpecial = BLOCKS[baseSt.id]?.specialShape;
+        if (baseSpecial === 'ceramic') {
+          py = h.by + 0.082;
+        } else if (baseSpecial === 'asphalt') {
+          py = h.by + 0.05;
+        } else if (baseSt.id !== BlockId.AIR && BLOCKS[baseSt.id]?.solid) {
+          const cols = this.world.getBlockColliders(cellX, h.by, cellZ);
+          if (cols.length > 0) {
+            py = Math.max(...cols.map((c) => c.maxY));
+          }
+        }
+      }
+    }
+
+    const box = this.furnitureManager.getPlacementBox(
+      this.heldFurnitureId,
+      px,
+      py,
+      pz,
+      this.furnitureYaw
+    );
+    let valid = Boolean(box);
+    if (box) {
+      const pMinX = this.pos.x - PLAYER_HALF_W + 0.03;
+      const pMaxX = this.pos.x + PLAYER_HALF_W - 0.03;
+      const pMinY = this.pos.y + 0.04;
+      const pMaxY = this.pos.y + PLAYER_HEIGHT - 0.04;
+      const pMinZ = this.pos.z - PLAYER_HALF_W + 0.03;
+      const pMaxZ = this.pos.z + PLAYER_HALF_W - 0.03;
+      if (
+        box.minX < pMaxX &&
+        box.maxX > pMinX &&
+        box.minY < pMaxY &&
+        box.maxY > pMinY &&
+        box.minZ < pMaxZ &&
+        box.maxZ > pMinZ
+      ) {
+        valid = false;
+      }
+    }
+
+    return { x: px, y: py, z: pz, yaw: this.furnitureYaw, valid };
+  }
+
+  private interactWithFurniture(hit: FurnitureRaycastHit): void {
+    const def = FURNITURE_BY_ID[hit.furnitureId];
+    if (!def) return;
+
+    this.swingTimer = 0.7;
+    if (def.interactiveKind === 'note') {
+      const idx = this.furnitureNoteIdx % NOTE_NAMES.length;
+      this.furnitureNoteIdx = (this.furnitureNoteIdx + 1) % NOTE_NAMES.length;
+      soundManager.playNote(idx);
+      this.callbacks.onToast?.(`♪ ${def.name}: ${NOTE_NAMES[idx]}`);
+    } else if (def.interactiveKind === 'lamp') {
+      soundManager.playClick();
+      this.callbacks.onToast?.(`💡 ${def.name}`);
+    } else if (def.interactiveKind === 'water') {
+      soundManager.playPlaster();
+      this.callbacks.onToast?.(`💧 ${def.name}`);
+    } else {
+      soundManager.playSelect();
+      this.callbacks.onToast?.(`${def.name} (Segurar: remover · Shift+Dir: girar)`);
+    }
+  }
+
+  private handleContextUseOrPlace(target: CombinedTarget, bypassInteract: boolean): void {
+    if (target.kind === 'none') return;
+
+    // Separate Furniture Placement Mode
+    if (this.heldFurnitureId) {
+      if (
+        !bypassInteract &&
+        target.kind === 'voxel' &&
+        BLOCKS[target.voxel.blockId]?.interactive === 'door'
+      ) {
+        this.interactWithBlockAtHit(target.voxel);
+        return;
+      }
+      if (bypassInteract && target.kind === 'furniture') {
+        const updated = this.furnitureManager.rotateFurniture(target.furn.uid, Math.PI / 4);
+        const def = FURNITURE_BY_ID[target.furn.furnitureId];
+        if (updated && def) {
+          soundManager.playChisel();
+          this.callbacks.onToast?.(`${def.name} girado`);
+        }
+        return;
+      }
+      const placement = this.computeFurniturePlacement(target);
+      if (!placement) return;
+      if (!placement.valid) {
+        this.callbacks.onToast?.('Afaste-se um pouco para posicionar o móvel');
+        return;
+      }
+      const placed = this.furnitureManager.placeFurniture(
+        this.heldFurnitureId,
+        placement.x,
+        placement.y,
+        placement.z,
+        placement.yaw
+      );
+      if (placed) {
+        const def = FURNITURE_BY_ID[this.heldFurnitureId];
+        soundManager.playPlace(
+          def?.interactiveKind === 'stone' || def?.interactiveKind === 'water'
+            ? BlockId.STONE
+            : BlockId.PLANKS
+        );
+        this.callbacks.onToast?.(`${def?.name ?? 'Móvel'} colocado`);
+      }
+      return;
+    }
+
+    // Standard Furniture Interaction / Rotation when holding blocks
+    if (target.kind === 'furniture') {
+      if (this.adjustMode || bypassInteract) {
+        const updated = this.furnitureManager.rotateFurniture(target.furn.uid, Math.PI / 4);
+        const def = FURNITURE_BY_ID[target.furn.furnitureId];
+        if (updated && def) {
+          this.swingTimer = 0.85;
+          soundManager.playChisel();
+          this.callbacks.onToast?.(`${def.name} girado`);
+        }
+      } else {
+        this.interactWithFurniture(target.furn);
+      }
+      return;
+    }
+
+    const hit = target.voxel;
     if (!hit.hit) return;
 
     if (this.selectedBlock === BlockId.TROWEL) {
@@ -1335,6 +1585,31 @@ export class VoxelEngine {
 
     for (const ct of chainTnts) {
       this.igniteTnt(ct.wx, ct.wy, ct.wz, 0.25);
+    }
+  }
+
+  private breakTarget(target: CombinedTarget): void {
+    if (target.kind === 'furniture') {
+      const def = this.furnitureManager.removeFurniture(target.furn.uid);
+      if (def) {
+        this.swingTimer = 1.0;
+        soundManager.playBreak(
+          def.interactiveKind === 'stone' || def.interactiveKind === 'water'
+            ? BlockId.STONE
+            : BlockId.PLANKS
+        );
+        this.spawnBreakParticles(
+          Math.floor(target.furn.hitX),
+          Math.floor(target.furn.hitY),
+          Math.floor(target.furn.hitZ),
+          def.accentColor
+        );
+        this.callbacks.onToast?.(`${def.name} removido`);
+      }
+      return;
+    }
+    if (target.kind === 'voxel') {
+      this.breakBlockAtHit(target.voxel);
     }
   }
 
@@ -2141,8 +2416,13 @@ export class VoxelEngine {
   }
 
   private pickTargetedBlock(): void {
-    if (!this.lastTarget || !this.lastTarget.hit) return;
-    const id = this.lastTarget.blockId;
+    if (this.lastTarget.kind === 'furniture') {
+      soundManager.playSelect();
+      this.callbacks.onPickFurniture?.(this.lastTarget.furn.furnitureId);
+      return;
+    }
+    if (this.lastTarget.kind !== 'voxel') return;
+    const id = this.lastTarget.voxel.blockId;
     if (id !== BlockId.AIR && id !== BlockId.BEDROCK) {
       soundManager.playSelect();
       this.callbacks.onPickBlock?.(id);
@@ -2241,6 +2521,20 @@ export class VoxelEngine {
         }
       }
     }
+    const furnColliders = this.furnitureManager.getCollidersInBox(
+      pMinX,
+      pMinY,
+      pMinZ,
+      pMaxX,
+      pMaxY,
+      pMaxZ
+    );
+    for (const c of furnColliders) {
+      hitAny = true;
+      if (c.maxY > highestMaxY) highestMaxY = c.maxY;
+      if (c.minY < lowestMinY) lowestMinY = c.minY;
+    }
+
     return hitAny ? { maxY: highestMaxY, minY: lowestMinY } : null;
   }
 
@@ -2380,15 +2674,53 @@ export class VoxelEngine {
     this.handMesh.position.set(0.42 + handBobX - swing * 0.14, -0.34 - handBobY + swing * 0.06, 0.68 - swing * 0.12);
     this.handMesh.rotation.set(0.15 - swing * 0.65, -0.55 + swing * 0.2, 0.08 + swing * 0.25);
 
-    // Raycast for targeted block (screen touch point when holding in Mobile mode, or center look ray in PC mode)
+    // Raycast for targeted block or furniture (screen touch point when holding in Mobile mode, or center look ray)
     const isTouchHolding =
       this.controlMode === 'mobile' && this.activeTouchId !== null && !this.isDraggingLook && !this.holdDidBreak;
-    const hit = isTouchHolding
+    const target = isTouchHolding
       ? this.raycastFromScreen(this.touchCurrX, this.touchCurrY, 5.5)
-      : this.world.raycast(eyePos.x, eyePos.y, eyePos.z, lookDir.x, lookDir.y, lookDir.z, 6.0);
-    this.lastTarget = hit;
+      : this.raycastCombined(eyePos.x, eyePos.y, eyePos.z, lookDir.x, lookDir.y, lookDir.z, 6.2);
+    this.lastTarget = target;
 
-    if (hit.hit && (this.controlMode === 'pc' || isTouchHolding)) {
+    // Ghost preview when holding a 3D furniture/decor item
+    if (this.heldFurnitureId && !this.modalOpen) {
+      const ghostTarget =
+        target.kind !== 'none'
+          ? target
+          : this.raycastCombined(eyePos.x, eyePos.y, eyePos.z, lookDir.x, lookDir.y, lookDir.z, 6.2);
+      const placement = this.computeFurniturePlacement(ghostTarget);
+      if (placement) {
+        this.furnitureManager.updateGhost(
+          this.heldFurnitureId,
+          placement.x,
+          placement.y,
+          placement.z,
+          placement.yaw,
+          true,
+          placement.valid
+        );
+      } else {
+        this.furnitureManager.hideGhost();
+      }
+    } else {
+      this.furnitureManager.hideGhost();
+    }
+
+    if (target.kind === 'furniture' && (this.controlMode === 'pc' || isTouchHolding || this.heldFurnitureId !== null)) {
+      const b = target.furn.worldBox;
+      this.targetBox.setEnabled(true);
+      this.targetBox.scaling.set(
+        Math.max(0.12, b.maxX - b.minX + 0.03),
+        Math.max(0.12, b.maxY - b.minY + 0.03),
+        Math.max(0.12, b.maxZ - b.minZ + 0.03)
+      );
+      this.targetBox.position.set(
+        (b.minX + b.maxX) * 0.5,
+        (b.minY + b.maxY) * 0.5,
+        (b.minZ + b.maxZ) * 0.5
+      );
+    } else if (target.kind === 'voxel' && (this.controlMode === 'pc' || isTouchHolding)) {
+      const hit = target.voxel;
       this.targetBox.setEnabled(true);
       const st = this.world.getBlockState(hit.bx, hit.by, hit.bz);
       const def = BLOCKS[hit.blockId];
@@ -2422,10 +2754,18 @@ export class VoxelEngine {
       this.targetBox.setEnabled(false);
     }
 
-    if (hit.hit) {
+    if (target.kind === 'furniture') {
+      const furnName = FURNITURE_BY_ID[target.furn.furnitureId]?.name ?? 'Móvel';
+      if (furnName !== this.lastTargetName) {
+        this.lastTargetName = furnName;
+        this.callbacks.onTargetChange?.(furnName);
+      }
+    } else if (target.kind === 'voxel') {
+      const hit = target.voxel;
       const baseName = BLOCKS[hit.blockId]?.name ?? null;
       const isFinishTool =
-        this.selectedBlock === BlockId.TROWEL || this.selectedBlock === BlockId.PAINT_ROLLER;
+        this.heldFurnitureId === null &&
+        (this.selectedBlock === BlockId.TROWEL || this.selectedBlock === BlockId.PAINT_ROLLER);
       const name =
         baseName && isFinishTool
           ? `${baseName} · ${FACE_DIR_LABELS[normalToFaceDir(hit.nx, hit.ny, hit.nz)]}`
@@ -2440,30 +2780,37 @@ export class VoxelEngine {
     }
 
     // Mobile 1-second hold-to-break mechanic (visual indicator starts after 0.18s so quick taps don't flicker)
-    if (isTouchHolding && hit.hit && BLOCKS[hit.blockId]?.breakable) {
+    const canHoldBreakVoxel = target.kind === 'voxel' && Boolean(BLOCKS[target.voxel.blockId]?.breakable);
+    const canHoldBreakFurniture = target.kind === 'furniture';
+    if (isTouchHolding && (canHoldBreakVoxel || canHoldBreakFurniture)) {
       this.holdBreakTimer += dt;
       if (this.holdBreakTimer > 0.18) {
         const progress = Math.min(1, (this.holdBreakTimer - 0.18) / (BREAK_HOLD_DURATION - 0.18));
         const stage = Math.min(4, Math.floor(progress * 5));
 
-        this.crackBox.setEnabled(true);
-        const hitSpecial = BLOCKS[hit.blockId]?.specialShape;
-        if (hitSpecial === 'ceramic' || hitSpecial === 'asphalt') {
-          this.crackBox.scaling.set(1, 0.085, 1);
-          this.crackBox.position.set(hit.bx + 0.5, hit.by + 0.0425, hit.bz + 0.5);
+        if (target.kind === 'voxel') {
+          const hit = target.voxel;
+          this.crackBox.setEnabled(true);
+          const hitSpecial = BLOCKS[hit.blockId]?.specialShape;
+          if (hitSpecial === 'ceramic' || hitSpecial === 'asphalt') {
+            this.crackBox.scaling.set(1, 0.085, 1);
+            this.crackBox.position.set(hit.bx + 0.5, hit.by + 0.0425, hit.bz + 0.5);
+          } else {
+            this.crackBox.scaling.set(1, 1, 1);
+            this.crackBox.position.set(hit.bx + 0.5, hit.by + 0.5, hit.bz + 0.5);
+          }
+          if (stage !== this.lastCrackStage) {
+            this.lastCrackStage = stage;
+            this.crackMat.diffuseTexture = this.crackTextures[stage];
+          }
         } else {
-          this.crackBox.scaling.set(1, 1, 1);
-          this.crackBox.position.set(hit.bx + 0.5, hit.by + 0.5, hit.bz + 0.5);
-        }
-        if (stage !== this.lastCrackStage) {
-          this.lastCrackStage = stage;
-          this.crackMat.diffuseTexture = this.crackTextures[stage];
+          this.crackBox.setEnabled(false);
         }
 
         const soundStep = Math.floor((this.holdBreakTimer - 0.18) / 0.22);
         if (soundStep > this.holdSoundStep && progress < 1) {
           this.holdSoundStep = soundStep;
-          soundManager.playStep(hit.blockId);
+          soundManager.playStep(target.kind === 'voxel' ? target.voxel.blockId : BlockId.PLANKS);
           this.swingTimer = 0.55;
         }
 
@@ -2471,7 +2818,7 @@ export class VoxelEngine {
       }
 
       if (this.holdBreakTimer >= BREAK_HOLD_DURATION) {
-        this.breakBlockAtHit(hit);
+        this.breakTarget(target);
         this.holdBreakTimer = 0;
         this.holdDidBreak = true;
         this.lastCrackStage = -1;
@@ -2539,6 +2886,7 @@ export class VoxelEngine {
       this.targetBox.setEnabled(false);
       this.crackBox.setEnabled(false);
       this.handMesh.setEnabled(false);
+      this.furnitureManager.hideGhost();
       return;
     }
 
@@ -2569,6 +2917,7 @@ export class VoxelEngine {
     }
     this.persistPlayerNow();
     this.clearActiveTnts();
+    this.furnitureManager.dispose();
     this.world.dispose();
     this.scene.dispose();
     this.engine.dispose();

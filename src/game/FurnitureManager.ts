@@ -1,0 +1,794 @@
+import '@babylonjs/loaders/glTF';
+import {
+  Color3,
+  InstancedMesh,
+  Matrix,
+  Mesh,
+  Ray,
+  Scene,
+  SceneLoader,
+  StandardMaterial,
+  Vector3,
+  VertexBuffer,
+} from '@babylonjs/core';
+import {
+  clearFurnitureSave,
+  FURNITURE_BY_ID,
+  FURNITURE_CATALOG,
+  FurnitureDefinition,
+  getDefaultTownFurniture,
+  loadFurnitureSave,
+  PlacedFurniture,
+  saveFurnitureSave,
+} from './furniture';
+import { AABB } from './shapes';
+
+export interface FurnitureTemplate {
+  def: FurnitureDefinition;
+  mesh: Mesh;
+  localMin: Vector3;
+  localMax: Vector3;
+  size: [number, number, number];
+  previewUrl: string;
+}
+
+export interface FurnitureRaycastHit {
+  hit: true;
+  uid: string;
+  furnitureId: string;
+  distance: number;
+  hitX: number;
+  hitY: number;
+  hitZ: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  worldBox: AABB;
+}
+
+interface ActiveFurnitureInstance {
+  data: PlacedFurniture;
+  mesh: InstancedMesh;
+  worldBox: AABB;
+}
+
+function linearToSrgbChannel(c: number): number {
+  const clamped = Math.max(0, Math.min(1, c));
+  return clamped <= 0.0031308
+    ? clamped * 12.92
+    : 1.055 * Math.pow(clamped, 1 / 2.2) - 0.055;
+}
+
+function computeRotatedAABB(
+  localMin: Vector3,
+  localMax: Vector3,
+  x: number,
+  y: number,
+  z: number,
+  yaw: number
+): AABB {
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+  const xs = [localMin.x, localMax.x];
+  const zs = [localMin.z, localMax.z];
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (const lx of xs) {
+    for (const lz of zs) {
+      const rx = lx * cos + lz * sin;
+      const rz = -lx * sin + lz * cos;
+      if (rx < minX) minX = rx;
+      if (rx > maxX) maxX = rx;
+      if (rz < minZ) minZ = rz;
+      if (rz > maxZ) maxZ = rz;
+    }
+  }
+
+  return {
+    minX: x + minX,
+    minY: y + localMin.y,
+    minZ: z + minZ,
+    maxX: x + maxX,
+    maxY: y + localMax.y,
+    maxZ: z + maxZ,
+  };
+}
+
+function renderMeshPreviewDataUrl(mesh: Mesh, fallbackHex: string): string {
+  const positions = mesh.getVerticesData(VertexBuffer.PositionKind);
+  const colors = mesh.getVerticesData(VertexBuffer.ColorKind);
+  const indices = mesh.getIndices();
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 96;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  if (!positions || !indices || indices.length < 3) {
+    ctx.fillStyle = fallbackHex;
+    ctx.fillRect(24, 24, 48, 48);
+    return canvas.toDataURL('image/png');
+  }
+
+  // Isometric camera looking at front-right-top of normalized mesh (front = +Z)
+  const yaw = -0.62;
+  const pitch = 0.44;
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+
+  const vCount = positions.length / 3;
+  const px = new Float32Array(vCount);
+  const py = new Float32Array(vCount);
+  const pz = new Float32Array(vCount);
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (let i = 0; i < vCount; i++) {
+    const x = positions[i * 3];
+    const y = positions[i * 3 + 1];
+    const z = positions[i * 3 + 2];
+
+    const rx = x * cosY - z * sinY;
+    const rz0 = x * sinY + z * cosY;
+    const ry = y * cosP - rz0 * sinP;
+    const rz = y * sinP + rz0 * cosP;
+
+    px[i] = rx;
+    py[i] = ry;
+    pz[i] = rz;
+
+    if (rx < minX) minX = rx;
+    if (rx > maxX) maxX = rx;
+    if (ry < minY) minY = ry;
+    if (ry > maxY) maxY = ry;
+  }
+
+  const spanX = Math.max(0.05, maxX - minX);
+  const spanY = Math.max(0.05, maxY - minY);
+  const fit = 74 / Math.max(spanX, spanY);
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+
+  const lx = 0.42;
+  const ly = 0.82;
+  const lz = 0.38;
+  const lLen = Math.hypot(lx, ly, lz);
+  const nlx = lx / lLen;
+  const nly = ly / lLen;
+  const nlz = lz / lLen;
+
+  interface Tri {
+    depth: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    fill: string;
+  }
+
+  const tris: Tri[] = [];
+  const hasColors = Boolean(colors && colors.length >= vCount * 4);
+  const colorStride = colors && colors.length === vCount * 3 ? 3 : 4;
+
+  for (let i = 0; i < indices.length; i += 3) {
+    const i0 = indices[i];
+    const i1 = indices[i + 1];
+    const i2 = indices[i + 2];
+
+    const ax = positions[i0 * 3];
+    const ay = positions[i0 * 3 + 1];
+    const az = positions[i0 * 3 + 2];
+    const bx = positions[i1 * 3];
+    const by = positions[i1 * 3 + 1];
+    const bz = positions[i1 * 3 + 2];
+    const cx3 = positions[i2 * 3];
+    const cy3 = positions[i2 * 3 + 1];
+    const cz3 = positions[i2 * 3 + 2];
+
+    const ux = bx - ax;
+    const uy = by - ay;
+    const uz = bz - az;
+    const vx = cx3 - ax;
+    const vy = cy3 - ay;
+    const vz = cz3 - az;
+
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
+
+    const shade = 0.48 + Math.abs(nx * nlx + ny * nly + nz * nlz) * 0.56;
+
+    let r = 215;
+    let g = 215;
+    let b = 215;
+    if (hasColors && colors) {
+      const cr =
+        (colors[i0 * colorStride] + colors[i1 * colorStride] + colors[i2 * colorStride]) / 3;
+      const cg =
+        (colors[i0 * colorStride + 1] + colors[i1 * colorStride + 1] + colors[i2 * colorStride + 1]) /
+        3;
+      const cb =
+        (colors[i0 * colorStride + 2] + colors[i1 * colorStride + 2] + colors[i2 * colorStride + 2]) /
+        3;
+      r = Math.min(255, Math.round(cr * 255 * shade));
+      g = Math.min(255, Math.round(cg * 255 * shade));
+      b = Math.min(255, Math.round(cb * 255 * shade));
+    } else {
+      const base = Color3.FromHexString(fallbackHex);
+      r = Math.min(255, Math.round(base.r * 255 * shade));
+      g = Math.min(255, Math.round(base.g * 255 * shade));
+      b = Math.min(255, Math.round(base.b * 255 * shade));
+    }
+
+    tris.push({
+      depth: (pz[i0] + pz[i1] + pz[i2]) / 3,
+      x0: 48 + (px[i0] - cx) * fit,
+      y0: 48 - (py[i0] - cy) * fit,
+      x1: 48 + (px[i1] - cx) * fit,
+      y1: 48 - (py[i1] - cy) * fit,
+      x2: 48 + (px[i2] - cx) * fit,
+      y2: 48 - (py[i2] - cy) * fit,
+      fill: `rgb(${r},${g},${b})`,
+    });
+  }
+
+  // Sort back-to-front
+  tris.sort((a, b) => a.depth - b.depth);
+
+  for (const t of tris) {
+    ctx.beginPath();
+    ctx.moveTo(t.x0, t.y0);
+    ctx.lineTo(t.x1, t.y1);
+    ctx.lineTo(t.x2, t.y2);
+    ctx.closePath();
+    ctx.fillStyle = t.fill;
+    ctx.fill();
+    ctx.strokeStyle = t.fill;
+    ctx.lineWidth = 0.6;
+    ctx.stroke();
+  }
+
+  return canvas.toDataURL('image/png');
+}
+
+export class FurnitureManager {
+  private scene: Scene;
+  private material: StandardMaterial;
+  private ghostMaterial: StandardMaterial;
+  private templates = new Map<string, FurnitureTemplate>();
+  private instances = new Map<string, ActiveFurnitureInstance>();
+  private removedDefaults = new Set<string>();
+  private userPlaced: PlacedFurniture[] = [];
+  private loaded = false;
+  private ghostMesh: Mesh | null = null;
+  private ghostFurnitureId: string | null = null;
+  private onReadyCallback?: (previews: Record<string, string>) => void;
+
+  constructor(scene: Scene, onReady?: (previews: Record<string, string>) => void) {
+    this.scene = scene;
+    this.onReadyCallback = onReady;
+
+    this.material = new StandardMaterial('furniture-shared-mat', scene);
+    this.material.diffuseColor = new Color3(1, 1, 1);
+    this.material.specularColor = new Color3(0.08, 0.08, 0.08);
+    this.material.emissiveColor = new Color3(0.18, 0.18, 0.18);
+    this.material.ambientColor = new Color3(0.58, 0.58, 0.58);
+    this.material.backFaceCulling = false;
+
+    this.ghostMaterial = new StandardMaterial('furniture-ghost-mat', scene);
+    this.ghostMaterial.diffuseColor = new Color3(0.35, 0.95, 0.65);
+    this.ghostMaterial.emissiveColor = new Color3(0.18, 0.65, 0.4);
+    this.ghostMaterial.specularColor = Color3.Black();
+    this.ghostMaterial.alpha = 0.52;
+    this.ghostMaterial.backFaceCulling = false;
+
+    const save = loadFurnitureSave();
+    this.removedDefaults = new Set(save.removedDefaults);
+    this.userPlaced = save.placed;
+  }
+
+  public isLoaded(): boolean {
+    return this.loaded;
+  }
+
+  public setTimeOfDayLighting(tod: 'day' | 'sunset' | 'night'): void {
+    if (tod === 'day') {
+      this.material.emissiveColor = new Color3(0.18, 0.18, 0.18);
+      this.material.ambientColor = new Color3(0.58, 0.58, 0.58);
+    } else if (tod === 'sunset') {
+      this.material.emissiveColor = new Color3(0.16, 0.13, 0.11);
+      this.material.ambientColor = new Color3(0.52, 0.44, 0.40);
+    } else {
+      this.material.emissiveColor = new Color3(0.09, 0.11, 0.15);
+      this.material.ambientColor = new Color3(0.32, 0.36, 0.48);
+    }
+  }
+
+  public async loadAsync(): Promise<void> {
+    try {
+      const container = await SceneLoader.LoadAssetContainerAsync(
+        '/assets/models/',
+        'furniture_set.glb',
+        this.scene
+      );
+
+      const rawMeshes = container.meshes.filter(
+        (m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0
+      );
+
+      // Compute world bounding centers/sizes for every loaded mesh
+      const meshMetrics = rawMeshes.map((mesh) => {
+        const wm = mesh.computeWorldMatrix(true).clone();
+        const bi = mesh.getBoundingInfo();
+        const minW = bi.boundingBox.minimumWorld;
+        const maxW = bi.boundingBox.maximumWorld;
+        const sx = maxW.x - minW.x;
+        const sy = maxW.y - minW.y;
+        const sz = maxW.z - minW.z;
+        const cx = (minW.x + maxW.x) * 0.5;
+        const cy = (minW.y + maxW.y) * 0.5;
+        const cz = (minW.z + maxW.z) * 0.5;
+        return { mesh, wm, sx, sy, sz, cx, cy, cz };
+      });
+
+      // Global greedy 1-to-1 matching between loaded meshes and FURNITURE_CATALOG
+      const candidates: { mi: number; di: number; score: number }[] = [];
+      for (let mi = 0; mi < meshMetrics.length; mi++) {
+        const mm = meshMetrics[mi];
+        for (let di = 0; di < FURNITURE_CATALOG.length; di++) {
+          const def = FURNITURE_CATALOG[di];
+          const [rsx, rsy, rsz] = def.rawSize;
+          const [rcx, rcy, rcz] = def.rawCtr;
+          const sizeErr = Math.hypot(mm.sx - rsx, mm.sy - rsy, mm.sz - rsz);
+          const ctrErr = Math.min(
+            Math.hypot(mm.cx - rcx, mm.cy - rcy, mm.cz - rcz),
+            Math.hypot(mm.cx + rcx, mm.cy - rcy, mm.cz - rcz)
+          );
+          candidates.push({ mi, di, score: sizeErr * 4 + ctrErr });
+        }
+      }
+      candidates.sort((a, b) => a.score - b.score);
+
+      const usedMeshes = new Set<number>();
+      const usedDefs = new Set<number>();
+      const matchedPairs: { mi: number; def: FurnitureDefinition }[] = [];
+
+      for (const c of candidates) {
+        if (usedMeshes.has(c.mi) || usedDefs.has(c.di)) continue;
+        usedMeshes.add(c.mi);
+        usedDefs.add(c.di);
+        matchedPairs.push({ mi: c.mi, def: FURNITURE_CATALOG[c.di] });
+      }
+
+      const previews: Record<string, string> = {};
+
+      for (const { mi, def } of matchedPairs) {
+        const { mesh, wm } = meshMetrics[mi];
+
+        // Detach from __root__ before baking world transform into vertices
+        mesh.parent = null;
+        mesh.position.set(0, 0, 0);
+        mesh.rotationQuaternion = null;
+        mesh.rotation.set(0, 0, 0);
+        mesh.scaling.set(1, 1, 1);
+        mesh.bakeTransformIntoVertices(wm);
+        mesh.refreshBoundingInfo();
+
+        // Center in XZ, rest on Y = 0, orient front to +Z, and apply calibrated scale
+        const bi = mesh.getBoundingInfo();
+        const bMin = bi.boundingBox.minimum;
+        const bMax = bi.boundingBox.maximum;
+        const cx = (bMin.x + bMax.x) * 0.5;
+        const cyMin = bMin.y;
+        const cz = (bMin.z + bMax.z) * 0.5;
+
+        const normMatrix = Matrix.Translation(-cx, -cyMin, -cz)
+          .multiply(Matrix.RotationY(def.frontYaw))
+          .multiply(Matrix.Scaling(def.scale, def.scale, def.scale));
+        mesh.bakeTransformIntoVertices(normMatrix);
+
+        // Convert linear glTF vertex colors to sRGB so StandardMaterial matches rich PBR colors
+        const colorData = mesh.getVerticesData(VertexBuffer.ColorKind);
+        if (colorData && colorData.length > 0) {
+          const stride = colorData.length === mesh.getTotalVertices() * 3 ? 3 : 4;
+          const outColors = new Float32Array(mesh.getTotalVertices() * 4);
+          for (let v = 0; v < mesh.getTotalVertices(); v++) {
+            outColors[v * 4] = linearToSrgbChannel(colorData[v * stride]);
+            outColors[v * 4 + 1] = linearToSrgbChannel(colorData[v * stride + 1]);
+            outColors[v * 4 + 2] = linearToSrgbChannel(colorData[v * stride + 2]);
+            outColors[v * 4 + 3] = 1;
+          }
+          mesh.setVerticesData(VertexBuffer.ColorKind, outColors, false);
+        }
+
+        mesh.refreshBoundingInfo();
+        const normBi = mesh.getBoundingInfo();
+        const localMin = normBi.boundingBox.minimum.clone();
+        const localMax = normBi.boundingBox.maximum.clone();
+        const size: [number, number, number] = [
+          Number((localMax.x - localMin.x).toFixed(2)),
+          Number((localMax.y - localMin.y).toFixed(2)),
+          Number((localMax.z - localMin.z).toFixed(2)),
+        ];
+
+        mesh.name = `furniture_tpl_${def.id}`;
+        mesh.material = this.material;
+        mesh.isPickable = false;
+        mesh.setEnabled(false);
+        this.scene.addMesh(mesh);
+
+        const previewUrl = renderMeshPreviewDataUrl(mesh, def.accentColor);
+        previews[def.id] = previewUrl;
+
+        this.templates.set(def.id, {
+          def,
+          mesh,
+          localMin,
+          localMax,
+          size,
+          previewUrl,
+        });
+      }
+
+      // Dispose unused container nodes/materials cleanly without touching migrated templates
+      for (const mat of container.materials) {
+        mat.dispose();
+      }
+      for (const tn of container.transformNodes) {
+        tn.dispose();
+      }
+      for (let mi = 0; mi < meshMetrics.length; mi++) {
+        if (!usedMeshes.has(mi)) {
+          meshMetrics[mi].mesh.dispose();
+        }
+      }
+
+      this.loaded = true;
+      this.spawnAllSavedAndDefaults();
+      this.onReadyCallback?.(previews);
+    } catch (err) {
+      console.error('Erro ao carregar pacote de móveis 3D:', err);
+    }
+  }
+
+  private spawnAllSavedAndDefaults(): void {
+    this.clearAllInstances();
+
+    const defaults = getDefaultTownFurniture();
+    for (const item of defaults) {
+      if (this.removedDefaults.has(item.uid)) continue;
+      const override = this.userPlaced.find((p) => p.uid === item.uid);
+      if (override) continue;
+      this.spawnInstance(item);
+    }
+
+    for (const item of this.userPlaced) {
+      this.spawnInstance(item);
+    }
+  }
+
+  private clearAllInstances(): void {
+    for (const inst of this.instances.values()) {
+      inst.mesh.dispose();
+    }
+    this.instances.clear();
+  }
+
+  private spawnInstance(item: PlacedFurniture): ActiveFurnitureInstance | null {
+    const tpl = this.templates.get(item.furnitureId);
+    if (!tpl) return null;
+
+    const inst = tpl.mesh.createInstance(`furn_${item.uid}`);
+    inst.position.set(item.x, item.y, item.z);
+    inst.rotation.set(0, item.yaw, 0);
+    inst.isPickable = true;
+    inst.setEnabled(true);
+    inst.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+
+    const worldBox = computeRotatedAABB(
+      tpl.localMin,
+      tpl.localMax,
+      item.x,
+      item.y,
+      item.z,
+      item.yaw
+    );
+
+    const record: ActiveFurnitureInstance = {
+      data: { ...item },
+      mesh: inst,
+      worldBox,
+    };
+    this.instances.set(item.uid, record);
+    return record;
+  }
+
+  public getTemplate(furnitureId: string): FurnitureTemplate | undefined {
+    return this.templates.get(furnitureId);
+  }
+
+  public getAllSizes(): Record<string, [number, number, number]> {
+    const out: Record<string, [number, number, number]> = {};
+    for (const [id, tpl] of this.templates.entries()) {
+      out[id] = tpl.size;
+    }
+    return out;
+  }
+
+  public getPlacementBox(
+    furnitureId: string,
+    x: number,
+    y: number,
+    z: number,
+    yaw: number
+  ): AABB | null {
+    const tpl = this.templates.get(furnitureId);
+    if (!tpl) return null;
+    return computeRotatedAABB(tpl.localMin, tpl.localMax, x, y, z, yaw);
+  }
+
+  public getSupportOffsetAlongNormal(
+    furnitureId: string,
+    nx: number,
+    nz: number,
+    yaw: number
+  ): number {
+    const tpl = this.templates.get(furnitureId);
+    if (!tpl) return 0.35;
+    const box = computeRotatedAABB(tpl.localMin, tpl.localMax, 0, 0, 0, yaw);
+    if (Math.abs(nx) > 0.5) {
+      return nx > 0 ? Math.abs(box.minX) + 0.02 : Math.abs(box.maxX) + 0.02;
+    }
+    if (Math.abs(nz) > 0.5) {
+      return nz > 0 ? Math.abs(box.minZ) + 0.02 : Math.abs(box.maxZ) + 0.02;
+    }
+    return 0;
+  }
+
+  public updateGhost(
+    furnitureId: string | null,
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    visible: boolean,
+    valid: boolean
+  ): void {
+    if (!furnitureId || !visible || !this.loaded) {
+      if (this.ghostMesh) {
+        this.ghostMesh.setEnabled(false);
+      }
+      return;
+    }
+
+    if (this.ghostFurnitureId !== furnitureId || !this.ghostMesh) {
+      if (this.ghostMesh) {
+        this.ghostMesh.dispose();
+        this.ghostMesh = null;
+      }
+      const tpl = this.templates.get(furnitureId);
+      if (!tpl) return;
+      const clone = tpl.mesh.clone(`furn_ghost_${furnitureId}`, null, true, false);
+      clone.material = this.ghostMaterial;
+      clone.isPickable = false;
+      clone.renderingGroupId = 0;
+      this.ghostMesh = clone;
+      this.ghostFurnitureId = furnitureId;
+    }
+
+    this.ghostMesh.setEnabled(true);
+    this.ghostMesh.position.set(x, y, z);
+    this.ghostMesh.rotation.set(0, yaw, 0);
+
+    if (valid) {
+      this.ghostMaterial.diffuseColor.set(0.35, 0.95, 0.65);
+      this.ghostMaterial.emissiveColor.set(0.18, 0.65, 0.4);
+    } else {
+      this.ghostMaterial.diffuseColor.set(0.95, 0.35, 0.35);
+      this.ghostMaterial.emissiveColor.set(0.75, 0.18, 0.18);
+    }
+  }
+
+  public hideGhost(): void {
+    if (this.ghostMesh) {
+      this.ghostMesh.setEnabled(false);
+    }
+  }
+
+  public placeFurniture(
+    furnitureId: string,
+    x: number,
+    y: number,
+    z: number,
+    yaw: number
+  ): PlacedFurniture | null {
+    if (!(furnitureId in FURNITURE_BY_ID)) return null;
+    const uid = `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const item: PlacedFurniture = {
+      uid,
+      furnitureId,
+      x: Number(x.toFixed(3)),
+      y: Number(y.toFixed(3)),
+      z: Number(z.toFixed(3)),
+      yaw,
+      isTownDefault: false,
+    };
+    this.userPlaced.push(item);
+    this.persist();
+    this.spawnInstance(item);
+    return item;
+  }
+
+  public removeFurniture(uid: string): FurnitureDefinition | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const def = FURNITURE_BY_ID[inst.data.furnitureId] ?? null;
+    const wasDefault = Boolean(inst.data.isTownDefault);
+
+    inst.mesh.dispose();
+    this.instances.delete(uid);
+
+    this.userPlaced = this.userPlaced.filter((p) => p.uid !== uid);
+    if (wasDefault) {
+      this.removedDefaults.add(uid);
+    }
+    this.persist();
+    return def;
+  }
+
+  public rotateFurniture(uid: string, deltaYaw = Math.PI / 4): PlacedFurniture | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const tpl = this.templates.get(inst.data.furnitureId);
+    if (!tpl) return null;
+
+    const nextYaw = inst.data.yaw + deltaYaw;
+    inst.data.yaw = nextYaw;
+    inst.mesh.rotation.y = nextYaw;
+    inst.worldBox = computeRotatedAABB(
+      tpl.localMin,
+      tpl.localMax,
+      inst.data.x,
+      inst.data.y,
+      inst.data.z,
+      nextYaw
+    );
+
+    const existingIdx = this.userPlaced.findIndex((p) => p.uid === uid);
+    if (existingIdx !== -1) {
+      this.userPlaced[existingIdx] = { ...inst.data };
+    } else {
+      // Override default item position/rotation
+      this.userPlaced.push({ ...inst.data });
+    }
+    this.persist();
+    return { ...inst.data };
+  }
+
+  public raycast(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number
+  ): FurnitureRaycastHit | null {
+    if (!this.loaded || this.instances.size === 0) return null;
+
+    const ray = new Ray(new Vector3(ox, oy, oz), new Vector3(dx, dy, dz), maxDist);
+    const pick = this.scene.pickWithRay(ray, (m) => Boolean(m.metadata?.furnitureUid));
+    if (!pick || !pick.hit || !pick.pickedMesh || !pick.pickedPoint) return null;
+
+    const uid = pick.pickedMesh.metadata?.furnitureUid as string | undefined;
+    const furnitureId = pick.pickedMesh.metadata?.furnitureId as string | undefined;
+    if (!uid || !furnitureId) return null;
+
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+
+    const n = pick.getNormal(true) ?? new Vector3(0, 1, 0);
+    return {
+      hit: true,
+      uid,
+      furnitureId,
+      distance: pick.distance,
+      hitX: pick.pickedPoint.x,
+      hitY: pick.pickedPoint.y,
+      hitZ: pick.pickedPoint.z,
+      nx: n.x,
+      ny: n.y,
+      nz: n.z,
+      worldBox: inst.worldBox,
+    };
+  }
+
+  public getCollidersInBox(
+    minX: number,
+    minY: number,
+    minZ: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number
+  ): AABB[] {
+    if (!this.loaded) return [];
+    const out: AABB[] = [];
+    for (const inst of this.instances.values()) {
+      const b = inst.worldBox;
+      // Slight horizontal margin (0.04m) keeps interior aisles and doorways comfortable
+      const pad = 0.04;
+      const bMinX = b.minX + pad < b.maxX - pad ? b.minX + pad : b.minX;
+      const bMaxX = b.minX + pad < b.maxX - pad ? b.maxX - pad : b.maxX;
+      const bMinZ = b.minZ + pad < b.maxZ - pad ? b.minZ + pad : b.minZ;
+      const bMaxZ = b.minZ + pad < b.maxZ - pad ? b.maxZ - pad : b.maxZ;
+      if (
+        bMaxX > minX &&
+        bMinX < maxX &&
+        b.maxY > minY &&
+        b.minY < maxY &&
+        bMaxZ > minZ &&
+        bMinZ < maxZ
+      ) {
+        out.push({
+          minX: bMinX,
+          minY: b.minY,
+          minZ: bMinZ,
+          maxX: bMaxX,
+          maxY: b.maxY,
+          maxZ: bMaxZ,
+        });
+      }
+    }
+    return out;
+  }
+
+  public resetToDefaults(): void {
+    clearFurnitureSave();
+    this.removedDefaults.clear();
+    this.userPlaced = [];
+    if (this.loaded) {
+      this.spawnAllSavedAndDefaults();
+    }
+  }
+
+  public getPlacedCount(): number {
+    return this.instances.size;
+  }
+
+  private persist(): void {
+    saveFurnitureSave({
+      placed: this.userPlaced,
+      removedDefaults: Array.from(this.removedDefaults),
+    });
+  }
+
+  public dispose(): void {
+    if (this.ghostMesh) {
+      this.ghostMesh.dispose();
+      this.ghostMesh = null;
+    }
+    this.clearAllInstances();
+    for (const tpl of this.templates.values()) {
+      tpl.mesh.dispose();
+    }
+    this.templates.clear();
+    this.material.dispose();
+    this.ghostMaterial.dispose();
+  }
+}
