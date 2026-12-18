@@ -3058,7 +3058,13 @@ export class VoxelWorld {
           s0: Math.max(0, b.perp0),
           s1: Math.min(1, b.perp1),
         }))
-        .filter((b) => b.s1 - b.s0 >= 0.06 && b.depthNear >= -0.005 && b.depthNear <= 0.90);
+        .filter(
+          (b) =>
+            b.s1 - b.s0 >= 0.06 &&
+            b.depthNear >= -0.005 &&
+            b.depthNear <= 0.90 &&
+            (isDoorNeighbor || !ceramicAcross || b.s1 - b.s0 >= 0.60 || b.depthNear <= 0.55)
+        );
 
       if (valid.length > 0) {
         // Use the nearest facing layer so a perpendicular 'both' Boneca or stacked fill never draws floor through its front nib
@@ -3234,6 +3240,17 @@ export class VoxelWorld {
     const cz = wz + sz;
     const info = this.getWallCollidersForCeramic(cx, wy, cz);
     if (!info.isWall || info.colliders.length === 0) {
+      // Never bleed a diagonal corner pocket square on top of an existing ceramic block (e.g. another room)
+      if (this.isCeramicAt(cx, wy, cz)) {
+        return {
+          openPocket: false,
+          isAir: false,
+          isOpening: false,
+          partialFillRect: null,
+          blockedXFaceSeg: null,
+          blockedZFaceSeg: null,
+        };
+      }
       return {
         openPocket: true,
         isAir: true,
@@ -3513,10 +3530,15 @@ export class VoxelWorld {
     }
 
     // Convex/outer wall corners (quina): fill the missing pocket square inside diagonal partial walls
-    // (e.g., WALL_CENTER L-corner 0.37x0.37, PILLAR 0.28x0.28, WALL_EDGE corner, BONECA, fillPiece)
+    // (e.g., WALL_CENTER L-corner 0.37x0.37, PILLAR 0.28x0.28, WALL_EDGE corner, BONECA corner)
+    const myCerId = this.getCeramicTypeAt(wx, wy, wz);
     for (const cn of corners) {
       if (cn.hasX || cn.hasZ) continue;
-      if (!this.isCeramicAt(wx + cn.sx, wy, wz) && !this.isCeramicAt(wx, wy, wz + cn.sz)) continue;
+      const adjXId = this.getCeramicTypeAt(wx + cn.sx, wy, wz);
+      const adjZId = this.getCeramicTypeAt(wx, wy, wz + cn.sz);
+      if (adjXId === BlockId.AIR && adjZId === BlockId.AIR) continue;
+      // Avoid pushing a mismatched tiny corner square into another room's ceramic
+      if (adjXId !== myCerId && adjZId !== myCerId) continue;
       const outerFills = this.getOuterCornerPocketFills(wx, wy, wz, cn.sx, cn.sz);
       for (const r of outerFills) floorRects.push(r);
     }
@@ -3708,7 +3730,8 @@ export class VoxelWorld {
         maxZ = Math.min(maxZ, b.dz0);
       }
     }
-    if (maxX <= 0.03 || maxZ <= 0.03) return [];
+    // Only fill enclosed corner pockets (both axes bounded by wall arms/pillar — never leak a strip past a single Boneca)
+    if (maxX <= 0.03 || maxZ <= 0.03 || maxX >= 0.99 || maxZ >= 0.99) return [];
 
     const rx0 = sx < 0 ? -maxX : 1;
     const rx1 = sx < 0 ? 0 : 1 + maxX;
