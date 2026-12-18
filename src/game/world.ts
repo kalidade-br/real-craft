@@ -50,7 +50,7 @@ export const UNLOAD_RADIUS = 6; // dispose meshes beyond this chunk radius
 export const MAX_GEN_PER_FRAME = 2; // throttle terrain generation per frame
 export const MAX_MESH_PER_FRAME = 2; // throttle mesh building per frame
 
-const STORAGE_KEY = 'blococraft_city_v4';
+const STORAGE_KEY = 'blococraft_city_v6';
 
 export interface FaceFinish {
   plastered: boolean;
@@ -1371,7 +1371,8 @@ export class VoxelWorld {
       def.specialShape === 'roof_gable_half' ||
       def.specialShape === 'wall_ramp_low' ||
       def.specialShape === 'wall_ramp_high' ||
-      def.specialShape === 'wall_ramp_full'
+      def.specialShape === 'wall_ramp_full' ||
+      def.specialShape === 'roof_gentle'
     ) {
       const isLowHalf = def.specialShape === 'roof_half_low' || def.specialShape === 'wall_ramp_low';
       const isHighHalf = def.specialShape === 'roof_half_high' || def.specialShape === 'wall_ramp_high';
@@ -1380,8 +1381,11 @@ export class VoxelWorld {
         def.specialShape === 'wall_ramp_low' ||
         def.specialShape === 'wall_ramp_high' ||
         def.specialShape === 'wall_ramp_full';
-      const y0 = isHighHalf ? 0.5 : 0.0;
-      const y1 = isLowHalf ? 0.5 : 1.0;
+      const gentleTier = (open ? 1 : 0) + (topHalf ? 2 : 0);
+      const y0 =
+        def.specialShape === 'roof_gentle' ? gentleTier * 0.25 : isHighHalf ? 0.5 : 0.0;
+      const y1 =
+        def.specialShape === 'roof_gentle' ? (gentleTier + 1) * 0.25 : isLowHalf ? 0.5 : 1.0;
       const steps = 4;
       const boxes: AABB[] = [];
       for (let i = 0; i < steps; i++) {
@@ -2375,7 +2379,8 @@ export class VoxelWorld {
             def.specialShape === 'roof_structure' ||
             def.specialShape === 'wall_ramp_low' ||
             def.specialShape === 'wall_ramp_high' ||
-            def.specialShape === 'wall_ramp_full'
+            def.specialShape === 'wall_ramp_full' ||
+            def.specialShape === 'roof_gentle'
           ) {
             this.emitColonialRoofBlock(opBuf, wx, y, wz, def.specialShape, rot, open, topHalf);
             continue;
@@ -5205,7 +5210,7 @@ export class VoxelWorld {
   private isColonialRoofSlopeAt(wx: number, wy: number, wz: number): boolean {
     if (!this.inYBounds(wy)) return false;
     const sp = BLOCKS[this.getBlock(wx, wy, wz)]?.specialShape;
-    return sp === 'roof_slope' || sp === 'roof_half_low' || sp === 'roof_half_high';
+    return sp === 'roof_slope' || sp === 'roof_half_low' || sp === 'roof_half_high' || sp === 'roof_gentle';
   }
 
   private emitColonialRoofBlock(
@@ -5222,7 +5227,8 @@ export class VoxelWorld {
       | 'roof_structure'
       | 'wall_ramp_low'
       | 'wall_ramp_high'
-      | 'wall_ramp_full',
+      | 'wall_ramp_full'
+      | 'roof_gentle',
     rot: BlockRotation,
     open: boolean,
     topHalf: boolean
@@ -5286,8 +5292,19 @@ export class VoxelWorld {
       return;
     }
 
-    const y0 = specialShape === 'roof_half_high' ? 0.5 : 0.0;
-    const y1 = specialShape === 'roof_half_low' ? 0.5 : 1.0;
+    const gentleTier = (open ? 1 : 0) + (topHalf ? 2 : 0);
+    const y0 =
+      specialShape === 'roof_gentle'
+        ? gentleTier * 0.25
+        : specialShape === 'roof_half_high'
+          ? 0.5
+          : 0.0;
+    const y1 =
+      specialShape === 'roof_gentle'
+        ? (gentleTier + 1) * 0.25
+        : specialShape === 'roof_half_low'
+          ? 0.5
+          : 1.0;
 
     // Direction vectors in world space for this roof's local axes
     const [fx, , fz] = rotateLocalDir(0, 0, 1, rot); // upslope (+Z local)
@@ -5309,7 +5326,10 @@ export class VoxelWorld {
       (this.isColonialRoofSlopeAt(wx + fx, wy + 1, wz + fz) && upperUp.rot === rot);
 
     const hasRidgeAtHighEdge =
-      (upperSameSp === 'roof_slope' || upperSameSp === 'roof_half_low' || upperSameSp === 'roof_half_high') &&
+      (upperSameSp === 'roof_slope' ||
+        upperSameSp === 'roof_half_low' ||
+        upperSameSp === 'roof_half_high' ||
+        upperSameSp === 'roof_gentle') &&
       upperSame.rot === oppositeRot;
 
     const hasLeft =
@@ -5371,7 +5391,7 @@ export class VoxelWorld {
       timberShade: 0.96 + ((Math.abs(wx * 5 + wz * 3) % 3) * 0.03),
     };
 
-    emitColonialRoofSlope(buf, wx, wy, wz, rot, y0, y1, mats, neighbors, faceOverrides);
+    emitColonialRoofSlope(buf, wx, wy, wz, rot, y0, y1, mats, neighbors, undefined);
     if (sealBothCorner) {
       emitSlopedWallWedge(buf, wx, wy, wz, rot, y0, y1, 0.0, 1.0, 0.37, 0.63, mats.plaster, faceOverrides ?? belowOv);
     }

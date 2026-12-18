@@ -564,7 +564,8 @@ export class VoxelEngine {
           def.specialShape !== 'roof_half_low' &&
           def.specialShape !== 'roof_half_high' &&
           def.specialShape !== 'roof_ridge_tile' &&
-          def.specialShape !== 'roof_structure'
+          def.specialShape !== 'roof_structure' &&
+          def.specialShape !== 'roof_gentle'
         ? this.transparentMat
         : this.opaqueMat;
 
@@ -577,6 +578,7 @@ export class VoxelEngine {
     } else if (
       def.specialShape === 'roof_half_low' ||
       def.specialShape === 'roof_half_high' ||
+      def.specialShape === 'roof_gentle' ||
       def.specialShape === 'roof_ridge_tile' ||
       def.specialShape === 'roof_structure'
     ) {
@@ -2696,7 +2698,8 @@ export class VoxelEngine {
       def.specialShape === 'roof_structure' ||
       def.specialShape === 'wall_ramp_low' ||
       def.specialShape === 'wall_ramp_high' ||
-      def.specialShape === 'wall_ramp_full';
+      def.specialShape === 'wall_ramp_full' ||
+      def.specialShape === 'roof_gentle';
     if (isColonialRoof && this.sculptRotationMode === 'auto') {
       const hitSp = hitDef?.specialShape;
       if (
@@ -2708,7 +2711,8 @@ export class VoxelEngine {
         hitSp === 'roof_structure' ||
         hitSp === 'wall_ramp_low' ||
         hitSp === 'wall_ramp_high' ||
-        hitSp === 'wall_ramp_full'
+        hitSp === 'wall_ramp_full' ||
+        hitSp === 'roof_gentle'
       ) {
         finalRot = hitState.rot;
       } else {

@@ -46,6 +46,7 @@ export const BlockId = {
   WALL_RAMP_LOW: 44,
   WALL_RAMP_HIGH: 45,
   WALL_RAMP_FULL: 46,
+  ROOF_GENTLE: 47,
 } as const;
 
 export type BlockIdType = (typeof BlockId)[keyof typeof BlockId];
@@ -142,7 +143,8 @@ export interface BlockDefinition {
     | 'roof_structure'
     | 'wall_ramp_low'
     | 'wall_ramp_high'
-    | 'wall_ramp_full';
+    | 'wall_ramp_full'
+    | 'roof_gentle';
   sculptable?: boolean;
   soundMaterial: SoundMaterial;
   particleColor: string;
@@ -912,6 +914,24 @@ export const BLOCKS: Record<BlockIdType, BlockDefinition> = {
       front: TileIndex.PLASTER,
     },
   },
+  [BlockId.ROOF_GENTLE]: {
+    id: BlockId.ROOF_GENTLE,
+    name: 'Telha Colonial (Suave)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    specialShape: 'roof_gentle',
+    soundMaterial: 'wood',
+    particleColor: '#a65038',
+    faces: {
+      top: TileIndex.ROOF_TILE_TOP,
+      side: TileIndex.ROOF_TIMBER_DARK,
+      bottom: TileIndex.ROOF_TILE_UNDER,
+      front: TileIndex.ROOF_TILE_TOP,
+    },
+  },
 };
 
 export const DEFAULT_HOTBAR: BlockIdType[] = [
@@ -939,6 +959,7 @@ export const PLACEABLE_BLOCKS: BlockIdType[] = [
   BlockId.DOOR_VENEZIANA,
   BlockId.WINDOW_FRAME,
   BlockId.CONCRETE_WHITE,
+  BlockId.ROOF_GENTLE,
   BlockId.ROOF_SLOPE,
   BlockId.ROOF_HALF_LOW,
   BlockId.ROOF_HALF_HIGH,
