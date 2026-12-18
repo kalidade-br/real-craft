@@ -2160,6 +2160,10 @@ export class VoxelEngine {
       const finalBottomFills = bottomFills.length > 0 ? bottomFills : topFills;
       const finalTopFills = topFills.length > 0 ? topFills : bottomFills;
 
+      const prevCeramicId =
+        BLOCKS[bottomSt.id]?.specialShape === 'ceramic'
+          ? bottomSt.id
+          : this.world.getUnderCeramic(tx, ty, tz) || null;
       const rot = bottomIsBoneca
         ? bottomSt.rot
         : topIsBoneca
@@ -2169,6 +2173,9 @@ export class VoxelEngine {
       const topMeta = packMeta(BlockShape.FULL, rot, false, true);
       if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, bottomMeta)) {
         this.world.setBlockAndUpdate(tx, ty + 1, tz, this.selectedBlock, topMeta);
+        if (prevCeramicId) {
+          this.world.setUnderCeramic(tx, ty, tz, prevCeramicId);
+        }
         for (const p of finalBottomFills) {
           this.world.addFillPiece(tx, ty, tz, p);
         }
@@ -2195,28 +2202,75 @@ export class VoxelEngine {
       return;
     }
 
-    // Special Thin Floor Carpet placement (ceramic tiles or asphalt road carpet without double-stacking)
+    // Special Thin Floor Carpet placement (ceramic tiles or asphalt road carpet without overwriting existing blocks)
     if (def.specialShape === 'ceramic' || def.specialShape === 'asphalt') {
       const hitSpecial = BLOCKS[hit.blockId]?.specialShape;
       if ((hitSpecial === 'ceramic' || hitSpecial === 'asphalt') && hit.ny === 1) return;
-      const pMinX = this.pos.x - PLAYER_HALF_W;
-      const pMaxX = this.pos.x + PLAYER_HALF_W;
-      const pMinZ = this.pos.z - PLAYER_HALF_W;
-      const pMaxZ = this.pos.z + PLAYER_HALF_W;
-      const overlapsFloor =
-        pMinX < tx + 1 &&
-        pMaxX > tx &&
-        pMinZ < tz + 1 &&
-        pMaxZ > tz &&
-        this.pos.y < ty + 0.082 &&
-        this.pos.y + PLAYER_HEIGHT > ty;
-      if (overlapsFloor) {
-        if (!this.flyMode && Math.abs(this.pos.y - ty) < 0.14 && !this.collidesAt(this.pos.x, ty + 0.086, this.pos.z)) {
-          this.pos.y = ty + 0.086;
-        } else {
-          return;
+
+      // When aiming at the recessed inner face of a Boneca, doorway, partial wall, or fillPiece voxel with ceramic,
+      // place the ceramic underneath inside that same voxel instead of pushing into or replacing adjacent blocks.
+      if (
+        def.specialShape === 'ceramic' &&
+        this.world.canHoldUnderCeramic(hit.bx, hit.by, hit.bz) &&
+        hit.hitX !== undefined &&
+        hit.hitY !== undefined &&
+        hit.hitZ !== undefined
+      ) {
+        const fracAlongHit =
+          Math.abs(hit.nx) > 0.5
+            ? hit.hitX - hit.bx
+            : Math.abs(hit.ny) > 0.5
+              ? hit.hitY - hit.by
+              : hit.hitZ - hit.bz;
+        if (fracAlongHit > 0.03 && fracAlongHit < 0.97) {
+          tx = hit.bx;
+          ty = hit.by;
+          tz = hit.bz;
         }
       }
+
+      const targetState = this.world.getBlockState(tx, ty, tz);
+      const targetSpecial = BLOCKS[targetState.id]?.specialShape;
+      const isOccupiedByOther =
+        targetState.id !== BlockId.AIR && targetSpecial !== 'ceramic' && targetSpecial !== 'asphalt';
+
+      const liftPlayerIfNeeded = (): boolean => {
+        const pMinX = this.pos.x - PLAYER_HALF_W;
+        const pMaxX = this.pos.x + PLAYER_HALF_W;
+        const pMinZ = this.pos.z - PLAYER_HALF_W;
+        const pMaxZ = this.pos.z + PLAYER_HALF_W;
+        const overlapsFloor =
+          pMinX < tx + 1 &&
+          pMaxX > tx &&
+          pMinZ < tz + 1 &&
+          pMaxZ > tz &&
+          this.pos.y < ty + 0.082 &&
+          this.pos.y + PLAYER_HEIGHT > ty;
+        if (overlapsFloor) {
+          if (!this.flyMode && Math.abs(this.pos.y - ty) < 0.14 && !this.collidesAt(this.pos.x, ty + 0.086, this.pos.z)) {
+            this.pos.y = ty + 0.086;
+          } else {
+            return false;
+          }
+        }
+        return true;
+      };
+
+      if (isOccupiedByOther) {
+        if (def.specialShape === 'ceramic' && this.world.canHoldUnderCeramic(tx, ty, tz)) {
+          if (!liftPlayerIfNeeded()) return;
+          if (this.world.setUnderCeramic(tx, ty, tz, this.selectedBlock)) {
+            this.swingTimer = 1.0;
+            soundManager.playPlace(this.selectedBlock);
+            this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+          }
+          return;
+        }
+        this.callbacks.onToast?.('Já existe um bloco nesse espaço');
+        return;
+      }
+
+      if (!liftPlayerIfNeeded()) return;
       if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, 0)) {
         this.swingTimer = 1.0;
         soundManager.playPlace(this.selectedBlock);

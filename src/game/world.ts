@@ -309,6 +309,7 @@ export class VoxelWorld {
   private metaDeltas = new Map<string, number>();
   private faceFinishes = new Map<string, BlockFaceFinishes>();
   private fillPieces = new Map<string, VoxelFillPiece[]>();
+  private underCeramics = new Map<string, BlockIdType>();
   private chunkDeltaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in deltas
   private chunkMetaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in metaDeltas
   private scene: Scene;
@@ -1354,7 +1355,45 @@ export class VoxelWorld {
         });
       }
     }
+    if (this.underCeramics.has(this.blockKey(wx, wy, wz))) {
+      boxes.push({ minX: wx, minY: wy, minZ: wz, maxX: wx + 1, maxY: wy + 0.082, maxZ: wz + 1 });
+    }
     return boxes;
+  }
+
+  public getUnderCeramic(wx: number, wy: number, wz: number): BlockIdType {
+    return this.underCeramics.get(this.blockKey(wx, wy, wz)) ?? BlockId.AIR;
+  }
+
+  public canHoldUnderCeramic(wx: number, wy: number, wz: number): boolean {
+    if (wy < 0 || wy >= WORLD_SIZE_Y) return false;
+    const st = this.getBlockState(wx, wy, wz);
+    if (st.id === BlockId.AIR) return false;
+    const def = BLOCKS[st.id];
+    if (!def || def.isTool || def.specialShape === 'ceramic' || def.specialShape === 'asphalt') return false;
+    if (def.specialShape === 'door' || def.specialShape === 'window' || def.specialShape === 'iron_bars') {
+      return true;
+    }
+    if (st.shape !== BlockShape.FULL) return true;
+    return (this.fillPieces.get(this.blockKey(wx, wy, wz))?.length ?? 0) > 0;
+  }
+
+  public setUnderCeramic(wx: number, wy: number, wz: number, ceramicId: BlockIdType): boolean {
+    if (wy < 0 || wy >= WORLD_SIZE_Y) return false;
+    if (BLOCKS[ceramicId]?.specialShape !== 'ceramic') return false;
+    const bKey = this.blockKey(wx, wy, wz);
+    if (this.underCeramics.get(bKey) === ceramicId) return false;
+    const cx = Math.floor(wx / CHUNK_SIZE);
+    const cz = Math.floor(wz / CHUNK_SIZE);
+    const chunk = this.getOrCreateChunk(cx, cz);
+    const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    this.underCeramics.set(bKey, ceramicId);
+    this.modifiedCount =
+      this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
+    this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
+    this.scheduleSave();
+    return true;
   }
 
   public getFillPieces(wx: number, wy: number, wz: number): VoxelFillPiece[] {
@@ -1391,7 +1430,8 @@ export class VoxelWorld {
     };
     const list = [...(this.fillPieces.get(bKey) ?? []), entry];
     this.fillPieces.set(bKey, list);
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+    this.modifiedCount =
+      this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
     return true;
@@ -1463,7 +1503,8 @@ export class VoxelWorld {
     const chunk = this.getOrCreateChunk(cx, cz);
     const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
     const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+    this.modifiedCount =
+      this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
     return removed.blockId;
@@ -1538,8 +1579,17 @@ export class VoxelWorld {
     if (id === BlockId.AIR || (unpackMeta(finalMeta).shape === BlockShape.FULL && !BLOCKS[id]?.specialShape)) {
       this.fillPieces.delete(bKey);
     }
+    const newDef = BLOCKS[id];
+    if (
+      id === BlockId.AIR ||
+      newDef?.specialShape === 'ceramic' ||
+      (unpackMeta(finalMeta).shape === BlockShape.FULL && !newDef?.specialShape && !newDef?.transparent)
+    ) {
+      this.underCeramics.delete(bKey);
+    }
     this.recordMetaDelta(chunk, wx, wy, wz, finalMeta);
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+    this.modifiedCount =
+      this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
 
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
@@ -1559,7 +1609,8 @@ export class VoxelWorld {
 
     chunk.meta[idx] = metaVal;
     this.recordMetaDelta(chunk, wx, wy, wz, metaVal);
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+    this.modifiedCount =
+      this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
 
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
@@ -1659,7 +1710,8 @@ export class VoxelWorld {
           },
         };
         this.fillPieces.set(bKey, nextFills);
-        this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+        this.modifiedCount =
+          this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
         const cx = Math.floor(wx / CHUNK_SIZE);
         const cz = Math.floor(wz / CHUNK_SIZE);
         const chunk = this.getOrCreateChunk(cx, cz);
@@ -1686,7 +1738,8 @@ export class VoxelWorld {
       ...existing,
       [face]: { plastered: true },
     });
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+    this.modifiedCount =
+      this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
 
     const cx = Math.floor(wx / CHUNK_SIZE);
     const cz = Math.floor(wz / CHUNK_SIZE);
@@ -1739,7 +1792,8 @@ export class VoxelWorld {
           },
         };
         this.fillPieces.set(bKey, nextFills);
-        this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+        this.modifiedCount =
+          this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
         const cx = Math.floor(wx / CHUNK_SIZE);
         const cz = Math.floor(wz / CHUNK_SIZE);
         const chunk = this.getOrCreateChunk(cx, cz);
@@ -1764,7 +1818,8 @@ export class VoxelWorld {
       ...existing,
       [face]: { plastered: true, paintColor: colorHex },
     });
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+    this.modifiedCount =
+      this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
 
     const cx = Math.floor(wx / CHUNK_SIZE);
     const cz = Math.floor(wz / CHUNK_SIZE);
@@ -1811,6 +1866,7 @@ export class VoxelWorld {
       this.metaDeltas.delete(bKey);
       this.faceFinishes.delete(bKey);
       this.fillPieces.delete(bKey);
+      this.underCeramics.delete(bKey);
 
       dirtyChunks.add(chunk);
       if (lx === 0) {
@@ -1830,7 +1886,8 @@ export class VoxelWorld {
     }
 
     if (applied.length > 0) {
-      this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+      this.modifiedCount =
+        this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
       for (const c of dirtyChunks) {
         this.rebuildChunkMesh(c);
       }
@@ -1908,6 +1965,13 @@ export class VoxelWorld {
 
           if (this.fillPieces.size > 0) {
             this.emitFillPieces(opBuf, cuBuf, trBuf, wx, y, wz);
+          }
+
+          if (this.underCeramics.size > 0 && def.specialShape !== 'ceramic') {
+            const underCer = this.underCeramics.get(this.blockKey(wx, y, wz));
+            if (underCer) {
+              this.emitUnderCeramicOverlay(opBuf, wx, y, wz, underCer);
+            }
           }
 
           // Special Realistic 3D Doors (auto-aligned to adjacent thin or full walls)
@@ -2368,7 +2432,8 @@ export class VoxelWorld {
 
   private isCeramicAt(wx: number, wy: number, wz: number): boolean {
     if (!this.inYBounds(wy)) return false;
-    return BLOCKS[this.getBlock(wx, wy, wz)]?.specialShape === 'ceramic';
+    if (BLOCKS[this.getBlock(wx, wy, wz)]?.specialShape === 'ceramic') return true;
+    return this.underCeramics.has(this.blockKey(wx, wy, wz));
   }
 
   private hasCeramicForDoor(wx: number, bottomY: number, wz: number): boolean {
@@ -2802,6 +2867,7 @@ export class VoxelWorld {
     const nz = wz + dz;
     const info = this.getWallCollidersForCeramic(nx, wy, nz);
     if (!info.isWall || info.colliders.length === 0) return empty;
+    const neighborHasUnderCeramic = this.underCeramics.has(this.blockKey(nx, wy, nz));
     const neighborBlock = this.getBlock(nx, wy, nz);
     const isDoorNeighbor = BLOCKS[neighborBlock]?.specialShape === 'door';
     const ceramicAcrossDoor = isDoorNeighbor && this.isCeramicAt(nx + dx, wy, nz + dz);
@@ -2968,8 +3034,12 @@ export class VoxelWorld {
       }
 
       // Always complete ceramic floor completely under door openings (never leaving a gap under the door)
-      if (isDoorNeighbor && doorThresholdDepth > extGap + 0.01) {
+      if (!neighborHasUnderCeramic && isDoorNeighbor && doorThresholdDepth > extGap + 0.01) {
         extraFloorRects.push(toLocalFloorRectBetween(extSpanMin, extSpanMax, extGap, doorThresholdDepth));
+      }
+
+      if (neighborHasUnderCeramic) {
+        return { extGap: 0, extSpanMin, extSpanMax, isOpening: info.isOpening, extraFloorRects: [], wallSegs, sideWalls: [] };
       }
 
       return { extGap, extSpanMin, extSpanMax, isOpening: info.isOpening, extraFloorRects, wallSegs, sideWalls };
@@ -3015,6 +3085,10 @@ export class VoxelWorld {
           wallSegs.push({ pos: wallPos, min: seg.s0, max: seg.s1, isOpening: false });
         }
 
+        if (neighborHasUnderCeramic) {
+          return { ...empty, isOpening: info.isOpening, wallSegs };
+        }
+
         // Complete ceramic underneath the doorway opening span between embedded Boneca jambs
         if (isDoorNeighbor) {
           const fromD = extGap <= 0.015 ? 0 : extGap;
@@ -3027,6 +3101,32 @@ export class VoxelWorld {
           }
           // If flush jambs were present, still emit the doorway threshold extension!
           if (extGap <= 0.015) {
+            return { ...empty, isOpening: info.isOpening, extraFloorRects, wallSegs };
+          }
+        } else if (mergedSolid.length >= 2) {
+          // Also extend ceramic cleanly through an open doorway gap between two Bonecas / two fillPieces even before placing a door
+          const fromD = extGap <= 0.015 ? 0 : extGap;
+          const ceramicAcross = this.isCeramicAt(nx + dx, wy, nz + dz);
+          const gapFillDepth = ceramicAcross ? 0.50 : 1.0;
+          if (gapFillDepth > fromD + 0.01) {
+            for (let i = 0; i < mergedSolid.length - 1; i++) {
+              const gapS0 = mergedSolid[i].s1;
+              const gapS1 = mergedSolid[i + 1].s0;
+              if (gapS1 - gapS0 < 0.20) continue;
+              const blockedBehind = boxes.some(
+                (b) =>
+                  !b.isOpening &&
+                  b.perp1 > gapS0 + 0.03 &&
+                  b.perp0 < gapS1 - 0.03 &&
+                  b.depthFar > fromD + 0.02 &&
+                  b.depthNear < gapFillDepth - 0.02
+              );
+              if (!blockedBehind) {
+                extraFloorRects.push(toLocalFloorRectBetween(gapS0, gapS1, fromD, gapFillDepth));
+              }
+            }
+          }
+          if (extGap <= 0.015 && extraFloorRects.length > 0) {
             return { ...empty, isOpening: info.isOpening, extraFloorRects, wallSegs };
           }
         }
@@ -3392,7 +3492,21 @@ export class VoxelWorld {
             z1: cs.blockedXFaceSeg[1],
           });
         }
+        // Tie-breaker: if there is no diagonal ceramic at (wx+sx, wy, wz+sz), fill outer corner pocket from Z-side ceramic
+        if (!this.isCeramicAt(wx + cn.sx, wy, wz + cn.sz) && !this.isCeramicAt(wx + cn.sx, wy, wz)) {
+          const outerFills = this.getOuterCornerPocketFills(wx, wy, wz, cn.sx, cn.sz);
+          for (const r of outerFills) floorRects.push(r);
+        }
       }
+    }
+
+    // Convex/outer wall corners (quina): fill the missing pocket square inside diagonal partial walls
+    // (e.g., WALL_CENTER L-corner 0.37x0.37, PILLAR 0.28x0.28, WALL_EDGE corner, BONECA, fillPiece)
+    for (const cn of corners) {
+      if (cn.hasX || cn.hasZ) continue;
+      if (!this.isCeramicAt(wx + cn.sx, wy, wz) && !this.isCeramicAt(wx, wy, wz + cn.sz)) continue;
+      const outerFills = this.getOuterCornerPocketFills(wx, wy, wz, cn.sx, cn.sz);
+      for (const r of outerFills) floorRects.push(r);
     }
 
     // Check if floorRects form a single seamless bounding rectangle
@@ -3495,6 +3609,164 @@ export class VoxelWorld {
     }
   }
 
+  private subtractFloorRects(
+    base: [number, number, number, number],
+    blockers: [number, number, number, number][]
+  ): [number, number, number, number][] {
+    let rects: [number, number, number, number][] = [base];
+    for (const [bx0, bz0, bx1, bz1] of blockers) {
+      const next: [number, number, number, number][] = [];
+      for (const [rx0, rz0, rx1, rz1] of rects) {
+        if (bx1 <= rx0 + 1e-4 || bx0 >= rx1 - 1e-4 || bz1 <= rz0 + 1e-4 || bz0 >= rz1 - 1e-4) {
+          next.push([rx0, rz0, rx1, rz1]);
+          continue;
+        }
+        if (bx0 - rx0 > 0.01) next.push([rx0, rz0, bx0, rz1]);
+        if (rx1 - bx1 > 0.01) next.push([bx1, rz0, rx1, rz1]);
+        const ox0 = Math.max(rx0, bx0);
+        const ox1 = Math.min(rx1, bx1);
+        if (ox1 - ox0 > 0.01) {
+          if (bz0 - rz0 > 0.01) next.push([ox0, rz0, ox1, bz0]);
+          if (rz1 - bz1 > 0.01) next.push([ox0, bz1, ox1, rz1]);
+        }
+      }
+      rects = next;
+      if (rects.length === 0) break;
+    }
+    return rects;
+  }
+
+  private getOuterCornerPocketFills(
+    wx: number,
+    wy: number,
+    wz: number,
+    sx: -1 | 1,
+    sz: -1 | 1
+  ): [number, number, number, number][] {
+    const cx = wx + sx;
+    const cz = wz + sz;
+    if (this.underCeramics.has(this.blockKey(cx, wy, cz))) return [];
+    const info = this.getWallCollidersForCeramic(cx, wy, cz);
+    if (!info.isWall || info.colliders.length === 0 || info.isOpening) return [];
+
+    const solidBoxes: Array<{ dx0: number; dx1: number; dz0: number; dz1: number }> = [];
+    for (let i = 0; i < info.colliders.length; i++) {
+      if (info.boxIsOpening[i] ?? info.isOpening) continue;
+      const c = info.colliders[i];
+      if (c.minY > wy + 0.05 || c.maxY < wy + 0.20) continue;
+      const lx0 = c.minX - wx;
+      const lx1 = c.maxX - wx;
+      const lz0 = c.minZ - wz;
+      const lz1 = c.maxZ - wz;
+      const dx0 = sx < 0 ? -lx1 : lx0 - 1;
+      const dx1 = sx < 0 ? -lx0 : lx1 - 1;
+      const dz0 = sz < 0 ? -lz1 : lz0 - 1;
+      const dz1 = sz < 0 ? -lz0 : lz1 - 1;
+      if (dx1 <= 0.005 || dz1 <= 0.005) continue;
+      // If a solid collider touches the inner corner anchor, there is no open corner pocket
+      if (dx0 <= 0.015 && dz0 <= 0.015) return [];
+      solidBoxes.push({
+        dx0: Math.max(0, dx0),
+        dx1: Math.min(1, dx1),
+        dz0: Math.max(0, dz0),
+        dz1: Math.min(1, dz1),
+      });
+    }
+    if (solidBoxes.length === 0) return [];
+
+    let maxX = 1.0;
+    let maxZ = 1.0;
+    // Pass 1: boxes flush with an edge cap the perpendicular axis cleanly
+    for (const b of solidBoxes) {
+      if (b.dx0 <= 0.015) maxZ = Math.min(maxZ, b.dz0);
+      if (b.dz0 <= 0.015) maxX = Math.min(maxX, b.dx0);
+    }
+    // Pass 2: remaining boxes overlapping [0..maxX]x[0..maxZ] cap by their primary wall orientation
+    for (const b of solidBoxes) {
+      if (b.dx0 >= maxX - 0.01 || b.dz0 >= maxZ - 0.01) continue;
+      const wxSpan = b.dx1 - b.dx0;
+      const wzSpan = b.dz1 - b.dz0;
+      if (wxSpan > wzSpan + 0.02) {
+        maxZ = Math.min(maxZ, b.dz0);
+      } else if (wzSpan > wxSpan + 0.02) {
+        maxX = Math.min(maxX, b.dx0);
+      } else {
+        // Equal / square pillar corner: keep the pocket square at its inner corner distance
+        maxX = Math.min(maxX, b.dx0);
+        maxZ = Math.min(maxZ, b.dz0);
+      }
+    }
+    if (maxX <= 0.03 || maxZ <= 0.03) return [];
+
+    const rx0 = sx < 0 ? -maxX : 1;
+    const rx1 = sx < 0 ? 0 : 1 + maxX;
+    const rz0 = sz < 0 ? -maxZ : 1;
+    const rz1 = sz < 0 ? 0 : 1 + maxZ;
+    const pocket: [number, number, number, number] = [rx0, rz0, rx1, rz1];
+
+    // Subtract any coverage already emitted into (cx, wy, cz) by adjacent side ceramics (zero Z-fighting)
+    const covered: [number, number, number, number][] = [];
+    const collectNeighborCoverage = (nx: number, nz: number, dirX: number, dirZ: number) => {
+      if (!this.isCeramicAt(nx, wy, nz) || this.underCeramics.has(this.blockKey(nx, wy, nz))) return;
+      const ox = nx - wx;
+      const oz = nz - wz;
+      const ct = this.getWallContactOnSide(nx, wy, nz, dirX, dirZ);
+      if (ct.extGap > 0.01) {
+        if (dirZ === -1) {
+          covered.push([ox + ct.extSpanMin, oz - ct.extGap, ox + ct.extSpanMax, oz]);
+        } else if (dirZ === 1) {
+          covered.push([ox + ct.extSpanMin, oz + 1, ox + ct.extSpanMax, oz + 1 + ct.extGap]);
+        } else if (dirX === -1) {
+          covered.push([ox - ct.extGap, oz + ct.extSpanMin, ox, oz + ct.extSpanMax]);
+        } else {
+          covered.push([ox + 1, oz + ct.extSpanMin, ox + 1 + ct.extGap, oz + ct.extSpanMax]);
+        }
+      }
+      for (const r of ct.extraFloorRects) {
+        covered.push([ox + r[0], oz + r[1], ox + r[2], oz + r[3]]);
+      }
+    };
+    collectNeighborCoverage(wx + sx, wz, 0, sz);
+    collectNeighborCoverage(wx, wz + sz, sx, 0);
+
+    return this.subtractFloorRects(pocket, covered);
+  }
+
+  private emitUnderCeramicOverlay(
+    buf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number,
+    ceramicId: BlockIdType
+  ): void {
+    const st = this.getBlockState(wx, wy, wz);
+    const def = BLOCKS[st.id];
+    const blockers: [number, number, number, number][] = [];
+    // Subtract non-opening floor-touching solid geometry (Bonecas, walls, fillPieces) so vertical faces never Z-fight
+    if (def && def.specialShape !== 'door' && def.specialShape !== 'window' && def.specialShape !== 'iron_bars') {
+      const baseCols = this.getBaseColliders(wx, wy, wz);
+      for (const c of baseCols) {
+        if (c.minY <= wy + 0.05 && c.maxY >= wy + 0.20) {
+          blockers.push([c.minX - wx, c.minZ - wz, c.maxX - wx, c.maxZ - wz]);
+        }
+      }
+    }
+    const fills = this.getFillPieces(wx, wy, wz);
+    for (const f of fills) {
+      if (f.minY <= 0.05 && f.maxY >= 0.20) {
+        blockers.push([f.minX, f.minZ, f.maxX, f.maxZ]);
+      }
+    }
+    const openRects = blockers.length > 0 ? this.subtractFloorRects([0, 0, 1, 1], blockers) : [[0, 0, 1, 1] as [number, number, number, number]];
+    if (openRects.length === 0) return;
+
+    if (ceramicId === BlockId.DIAGONAL_CERAMIC) {
+      this.emitDiagonalCeramicFloorAndBaseboard(buf, wx, wy, wz, openRects);
+    } else {
+      this.emitCeramicFloorAndBaseboard(buf, wx, wy, wz, openRects);
+    }
+  }
+
   /**
    * Emits white porcelain floor tiles over a cementitious grout bed ("massa de divisão")
    * plus sleek, flush rectangular ceramic wall baseboards ("rodapé") strictly against valid wall faces.
@@ -3503,12 +3775,13 @@ export class VoxelWorld {
     buf: MeshBuffers,
     wx: number,
     wy: number,
-    wz: number
+    wz: number,
+    customRects?: [number, number, number, number][]
   ): void {
     const ceramicFaces = this.makeUniformFaces(TileIndex.CERAMIC_WHITE);
     const groutFaces = this.makeUniformFaces(TileIndex.CERAMIC_GROUT);
-    const plan = this.buildCeramicFloorAndBaseboardPlan(wx, wy, wz);
-    const activeRects = plan.mergedSingleRect ? [plan.mergedSingleRect] : plan.floorRects;
+    const plan = customRects ? null : this.buildCeramicFloorAndBaseboardPlan(wx, wy, wz);
+    const activeRects = customRects ?? (plan!.mergedSingleRect ? [plan!.mergedSingleRect] : plan!.floorRects);
 
     const buildTileSegs = (start: number, end: number): [number, number][] => {
       const segs: [number, number][] = [];
@@ -3539,7 +3812,9 @@ export class VoxelWorld {
     }
 
     // 3. Sleek wall-flush baseboards ("rodapé")
-    this.emitSleekBaseboards(buf, wx, wy, wz, plan.hBaseboards, plan.vBaseboards, ceramicFaces, groutFaces, 2);
+    if (plan) {
+      this.emitSleekBaseboards(buf, wx, wy, wz, plan.hBaseboards, plan.vBaseboards, ceramicFaces, groutFaces, 2);
+    }
   }
 
   private clipPolyHalfPlane(
@@ -3587,7 +3862,8 @@ export class VoxelWorld {
     buf: MeshBuffers,
     wx: number,
     wy: number,
-    wz: number
+    wz: number,
+    customRects?: [number, number, number, number][]
   ): void {
     const marbleFaces = this.makeUniformFaces(TileIndex.CERAMIC_MARBLE);
     const groutFaces = this.makeUniformFaces(TileIndex.CERAMIC_GROUT_DARK);
@@ -3595,13 +3871,13 @@ export class VoxelWorld {
     const uSpan = tu1 - tu0;
     const vSpan = tv1 - tv0;
 
-    const adjNegX = this.getBlock(wx - 1, wy, wz) === BlockId.DIAGONAL_CERAMIC;
-    const adjPosX = this.getBlock(wx + 1, wy, wz) === BlockId.DIAGONAL_CERAMIC;
-    const adjNegZ = this.getBlock(wx, wy, wz - 1) === BlockId.DIAGONAL_CERAMIC;
-    const adjPosZ = this.getBlock(wx, wy, wz + 1) === BlockId.DIAGONAL_CERAMIC;
+    const adjNegX = this.getBlock(wx - 1, wy, wz) === BlockId.DIAGONAL_CERAMIC || this.underCeramics.get(this.blockKey(wx - 1, wy, wz)) === BlockId.DIAGONAL_CERAMIC;
+    const adjPosX = this.getBlock(wx + 1, wy, wz) === BlockId.DIAGONAL_CERAMIC || this.underCeramics.get(this.blockKey(wx + 1, wy, wz)) === BlockId.DIAGONAL_CERAMIC;
+    const adjNegZ = this.getBlock(wx, wy, wz - 1) === BlockId.DIAGONAL_CERAMIC || this.underCeramics.get(this.blockKey(wx, wy, wz - 1)) === BlockId.DIAGONAL_CERAMIC;
+    const adjPosZ = this.getBlock(wx, wy, wz + 1) === BlockId.DIAGONAL_CERAMIC || this.underCeramics.get(this.blockKey(wx, wy, wz + 1)) === BlockId.DIAGONAL_CERAMIC;
 
-    const plan = this.buildCeramicFloorAndBaseboardPlan(wx, wy, wz);
-    const activeRects = plan.mergedSingleRect ? [plan.mergedSingleRect] : plan.floorRects;
+    const plan = customRects ? null : this.buildCeramicFloorAndBaseboardPlan(wx, wy, wz);
+    const activeRects = customRects ?? (plan!.mergedSingleRect ? [plan!.mergedSingleRect] : plan!.floorRects);
 
     const S = 0.5;
     const G = 0.019; // ~2.7cm crisp charcoal grout joint between diamonds
@@ -3762,7 +4038,9 @@ export class VoxelWorld {
     }
 
     // 3. Sleek wall-flush baseboards ("rodapé")
-    this.emitSleekBaseboards(buf, wx, wy, wz, plan.hBaseboards, plan.vBaseboards, marbleFaces, groutFaces, 3);
+    if (plan) {
+      this.emitSleekBaseboards(buf, wx, wy, wz, plan.hBaseboards, plan.vBaseboards, marbleFaces, groutFaces, 3);
+    }
   }
 
   private isAsphaltAt(wx: number, wy: number, wz: number): boolean {
@@ -4734,6 +5012,7 @@ export class VoxelWorld {
     this.metaDeltas.clear();
     this.faceFinishes.clear();
     this.fillPieces.clear();
+    this.underCeramics.clear();
     this.chunkDeltaIndex.clear();
     this.chunkMetaIndex.clear();
     this.modifiedCount = 0;
@@ -4778,12 +5057,17 @@ export class VoxelWorld {
       for (const [k, v] of this.fillPieces) {
         if (v.length > 0) fillEntries[k] = v;
       }
+      const underCeramicEntries: Record<string, number> = {};
+      for (const [k, v] of this.underCeramics) {
+        underCeramicEntries[k] = v;
+      }
       const payload = JSON.stringify({
         seed: this.seed,
         deltas: deltaEntries,
         metaDeltas: metaEntries,
         faceFinishes: finishEntries,
         fillPieces: fillEntries,
+        underCeramics: underCeramicEntries,
         player: this.pendingPlayerState ?? this.savedPlayer,
       });
       localStorage.setItem(STORAGE_KEY, payload);
@@ -4802,6 +5086,7 @@ export class VoxelWorld {
         metaDeltas?: Record<string, number>;
         faceFinishes?: Record<string, BlockFaceFinishes>;
         fillPieces?: Record<string, VoxelFillPiece[]>;
+        underCeramics?: Record<string, number>;
         player?: SavedPlayerState | null;
       };
       if (typeof parsed.seed === 'number') {
@@ -4847,7 +5132,15 @@ export class VoxelWorld {
           }
         }
       }
-      this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+      if (parsed.underCeramics) {
+        for (const [bKey, val] of Object.entries(parsed.underCeramics)) {
+          if (typeof val === 'number' && BLOCKS[val as BlockIdType]?.specialShape === 'ceramic') {
+            this.underCeramics.set(bKey, val as BlockIdType);
+          }
+        }
+      }
+      this.modifiedCount =
+        this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
       if (parsed.player) {
         this.savedPlayer = parsed.player;
         this.pendingPlayerState = parsed.player;
