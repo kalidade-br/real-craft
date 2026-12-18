@@ -15,6 +15,7 @@ export const PAINT_PRESETS: PaintColorPreset[] = [
   { name: 'Preto Fosco', hex: '#1e293b' },
   { name: 'Amarelo Ocre', hex: '#eab308' },
   { name: 'Laranja Terracota', hex: '#ea580c' },
+  { name: 'Pêssego', hex: '#fab99b' },
   { name: 'Vermelho Tijolo', hex: '#dc2626' },
   { name: 'Rosa Antigo', hex: '#ec4899' },
   { name: 'Verde Sálvia', hex: '#22c55e' },

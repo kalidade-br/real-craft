@@ -2434,11 +2434,11 @@ export class VoxelWorld {
     cx: number,
     wy: number,
     cz: number
-  ): { colliders: AABB[]; isOpening: boolean; isWall: boolean } {
+  ): { colliders: AABB[]; isOpening: boolean; isWall: boolean; isBoneca: boolean } {
     const st = this.getBlockState(cx, wy, cz);
-    if (st.id === BlockId.AIR) return { colliders: [], isOpening: false, isWall: false };
+    if (st.id === BlockId.AIR) return { colliders: [], isOpening: false, isWall: false, isBoneca: false };
     const def = BLOCKS[st.id];
-    if (!def) return { colliders: [], isOpening: false, isWall: false };
+    if (!def) return { colliders: [], isOpening: false, isWall: false, isBoneca: false };
 
     if (def.specialShape === 'door' || def.specialShape === 'window') {
       const alignment = this.getWallAlignmentForOpening(
@@ -2465,11 +2465,12 @@ export class VoxelWorld {
         })),
         isOpening: true,
         isWall: true,
+        isBoneca: false,
       };
     }
 
     if (!this.isCeramicBaseboardWall(st.id, st.shape)) {
-      return { colliders: [], isOpening: false, isWall: false };
+      return { colliders: [], isOpening: false, isWall: false, isBoneca: false };
     }
 
     if (st.shape === BlockShape.FULL) {
@@ -2477,6 +2478,7 @@ export class VoxelWorld {
         colliders: [{ minX: cx, minY: wy, minZ: cz, maxX: cx + 1, maxY: wy + 1, maxZ: cz + 1 }],
         isOpening: false,
         isWall: true,
+        isBoneca: false,
       };
     }
 
@@ -2506,10 +2508,15 @@ export class VoxelWorld {
       if (boxes.length === 0) {
         boxes.push({ minX: cx + 0.37, minY: wy, minZ: cz + 0.37, maxX: cx + 0.63, maxY: wy + 1, maxZ: cz + 0.63 });
       }
-      return { colliders: boxes, isOpening: false, isWall: true };
+      return { colliders: boxes, isOpening: false, isWall: true, isBoneca: false };
     }
 
-    return { colliders: this.getBlockColliders(cx, wy, cz), isOpening: false, isWall: true };
+    return {
+      colliders: this.getBlockColliders(cx, wy, cz),
+      isOpening: false,
+      isWall: true,
+      isBoneca: st.shape === BlockShape.BONECA,
+    };
   }
 
   private getWallContactOnSide(
@@ -2523,6 +2530,7 @@ export class VoxelWorld {
     extSpanMin: number;
     extSpanMax: number;
     isOpening: boolean;
+    extraFloorRects: [number, number, number, number][];
     wallSegs: { pos: number; min: number; max: number; isOpening: boolean }[];
     sideWalls: { axisPos: number; inwardDir: 1 | -1; alongMin: number; alongMax: number }[];
   } {
@@ -2531,8 +2539,9 @@ export class VoxelWorld {
       extSpanMin: 0,
       extSpanMax: 1,
       isOpening: false,
-      wallSegs: [],
-      sideWalls: [],
+      extraFloorRects: [] as [number, number, number, number][],
+      wallSegs: [] as { pos: number; min: number; max: number; isOpening: boolean }[],
+      sideWalls: [] as { axisPos: number; inwardDir: 1 | -1; alongMin: number; alongMax: number }[],
     };
     const nx = wx + dx;
     const nz = wz + dz;
@@ -2556,6 +2565,38 @@ export class VoxelWorld {
     }
     if (boxes.length === 0) return empty;
 
+    const toLocalFloorRect = (perp0: number, perp1: number, depth: number): [number, number, number, number] => {
+      if (dz === -1) return [perp0, -depth, perp1, 0];
+      if (dz === 1) return [perp0, 1, perp1, 1 + depth];
+      if (dx === -1) return [-depth, perp0, 0, perp1];
+      return [1, perp0, 1 + depth, perp1];
+    };
+
+    const neighborHasDoorCovering = (sideSign: -1 | 1, depthNear: number): boolean => {
+      const px = dx === 0 ? sideSign : 0;
+      const pz = dz === 0 ? sideSign : 0;
+      const adj = this.getWallCollidersForCeramic(nx + px, wy, nz + pz);
+      if (!adj.isOpening) return false;
+      for (const c of adj.colliders) {
+        if (c.maxY - c.minY < 0.9) continue;
+        const dNear =
+          dz === -1
+            ? wz - c.maxZ
+            : dz === 1
+              ? c.minZ - (wz + 1)
+              : dx === -1
+                ? wx - c.maxX
+                : c.minX - (wx + 1);
+        const p0 = dz !== 0 ? c.minX - wx : c.minZ - wz;
+        const p1 = dz !== 0 ? c.maxX - wx : c.maxZ - wz;
+        const overlapsOpenEdge = sideSign < 0 ? p0 < 0.95 && p1 > -0.05 : p1 > 0.05 && p0 < 1.05;
+        if (overlapsOpenEdge && Math.abs(dNear - depthNear) <= 0.16) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     // Find wide continuous wall/opening parallel to this edge (width >= 0.60 inside [0..1])
     let bestWide: LocalBox | null = null;
     for (const b of boxes) {
@@ -2571,6 +2612,7 @@ export class VoxelWorld {
       const extGap = Math.max(0, bestWide.depthNear);
       let extSpanMin = Math.max(0, bestWide.perp0);
       let extSpanMax = Math.min(1, bestWide.perp1);
+      const extraFloorRects: [number, number, number, number][] = [];
       const wallSegs: { pos: number; min: number; max: number; isOpening: boolean }[] = [];
       const sideWalls: { axisPos: number; inwardDir: 1 | -1; alongMin: number; alongMax: number }[] = [];
 
@@ -2611,7 +2653,86 @@ export class VoxelWorld {
         return empty;
       }
 
-      return { extGap, extSpanMin, extSpanMax, isOpening: info.isOpening, wallSegs, sideWalls };
+      // If a wide single-side Boneca sits next to a door extending into its open gap, extend floor under the opening too
+      if (info.isBoneca && extGap > 0.01) {
+        if (extSpanMin > 0.01 && neighborHasDoorCovering(-1, extGap)) {
+          extraFloorRects.push(toLocalFloorRect(0, extSpanMin, extGap));
+        }
+        if (extSpanMax < 0.99 && neighborHasDoorCovering(1, extGap)) {
+          extraFloorRects.push(toLocalFloorRect(extSpanMax, 1, extGap));
+        }
+      }
+
+      return { extGap, extSpanMin, extSpanMax, isOpening: info.isOpening, extraFloorRects, wallSegs, sideWalls };
+    }
+
+    // Boneca blocks (15cm, 1/4, 1/2, both-sides jambs, or 90°-rotated perpendicular Bonecas)
+    if (info.isBoneca) {
+      const valid = boxes
+        .map((b) => ({
+          ...b,
+          s0: Math.max(0, b.perp0),
+          s1: Math.min(1, b.perp1),
+        }))
+        .filter((b) => b.s1 - b.s0 >= 0.08 && b.depthNear >= -0.005 && b.depthNear <= 0.90);
+
+      if (valid.length > 0) {
+        // Use the nearest facing layer so a perpendicular 'both' Boneca never draws floor through its front nib
+        let minDepth = Infinity;
+        for (const b of valid) {
+          if (b.depthNear < minDepth) minDepth = b.depthNear;
+        }
+        const frontBoxes = valid.filter((b) => b.depthNear <= minDepth + 0.025);
+        const extGap = Math.max(0, minDepth);
+        const wallPos = dz === -1 || dx === -1 ? -extGap : 1 + extGap;
+        const wallSegs: { pos: number; min: number; max: number; isOpening: boolean }[] = [];
+        const extraFloorRects: [number, number, number, number][] = [];
+
+        let spanMin = 1;
+        let spanMax = 0;
+        for (const b of frontBoxes) {
+          wallSegs.push({ pos: wallPos, min: b.s0, max: b.s1, isOpening: false });
+          if (b.s0 < spanMin) spanMin = b.s0;
+          if (b.s1 > spanMax) spanMax = b.s1;
+        }
+
+        if (extGap <= 0.015) {
+          // Flush Boneca (or flush perpendicular end-cap): baseboard only
+          return { ...empty, wallSegs };
+        }
+
+        // Parallel double-jamb Boneca ('both') -> fill continuous floor across the entire doorway opening [0..1]
+        if (frontBoxes.length >= 2) {
+          return {
+            extGap,
+            extSpanMin: 0,
+            extSpanMax: 1,
+            isOpening: false,
+            extraFloorRects,
+            wallSegs,
+            sideWalls: [],
+          };
+        }
+
+        // Single nib Boneca (parallel or perpendicular 90°): extend floor cleanly up to the Boneca face
+        let extSpanMin = spanMin;
+        let extSpanMax = spanMax;
+        if (extSpanMin > 0.01 && neighborHasDoorCovering(-1, extGap)) {
+          extSpanMin = 0;
+        }
+        if (extSpanMax < 0.99 && neighborHasDoorCovering(1, extGap)) {
+          extSpanMax = 1;
+        }
+        return {
+          extGap,
+          extSpanMin,
+          extSpanMax,
+          isOpening: false,
+          extraFloorRects,
+          wallSegs,
+          sideWalls: [],
+        };
+      }
     }
 
     // No wide parallel wall: check if narrow perpendicular wall touches the [0..1] boundary flush (gap <= 0.015)
@@ -2646,14 +2767,14 @@ export class VoxelWorld {
   ): {
     openPocket: boolean;
     isOpening: boolean;
-    blockedTouchesXFace: boolean;
-    blockedTouchesZFace: boolean;
+    blockedXFaceSeg: [number, number] | null;
+    blockedZFaceSeg: [number, number] | null;
   } {
     const cx = wx + sx;
     const cz = wz + sz;
     const info = this.getWallCollidersForCeramic(cx, wy, cz);
     if (!info.isWall || info.colliders.length === 0) {
-      return { openPocket: false, isOpening: false, blockedTouchesXFace: false, blockedTouchesZFace: false };
+      return { openPocket: false, isOpening: false, blockedXFaceSeg: null, blockedZFaceSeg: null };
     }
 
     const px0 = sx < 0 ? wx - extX : wx + 1;
@@ -2662,8 +2783,8 @@ export class VoxelWorld {
     const pz1 = sz < 0 ? wz : wz + 1 + extZ;
 
     let overlapsPocket = false;
-    let touchesXFace = false;
-    let touchesZFace = false;
+    let blockedXFaceSeg: [number, number] | null = null;
+    let blockedZFaceSeg: [number, number] | null = null;
 
     for (const c of info.colliders) {
       if (c.maxY - c.minY < 0.9) continue;
@@ -2673,26 +2794,36 @@ export class VoxelWorld {
       const xBoundary = sx < 0 ? wx : wx + 1;
       const zBoundary = sz < 0 ? wz : wz + 1;
       if (
+        !info.isOpening &&
         (sx < 0 ? Math.abs(c.maxX - xBoundary) <= 0.015 : Math.abs(c.minX - xBoundary) <= 0.015) &&
-        c.maxZ > pz0 + 0.05 &&
-        c.minZ < pz1 - 0.05
+        c.maxZ > pz0 + 0.04 &&
+        c.minZ < pz1 - 0.04
       ) {
-        touchesXFace = true;
+        const z0 = Math.max(pz0, c.minZ) - wz;
+        const z1 = Math.min(pz1, c.maxZ) - wz;
+        if (z1 - z0 >= 0.04) {
+          blockedXFaceSeg = blockedXFaceSeg ? [Math.min(blockedXFaceSeg[0], z0), Math.max(blockedXFaceSeg[1], z1)] : [z0, z1];
+        }
       }
       if (
+        !info.isOpening &&
         (sz < 0 ? Math.abs(c.maxZ - zBoundary) <= 0.015 : Math.abs(c.minZ - zBoundary) <= 0.015) &&
-        c.maxX > px0 + 0.05 &&
-        c.minX < px1 - 0.05
+        c.maxX > px0 + 0.04 &&
+        c.minX < px1 - 0.04
       ) {
-        touchesZFace = true;
+        const x0 = Math.max(px0, c.minX) - wx;
+        const x1 = Math.min(px1, c.maxX) - wx;
+        if (x1 - x0 >= 0.04) {
+          blockedZFaceSeg = blockedZFaceSeg ? [Math.min(blockedZFaceSeg[0], x0), Math.max(blockedZFaceSeg[1], x1)] : [x0, x1];
+        }
       }
     }
 
     return {
       openPocket: !overlapsPocket,
       isOpening: info.isOpening,
-      blockedTouchesXFace: overlapsPocket && !info.isOpening && touchesXFace,
-      blockedTouchesZFace: overlapsPocket && !info.isOpening && touchesZFace,
+      blockedXFaceSeg: overlapsPocket && !info.isOpening ? blockedXFaceSeg : null,
+      blockedZFaceSeg: overlapsPocket && !info.isOpening ? blockedZFaceSeg : null,
     };
   }
 
@@ -2727,6 +2858,10 @@ export class VoxelWorld {
     if (cPosX.extGap > 0.01) {
       floorRects.push([1, cPosX.extSpanMin, 1 + cPosX.extGap, cPosX.extSpanMax]);
     }
+    for (const r of cNegZ.extraFloorRects) floorRects.push(r);
+    for (const r of cPosZ.extraFloorRects) floorRects.push(r);
+    for (const r of cNegX.extraFloorRects) floorRects.push(r);
+    for (const r of cPosX.extraFloorRects) floorRects.push(r);
 
     for (const s of cNegZ.wallSegs) {
       if (!s.isOpening) hBaseboards.push({ zWall: s.pos, inwardDir: 1, x0: s.min, x1: s.max });
@@ -2827,41 +2962,41 @@ export class VoxelWorld {
             });
           }
         } else {
-          if (cs.blockedTouchesZFace) {
+          if (cs.blockedZFaceSeg) {
             hBaseboards.push({
               zWall: cn.sz < 0 ? 0 : 1,
               inwardDir: cn.sz < 0 ? 1 : -1,
-              x0,
-              x1,
+              x0: cs.blockedZFaceSeg[0],
+              x1: cs.blockedZFaceSeg[1],
             });
           }
-          if (cs.blockedTouchesXFace) {
+          if (cs.blockedXFaceSeg) {
             vBaseboards.push({
               xWall: cn.sx < 0 ? 0 : 1,
               inwardDir: cn.sx < 0 ? 1 : -1,
-              z0,
-              z1,
+              z0: cs.blockedXFaceSeg[0],
+              z1: cs.blockedXFaceSeg[1],
             });
           }
         }
       } else if (cn.hasX) {
         const cs = this.getCornerCeramicState(wx, wy, wz, cn.sx, cn.sz, extX, 0.24);
-        if (cs.blockedTouchesZFace) {
+        if (cs.blockedZFaceSeg) {
           hBaseboards.push({
             zWall: cn.sz < 0 ? 0 : 1,
             inwardDir: cn.sz < 0 ? 1 : -1,
-            x0,
-            x1,
+            x0: cs.blockedZFaceSeg[0],
+            x1: cs.blockedZFaceSeg[1],
           });
         }
       } else if (cn.hasZ) {
         const cs = this.getCornerCeramicState(wx, wy, wz, cn.sx, cn.sz, 0.24, extZ);
-        if (cs.blockedTouchesXFace) {
+        if (cs.blockedXFaceSeg) {
           vBaseboards.push({
             xWall: cn.sx < 0 ? 0 : 1,
             inwardDir: cn.sx < 0 ? 1 : -1,
-            z0,
-            z1,
+            z0: cs.blockedXFaceSeg[0],
+            z1: cs.blockedXFaceSeg[1],
           });
         }
       }
