@@ -3022,16 +3022,6 @@ export class VoxelWorld {
         return empty;
       }
 
-      // If a wide partial shape / fill block sits next to a door extending into its open gap, extend floor under the opening too
-      if (info.isPartialShape && extGap > 0.01) {
-        if (extSpanMin > 0.01 && neighborHasDoorCovering(-1, extGap)) {
-          extraFloorRects.push(toLocalFloorRect(0, extSpanMin, extGap));
-        }
-        if (extSpanMax < 0.99 && neighborHasDoorCovering(1, extGap)) {
-          extraFloorRects.push(toLocalFloorRect(extSpanMax, 1, extGap));
-        }
-      }
-
       // Complete ceramic cleanly underneath the door opening without ever crossing to the far room side
       if (!neighborHasUnderCeramic && isDoorNeighbor) {
         const doorMidDepth = Math.max(0, Math.min(1, (bestWide.depthNear + bestWide.depthFar) * 0.5));
@@ -3063,7 +3053,7 @@ export class VoxelWorld {
             b.s1 - b.s0 >= 0.06 &&
             b.depthNear >= -0.005 &&
             b.depthNear <= 0.90 &&
-            (isDoorNeighbor || !ceramicAcross || b.s1 - b.s0 >= 0.60 || b.depthNear <= 0.55)
+            (isDoorNeighbor || !ceramicAcross || b.depthNear <= 0.50)
         );
 
       if (valid.length > 0) {
@@ -3117,15 +3107,16 @@ export class VoxelWorld {
             return { ...empty, isOpening: info.isOpening, extraFloorRects, wallSegs };
           }
         } else if (mergedSolid.length >= 2) {
-          // Also extend ceramic cleanly through an open doorway gap between two Bonecas / two fillPieces even before placing a door
-          // without ever crossing past the wall/jamb plane into the opposite room
+          // Extend ceramic cleanly through an open doorway gap between two Bonecas / two fillPieces
+          // stopping strictly at the jambs' own centerline/back face (never past the baseboard plane)
           const fromD = extGap <= 0.015 ? 0 : extGap;
-          let maxFar = extGap;
+          let minFar = Infinity;
           for (const b of frontBoxes) {
-            if (!b.isOpening && b.depthFar > maxFar) maxFar = b.depthFar;
+            if (!b.isOpening && b.depthFar < minFar) minFar = b.depthFar;
           }
-          const midD = Math.max(0, Math.min(1, (fromD + maxFar) * 0.5));
-          const gapFillDepth = ceramicAcross ? midD : Math.min(1.0, Math.max(midD, maxFar));
+          if (!Number.isFinite(minFar)) minFar = extGap;
+          const midD = Math.max(0, Math.min(1, (fromD + minFar) * 0.5));
+          const gapFillDepth = ceramicAcross ? midD : Math.min(1.0, Math.max(midD, minFar));
           if (gapFillDepth > fromD + 0.01) {
             for (let i = 0; i < mergedSolid.length - 1; i++) {
               const gapS0 = mergedSolid[i].s1;
@@ -3154,13 +3145,8 @@ export class VoxelWorld {
           return { ...empty, isOpening: info.isOpening, wallSegs };
         }
 
-        // Door with embedded Boneca jambs OR double-jamb Boneca spanning both edges [0..1]
-        const spansBothEdges =
-          hasMixedDoorWithJambs ||
-          (mergedSolid.length >= 2 &&
-            mergedSolid[0].s0 <= 0.01 &&
-            mergedSolid[mergedSolid.length - 1].s1 >= 0.99);
-        if (spansBothEdges) {
+        // Door with embedded Boneca jambs: span [0..1] up to the door/jamb plane
+        if (hasMixedDoorWithJambs) {
           return {
             extGap,
             extSpanMin: 0,
@@ -3172,20 +3158,15 @@ export class VoxelWorld {
           };
         }
 
-        // Single or multiple non-spanning front pieces (parallel, pillar, fillPiece, or perpendicular 90°)
+        // Non-door partial pieces (Bonecas, pillars, fillPieces, 90° rotated pieces):
+        // ceramic goes strictly to each piece's own baseboard width [seg.s0..seg.s1] and depth extGap
         const first = mergedSolid[0];
-        let extSpanMin = first ? first.s0 : 0;
-        let extSpanMax = first ? first.s1 : 1;
+        const extSpanMin = first ? first.s0 : 0;
+        const extSpanMax = first ? first.s1 : 1;
         if (mergedSolid.length > 1) {
           for (let i = 1; i < mergedSolid.length; i++) {
             extraFloorRects.push(toLocalFloorRect(mergedSolid[i].s0, mergedSolid[i].s1, extGap));
           }
-        }
-        if (extSpanMin > 0.01 && neighborHasDoorCovering(-1, extGap)) {
-          extSpanMin = 0;
-        }
-        if (extSpanMax < 0.99 && neighborHasDoorCovering(1, extGap)) {
-          extSpanMax = 1;
         }
         return {
           extGap,
@@ -3240,20 +3221,10 @@ export class VoxelWorld {
     const cz = wz + sz;
     const info = this.getWallCollidersForCeramic(cx, wy, cz);
     if (!info.isWall || info.colliders.length === 0) {
-      // Never bleed a diagonal corner pocket square on top of an existing ceramic block (e.g. another room)
-      if (this.isCeramicAt(cx, wy, cz)) {
-        return {
-          openPocket: false,
-          isAir: false,
-          isOpening: false,
-          partialFillRect: null,
-          blockedXFaceSeg: null,
-          blockedZFaceSeg: null,
-        };
-      }
+      // Never emit a floating corner square into AIR or on top of another ceramic block
       return {
-        openPocket: true,
-        isAir: true,
+        openPocket: false,
+        isAir: !this.isCeramicAt(cx, wy, cz),
         isOpening: false,
         partialFillRect: null,
         blockedXFaceSeg: null,
@@ -3265,8 +3236,12 @@ export class VoxelWorld {
     const px1 = sx < 0 ? wx : wx + 1 + extX;
     const pz0 = sz < 0 ? wz - extZ : wz + 1;
     const pz1 = sz < 0 ? wz : wz + 1 + extZ;
+    const outerX = sx < 0 ? px0 : px1;
+    const outerZ = sz < 0 ? pz0 : pz1;
 
     let overlapsPocket = false;
+    let hasXWallBound = false;
+    let hasZWallBound = false;
     let blockedXFaceSeg: [number, number] | null = null;
     let blockedZFaceSeg: [number, number] | null = null;
     let maxAllowedX = sx < 0 ? px0 : px1;
@@ -3279,6 +3254,16 @@ export class VoxelWorld {
       const c = info.colliders[i];
       if (c.minY > wy + 0.05 || c.maxY < wy + 0.20) continue;
       const boxOpen = info.boxIsOpening[i] ?? info.isOpening;
+      if (!boxOpen) {
+        const edgeX = sx < 0 ? c.maxX : c.minX;
+        const edgeZ = sz < 0 ? c.maxZ : c.minZ;
+        if (Math.abs(edgeX - outerX) <= 0.025 && c.maxZ >= pz0 - 0.025 && c.minZ <= pz1 + 0.025) {
+          hasXWallBound = true;
+        }
+        if (Math.abs(edgeZ - outerZ) <= 0.025 && c.maxX >= px0 - 0.025 && c.minX <= px1 + 0.025) {
+          hasZWallBound = true;
+        }
+      }
       if (c.maxX > px0 + 0.02 && c.minX < px1 - 0.02 && c.maxZ > pz0 + 0.02 && c.minZ < pz1 - 0.02) {
         overlapsPocket = true;
         if (!boxOpen) {
@@ -3336,8 +3321,11 @@ export class VoxelWorld {
       }
     }
 
+    // Only fill an open corner pocket when actual wall/baseboard faces bound BOTH axes of that corner
+    const enclosedOpenPocket = !overlapsPocket && hasXWallBound && hasZWallBound;
+
     return {
-      openPocket: !overlapsPocket,
+      openPocket: enclosedOpenPocket,
       isAir: false,
       isOpening: info.isOpening,
       partialFillRect,
