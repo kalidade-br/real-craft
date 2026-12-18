@@ -16,7 +16,7 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { BLOCKS, BlockId, BlockIdType, InteractiveType } from './blocks';
-import { FURNITURE_BY_ID } from './furniture';
+import { FURNITURE_BY_ID, FurnitureSaveData } from './furniture';
 import { FurnitureManager, FurnitureRaycastHit } from './FurnitureManager';
 import { NOTE_NAMES } from './interactions';
 import {
@@ -48,8 +48,10 @@ import {
 import { TOWN_SPAWN } from './town';
 import {
   RaycastHit,
+  VoxelSnapshot,
   VoxelWorld,
   WORLD_SIZE_Y,
+  WorldSaveData,
 } from './world';
 
 export type TimeOfDay = 'day' | 'sunset' | 'night';
@@ -73,6 +75,7 @@ export interface EngineCallbacks {
   onInteractBlock?: (type: InteractiveType, bx: number, by: number, bz: number) => void;
   onBlockBroken?: (bx: number, by: number, bz: number, prevId: BlockIdType) => void;
   onToast?: (message: string) => void;
+  onHistoryChange?: (canUndo: boolean, canRedo: boolean) => void;
 }
 
 type CombinedTarget =
@@ -109,6 +112,21 @@ const FLY_SPEED = 9.5;
 const BASE_FOV = 1.02; // ~58 deg vertical FOV
 
 const BREAK_HOLD_DURATION = 1.0;
+const CHAIN_BREAK_INTERVAL = 0.14;
+const MAX_UNDO_HISTORY = 40;
+
+interface HistoryEntry {
+  beforeVoxels: VoxelSnapshot[];
+  afterVoxels: VoxelSnapshot[];
+  beforeFurniture?: FurnitureSaveData;
+  afterFurniture?: FurnitureSaveData;
+}
+
+interface ActiveUndoStroke {
+  beforeVoxels: Map<string, VoxelSnapshot>;
+  beforeFurniture?: FurnitureSaveData;
+  afterFurniture?: FurnitureSaveData;
+}
 
 export class VoxelEngine {
   private canvas: HTMLCanvasElement;
@@ -193,8 +211,16 @@ export class VoxelEngine {
   private isDraggingLook = false;
   private holdBreakTimer = 0;
   private holdDidBreak = false;
+  private chainBreakActive = false;
+  private chainBreakCooldown = 0;
   private holdSoundStep = 0;
   private lastCrackStage = -1;
+
+  // Undo / Redo edit history
+  private undoStack: HistoryEntry[] = [];
+  private redoStack: HistoryEntry[] = [];
+  private activeUndoStroke: ActiveUndoStroke | null = null;
+  private strokeGrouped = false;
 
   // Bound listeners for cleanup
   private onResizeBound: () => void;
@@ -366,6 +392,7 @@ export class VoxelEngine {
       this.cutoutMat,
       this.grassMat
     );
+    this.world.onVoxelWillChange = (wx, wy, wz) => this.captureVoxelBefore(wx, wy, wz);
     if (this.world.savedPlayer) {
       const sp = this.world.savedPlayer;
       this.pos.set(sp.x, Math.max(2, Math.min(WORLD_SIZE_Y - 1, sp.y)), sp.z);
@@ -831,12 +858,217 @@ export class VoxelEngine {
     this.flyMode = false;
     this.callbacks.onFlyModeChange?.(false);
     this.resetTouchHold();
+    this.clearHistory();
     this.callbacks.onModifiedCountChange?.(0);
     this.callbacks.onPositionChange?.(Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z));
   }
 
+  private hasPendingUndoStroke(): boolean {
+    if (!this.activeUndoStroke) return false;
+    return this.activeUndoStroke.beforeVoxels.size > 0 || this.activeUndoStroke.afterFurniture !== undefined;
+  }
+
+  private notifyHistoryChange(): void {
+    this.callbacks.onHistoryChange?.(
+      this.undoStack.length > 0 || this.hasPendingUndoStroke(),
+      this.redoStack.length > 0
+    );
+  }
+
+  private clearHistory(): void {
+    this.undoStack = [];
+    this.redoStack = [];
+    this.activeUndoStroke = null;
+    this.strokeGrouped = false;
+    this.notifyHistoryChange();
+  }
+
+  private beginUndoAction(grouped = false): void {
+    if (grouped && this.strokeGrouped && this.activeUndoStroke) {
+      return;
+    }
+    if (this.activeUndoStroke) {
+      this.commitUndoStroke();
+    }
+    this.activeUndoStroke = { beforeVoxels: new Map() };
+    this.strokeGrouped = grouped;
+  }
+
+  private captureVoxelBefore(wx: number, wy: number, wz: number): void {
+    if (!this.activeUndoStroke) return;
+    const key = `${wx},${wy},${wz}`;
+    if (!this.activeUndoStroke.beforeVoxels.has(key)) {
+      this.activeUndoStroke.beforeVoxels.set(key, this.world.captureVoxel(wx, wy, wz));
+    }
+  }
+
+  private captureFurnitureBefore(): void {
+    if (!this.activeUndoStroke) return;
+    if (this.activeUndoStroke.beforeFurniture === undefined) {
+      this.activeUndoStroke.beforeFurniture = this.furnitureManager.exportSaveData();
+    }
+  }
+
+  private captureFurnitureAfter(): void {
+    if (!this.activeUndoStroke) return;
+    this.activeUndoStroke.afterFurniture = this.furnitureManager.exportSaveData();
+  }
+
+  private finishUndoAction(): void {
+    if (this.strokeGrouped) {
+      if (this.hasPendingUndoStroke()) {
+        this.notifyHistoryChange();
+      }
+      return;
+    }
+    this.commitUndoStroke();
+  }
+
+  private commitUndoStroke(): void {
+    const stroke = this.activeUndoStroke;
+    this.activeUndoStroke = null;
+    this.strokeGrouped = false;
+    if (!stroke) return;
+
+    const beforeVoxels: VoxelSnapshot[] = [];
+    const afterVoxels: VoxelSnapshot[] = [];
+    for (const before of stroke.beforeVoxels.values()) {
+      beforeVoxels.push(before);
+      afterVoxels.push(this.world.captureVoxel(before.wx, before.wy, before.wz));
+    }
+    const hasFurnitureChange =
+      stroke.beforeFurniture !== undefined && stroke.afterFurniture !== undefined;
+
+    if (beforeVoxels.length === 0 && !hasFurnitureChange) {
+      this.notifyHistoryChange();
+      return;
+    }
+
+    const entry: HistoryEntry = {
+      beforeVoxels,
+      afterVoxels,
+      ...(hasFurnitureChange
+        ? { beforeFurniture: stroke.beforeFurniture, afterFurniture: stroke.afterFurniture }
+        : {}),
+    };
+    this.undoStack.push(entry);
+    if (this.undoStack.length > MAX_UNDO_HISTORY) {
+      this.undoStack.shift();
+    }
+    this.redoStack = [];
+    this.notifyHistoryChange();
+  }
+
+  public undo(): boolean {
+    if (this.activeUndoStroke) {
+      this.commitUndoStroke();
+    }
+    const entry = this.undoStack.pop();
+    if (!entry) return false;
+
+    if (entry.beforeVoxels.length > 0) {
+      this.world.applyVoxelSnapshots(entry.beforeVoxels);
+    }
+    if (entry.beforeFurniture) {
+      this.furnitureManager.importSaveData(entry.beforeFurniture);
+    }
+    this.redoStack.push(entry);
+    this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+    soundManager.playClick();
+    this.notifyHistoryChange();
+    const count = entry.beforeVoxels.length;
+    this.callbacks.onToast?.(count > 1 ? `Desfeito (${count} blocos)` : 'Desfeito');
+    return true;
+  }
+
+  public redo(): boolean {
+    const entry = this.redoStack.pop();
+    if (!entry) return false;
+
+    if (entry.afterVoxels.length > 0) {
+      this.world.applyVoxelSnapshots(entry.afterVoxels);
+    }
+    if (entry.afterFurniture) {
+      this.furnitureManager.importSaveData(entry.afterFurniture);
+    }
+    this.undoStack.push(entry);
+    this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+    soundManager.playClick();
+    this.notifyHistoryChange();
+    const count = entry.afterVoxels.length;
+    this.callbacks.onToast?.(count > 1 ? `Refeito (${count} blocos)` : 'Refeito');
+    return true;
+  }
+
   public saveWorld(): void {
     this.world.saveToStorage();
+  }
+
+  public capturePreviewScreenshot(maxWidth = 960): string {
+    try {
+      this.scene.render();
+      const srcW = this.canvas.width;
+      const srcH = this.canvas.height;
+      if (srcW <= 0 || srcH <= 0) return '';
+      const scale = srcW > maxWidth ? maxWidth / srcW : 1;
+      const outW = Math.max(1, Math.round(srcW * scale));
+      const outH = Math.max(1, Math.round(srcH * scale));
+      const off = document.createElement('canvas');
+      off.width = outW;
+      off.height = outH;
+      const ctx = off.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(this.canvas, 0, 0, outW, outH);
+      return off.toDataURL('image/jpeg', 0.82);
+    } catch {
+      return '';
+    }
+  }
+
+  public exportMapBackupSnapshot(): {
+    world: WorldSaveData;
+    furniture: FurnitureSaveData;
+    modifiedCount: number;
+    furnitureCount: number;
+    playerPos: { x: number; y: number; z: number };
+    previewImage: string;
+  } {
+    this.persistPlayerNow();
+    const previewImage = this.capturePreviewScreenshot(960);
+    return {
+      world: this.world.exportSaveData(),
+      furniture: this.furnitureManager.exportSaveData(),
+      modifiedCount: this.world.modifiedCount,
+      furnitureCount: this.furnitureManager.getPlacedCount(),
+      playerPos: { x: this.pos.x, y: this.pos.y, z: this.pos.z },
+      previewImage,
+    };
+  }
+
+  public importMapBackupSnapshot(worldData: WorldSaveData, furnitureData: FurnitureSaveData): void {
+    this.clearActiveTnts();
+    this.world.importSaveData(worldData);
+    this.furnitureManager.importSaveData(furnitureData);
+    const sp = this.world.savedPlayer;
+    if (sp) {
+      this.pos.set(sp.x, sp.y, sp.z);
+      this.yaw = sp.yaw;
+      this.pitch = sp.pitch;
+      this.flyMode = sp.flyMode;
+    } else {
+      this.pos.set(TOWN_SPAWN.x, TOWN_SPAWN.y, TOWN_SPAWN.z);
+      this.yaw = TOWN_SPAWN.yaw;
+      this.pitch = TOWN_SPAWN.pitch;
+      this.flyMode = false;
+    }
+    this.vel.set(0, 0, 0);
+    this.camera.position.set(this.pos.x, this.pos.y + 1.62, this.pos.z);
+    this.camera.rotation.set(this.pitch, this.yaw, 0);
+    this.callbacks.onFlyModeChange?.(this.flyMode);
+    this.resetTouchHold();
+    this.clearHistory();
+    this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+    this.callbacks.onPositionChange?.(Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z));
   }
 
   private handlePointerLockChange(): void {
@@ -948,10 +1180,13 @@ export class VoxelEngine {
   }
 
   private resetTouchHold(): void {
+    this.commitUndoStroke();
     this.activeTouchId = null;
     this.isDraggingLook = false;
     this.holdBreakTimer = 0;
     this.holdDidBreak = false;
+    this.chainBreakActive = false;
+    this.chainBreakCooldown = 0;
     this.holdSoundStep = 0;
     this.lastCrackStage = -1;
     this.crackBox.setEnabled(false);
@@ -974,6 +1209,8 @@ export class VoxelEngine {
       this.isDraggingLook = false;
       this.holdBreakTimer = 0;
       this.holdDidBreak = false;
+      this.chainBreakActive = false;
+      this.chainBreakCooldown = 0;
       this.holdSoundStep = 0;
       this.lastCrackStage = -1;
     }
@@ -986,18 +1223,19 @@ export class VoxelEngine {
     this.touchCurrX = e.clientX;
     this.touchCurrY = e.clientY;
 
-    if (!this.isDraggingLook) {
+    if (!this.isDraggingLook && !this.chainBreakActive) {
       const moved = Math.hypot(e.clientX - this.touchStartX, e.clientY - this.touchStartY);
       if (moved > 8) {
         this.isDraggingLook = true;
         this.holdBreakTimer = 0;
+        this.holdSoundStep = 0;
         this.lastCrackStage = -1;
         this.crackBox.setEnabled(false);
         this.callbacks.onBreakProgress?.(0, 0, 0);
       }
     }
 
-    if (this.isDraggingLook) {
+    if (this.isDraggingLook || this.chainBreakActive) {
       const rawDx = e.clientX - this.lastLookX;
       const rawDy = e.clientY - this.lastLookY;
       this.lastLookX = e.clientX;
@@ -1183,6 +1421,16 @@ export class VoxelEngine {
 
   private handleContextUseOrPlace(target: CombinedTarget, bypassInteract: boolean): void {
     if (target.kind === 'none') return;
+    this.beginUndoAction(false);
+    try {
+      this.handleContextUseOrPlaceInner(target, bypassInteract);
+    } finally {
+      this.finishUndoAction();
+    }
+  }
+
+  private handleContextUseOrPlaceInner(target: CombinedTarget, bypassInteract: boolean): void {
+    if (target.kind === 'none') return;
 
     // Separate Furniture Placement Mode
     if (this.heldFurnitureId) {
@@ -1195,9 +1443,11 @@ export class VoxelEngine {
         return;
       }
       if (bypassInteract && target.kind === 'furniture') {
+        this.captureFurnitureBefore();
         const updated = this.furnitureManager.rotateFurniture(target.furn.uid, Math.PI / 4);
         const def = FURNITURE_BY_ID[target.furn.furnitureId];
         if (updated && def) {
+          this.captureFurnitureAfter();
           soundManager.playChisel();
           this.callbacks.onToast?.(`${def.name} girado`);
         }
@@ -1209,6 +1459,7 @@ export class VoxelEngine {
         this.callbacks.onToast?.('Afaste-se um pouco para posicionar o móvel');
         return;
       }
+      this.captureFurnitureBefore();
       const placed = this.furnitureManager.placeFurniture(
         this.heldFurnitureId,
         placement.x,
@@ -1217,6 +1468,7 @@ export class VoxelEngine {
         placement.yaw
       );
       if (placed) {
+        this.captureFurnitureAfter();
         const def = FURNITURE_BY_ID[this.heldFurnitureId];
         soundManager.playPlace(
           def?.interactiveKind === 'stone' || def?.interactiveKind === 'water'
@@ -1231,9 +1483,11 @@ export class VoxelEngine {
     // Standard Furniture Interaction / Rotation when holding blocks
     if (target.kind === 'furniture') {
       if (this.adjustMode || bypassInteract) {
+        this.captureFurnitureBefore();
         const updated = this.furnitureManager.rotateFurniture(target.furn.uid, Math.PI / 4);
         const def = FURNITURE_BY_ID[target.furn.furnitureId];
         if (updated && def) {
+          this.captureFurnitureAfter();
           this.swingTimer = 0.85;
           soundManager.playChisel();
           this.callbacks.onToast?.(`${def.name} girado`);
@@ -1457,6 +1711,20 @@ export class VoxelEngine {
       }
 
       case 'door': {
+        if (
+          blockId === BlockId.DOOR_VENEZIANA &&
+          hit.hitX !== undefined &&
+          hit.hitY !== undefined &&
+          hit.hitZ !== undefined &&
+          this.world.isHitOnDoorPostigo(bx, by, bz, hit.hitX, hit.hitY, hit.hitZ)
+        ) {
+          const nextPostigoOpen = this.world.togglePostigo(bx, by, bz);
+          soundManager.playDoor(nextPostigoOpen);
+          this.callbacks.onToast?.(
+            nextPostigoOpen ? 'Janelinha da porta aberta' : 'Janelinha da porta fechada'
+          );
+          return true;
+        }
         const metaVal = this.world.getBlockMeta(bx, by, bz);
         const { shape, rot, open, topHalf } = unpackMeta(metaVal);
         const nextOpen = !open;
@@ -1597,27 +1865,37 @@ export class VoxelEngine {
   }
 
   private breakTarget(target: CombinedTarget): void {
-    if (target.kind === 'furniture') {
-      const def = this.furnitureManager.removeFurniture(target.furn.uid);
-      if (def) {
-        this.swingTimer = 1.0;
-        soundManager.playBreak(
-          def.interactiveKind === 'stone' || def.interactiveKind === 'water'
-            ? BlockId.STONE
-            : BlockId.PLANKS
-        );
-        this.spawnBreakParticles(
-          Math.floor(target.furn.hitX),
-          Math.floor(target.furn.hitY),
-          Math.floor(target.furn.hitZ),
-          def.accentColor
-        );
-        this.callbacks.onToast?.(`${def.name} removido`);
-      }
-      return;
+    const startedHere = !this.strokeGrouped;
+    if (startedHere) {
+      this.beginUndoAction(false);
     }
-    if (target.kind === 'voxel') {
-      this.breakBlockAtHit(target.voxel);
+    try {
+      if (target.kind === 'furniture') {
+        this.captureFurnitureBefore();
+        const def = this.furnitureManager.removeFurniture(target.furn.uid);
+        if (def) {
+          this.captureFurnitureAfter();
+          this.swingTimer = 1.0;
+          soundManager.playBreak(
+            def.interactiveKind === 'stone' || def.interactiveKind === 'water'
+              ? BlockId.STONE
+              : BlockId.PLANKS
+          );
+          this.spawnBreakParticles(
+            Math.floor(target.furn.hitX),
+            Math.floor(target.furn.hitY),
+            Math.floor(target.furn.hitZ),
+            def.accentColor
+          );
+          this.callbacks.onToast?.(`${def.name} removido`);
+        }
+        return;
+      }
+      if (target.kind === 'voxel') {
+        this.breakBlockAtHit(target.voxel);
+      }
+    } finally {
+      this.finishUndoAction();
     }
   }
 
@@ -2810,7 +3088,7 @@ export class VoxelEngine {
 
     // Raycast for targeted block or furniture (screen touch point when holding in Mobile mode, or center look ray)
     const isTouchHolding =
-      this.controlMode === 'mobile' && this.activeTouchId !== null && !this.isDraggingLook && !this.holdDidBreak;
+      this.controlMode === 'mobile' && this.activeTouchId !== null && !this.isDraggingLook;
     const target = isTouchHolding
       ? this.raycastFromScreen(this.touchCurrX, this.touchCurrY, 5.5)
       : this.raycastCombined(eyePos.x, eyePos.y, eyePos.z, lookDir.x, lookDir.y, lookDir.z, 6.2);
@@ -2913,10 +3191,24 @@ export class VoxelEngine {
       this.callbacks.onTargetChange?.(null);
     }
 
-    // Mobile 1-second hold-to-break mechanic (visual indicator starts after 0.18s so quick taps don't flicker)
+    // Mobile 1-second still hold activates near-instant continuous chain-breaking while finger stays pressed
     const canHoldBreakVoxel = target.kind === 'voxel' && Boolean(BLOCKS[target.voxel.blockId]?.breakable);
     const canHoldBreakFurniture = target.kind === 'furniture';
-    if (isTouchHolding && (canHoldBreakVoxel || canHoldBreakFurniture)) {
+    if (isTouchHolding && this.chainBreakActive) {
+      if (this.chainBreakCooldown > 0) {
+        this.chainBreakCooldown -= dt;
+      }
+      if ((canHoldBreakVoxel || canHoldBreakFurniture) && this.chainBreakCooldown <= 0) {
+        this.breakTarget(target);
+        this.chainBreakCooldown = CHAIN_BREAK_INTERVAL;
+        this.swingTimer = 0.55;
+      }
+      if (this.crackBox.isEnabled()) {
+        this.lastCrackStage = -1;
+        this.crackBox.setEnabled(false);
+        this.callbacks.onBreakProgress?.(0, 0, 0);
+      }
+    } else if (isTouchHolding && (canHoldBreakVoxel || canHoldBreakFurniture)) {
       this.holdBreakTimer += dt;
       if (this.holdBreakTimer > 0.18) {
         const progress = Math.min(1, (this.holdBreakTimer - 0.18) / (BREAK_HOLD_DURATION - 0.18));
@@ -2952,9 +3244,13 @@ export class VoxelEngine {
       }
 
       if (this.holdBreakTimer >= BREAK_HOLD_DURATION) {
+        this.beginUndoAction(true);
         this.breakTarget(target);
         this.holdBreakTimer = 0;
         this.holdDidBreak = true;
+        this.chainBreakActive = true;
+        this.chainBreakCooldown = CHAIN_BREAK_INTERVAL;
+        this.holdSoundStep = 0;
         this.lastCrackStage = -1;
         this.crackBox.setEnabled(false);
         this.callbacks.onBreakProgress?.(0, 0, 0);
@@ -2962,6 +3258,7 @@ export class VoxelEngine {
     } else {
       if (this.holdBreakTimer > 0 || this.crackBox.isEnabled()) {
         this.holdBreakTimer = 0;
+        this.holdSoundStep = 0;
         this.lastCrackStage = -1;
         this.crackBox.setEnabled(false);
         this.callbacks.onBreakProgress?.(0, 0, 0);

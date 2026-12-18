@@ -904,6 +904,60 @@ function generateTilePixels(tileIndex: number): PixelGrid {
       }
       break;
     }
+
+    case TileIndex.DOOR_WHITE_PANEL: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (x === 0 || x === 15) g[y][x] = '#a1bac5';
+          else g[y][x] = rand() < 0.2 ? '#a9c3cf' : '#b4cdd8';
+        }
+      }
+      break;
+    }
+
+    case TileIndex.DOOR_WHITE_FRAME: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (x === 0 || y === 0) g[y][x] = '#bfd6e0';
+          else if (x === 15 || y === 15) g[y][x] = '#9bb5c1';
+          else g[y][x] = rand() < 0.25 ? '#a9c3cf' : '#b4cdd8';
+        }
+      }
+      break;
+    }
+
+    case TileIndex.DOOR_VENEZIANA_WHITE: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (x === 0 || y === 0) g[y][x] = '#c2d8e1';
+          else if (x === 15 || y === 15) g[y][x] = '#9bb5c1';
+          else g[y][x] = rand() < 0.2 ? '#a9c3cf' : '#b2cdd8';
+        }
+      }
+      break;
+    }
+
+    case TileIndex.DOOR_VENEZIANA_LOUVER: {
+      for (let y = 0; y < 16; y++) {
+        const slat = y % 2;
+        for (let x = 0; x < 16; x++) {
+          if (x === 0 || x === 15) g[y][x] = '#96b1bd';
+          else g[y][x] = slat === 0 ? '#b7d1dc' : '#6f8994';
+        }
+      }
+      break;
+    }
+
+    case TileIndex.DOOR_VENEZIANA_METAL: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (x === 1 || y === 1) g[y][x] = '#d8dde2';
+          else if (x === 14 || y === 14) g[y][x] = '#7b8289';
+          else g[y][x] = rand() < 0.25 ? '#aeb4ba' : '#c0c5ca';
+        }
+      }
+      break;
+    }
   }
 
   return g;
@@ -931,6 +985,11 @@ let realisticAsphaltCanvas: HTMLCanvasElement | null = null;
 let realisticRoadWhiteCanvas: HTMLCanvasElement | null = null;
 let realisticRoadYellowCanvas: HTMLCanvasElement | null = null;
 let realisticIronMetalCanvas: HTMLCanvasElement | null = null;
+let realisticDoorWhitePanelCanvas: HTMLCanvasElement | null = null;
+let realisticDoorWhiteFrameCanvas: HTMLCanvasElement | null = null;
+let realisticDoorVenezianaWhiteCanvas: HTMLCanvasElement | null = null;
+let realisticDoorVenezianaLouverCanvas: HTMLCanvasElement | null = null;
+let realisticDoorVenezianaMetalCanvas: HTMLCanvasElement | null = null;
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
@@ -2601,6 +2660,176 @@ function getRealisticIronMetalCanvas(): HTMLCanvasElement | null {
   return canvas;
 }
 
+function getRealisticDoorWhitePanelCanvas(): HTMLCanvasElement | null {
+  if (realisticDoorWhitePanelCanvas) return realisticDoorWhitePanelCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      // Smooth satin-matte painted door leaf with barely-perceptible roller sheen & vertical micro-grain
+      const sheen = pFbm(x, y, 2, 2, size, 2, 8101);
+      const micro = pSmoothNoise(x, y, 3, 28, size, 8117);
+      const grain = pHash(x, y, size, size, 8129);
+      const edgeBevel =
+        x < 4 || x >= size - 4 ? -7 : y < 4 || y >= size - 4 ? -4 : 0;
+      const tone = (sheen - 0.5) * 7 + (micro - 0.5) * 2.6 + (grain - 0.5) * 1.4 + edgeBevel;
+      d[idx] = clampByte(178 + tone);
+      d[idx + 1] = clampByte(205 + tone);
+      d[idx + 2] = clampByte(216 + tone);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticDoorWhitePanelCanvas = canvas;
+  return canvas;
+}
+
+function getRealisticDoorWhiteFrameCanvas(): HTMLCanvasElement | null {
+  if (realisticDoorWhiteFrameCanvas) return realisticDoorWhiteFrameCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      // Smooth satin casing (batente) in the exact same pale ice-blue color as the door leaf
+      const coat = pFbm(x, y, 3, 6, size, 2, 8209);
+      const brush = pSmoothNoise(x, y, 2, 22, size, 8221);
+      const edgeHighlight = x < 8 || y < 8 ? 6 : x > size - 8 || y > size - 8 ? -6 : 0;
+      const tone = (coat - 0.5) * 6 + (brush - 0.5) * 2.5 + edgeHighlight;
+      d[idx] = clampByte(178 + tone);
+      d[idx + 1] = clampByte(205 + tone);
+      d[idx + 2] = clampByte(216 + tone);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticDoorWhiteFrameCanvas = canvas;
+  return canvas;
+}
+
+function getRealisticDoorVenezianaWhiteCanvas(): HTMLCanvasElement | null {
+  if (realisticDoorVenezianaWhiteCanvas) return realisticDoorVenezianaWhiteCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      // Satin painted door wood in the exact same pale greenish-blue tone as the other door
+      const sheen = pFbm(x, y, 3, 4, size, 2, 8311);
+      const micro = pSmoothNoise(x, y, 3, 28, size, 8329);
+      const grain = pHash(x, y, size, size, 8353);
+      const edgeBevel = x < 5 || y < 5 ? 6 : x >= size - 5 || y >= size - 5 ? -9 : 0;
+      const tone = (sheen - 0.5) * 6 + (micro - 0.5) * 2.5 + (grain - 0.5) * 1.4 + edgeBevel;
+      d[idx] = clampByte(178 + tone);
+      d[idx + 1] = clampByte(205 + tone);
+      d[idx + 2] = clampByte(216 + tone);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticDoorVenezianaWhiteCanvas = canvas;
+  return canvas;
+}
+
+function getRealisticDoorVenezianaLouverCanvas(): HTMLCanvasElement | null {
+  if (realisticDoorVenezianaLouverCanvas) return realisticDoorVenezianaLouverCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  const slatPeriod = 12; // 16 crisp horizontal veneziana slats across the panel
+  for (let y = 0; y < size; y++) {
+    const sy = y % slatPeriod;
+    const u = sy / slatPeriod; // 0..1 across one louver blade
+    // Slatted 3D shading matching the pale greenish-blue door tone
+    let slatFactor = 1.0;
+    if (u < 0.18) slatFactor = 1.06;
+    else if (u < 0.52) slatFactor = 0.98 - (u - 0.18) * 0.58;
+    else if (u < 0.72) slatFactor = 0.74 - (u - 0.52) * 0.72;
+    else slatFactor = 0.56 + (u - 0.72) * 0.25;
+
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const sideEdge = x < 6 || x >= size - 6 ? -18 : 0;
+      const micro = (pSmoothNoise(x, y, 4, 8, size, 8419) - 0.5) * 6;
+      d[idx] = clampByte(178 * slatFactor + sideEdge + micro);
+      d[idx + 1] = clampByte(205 * slatFactor + sideEdge + micro);
+      d[idx + 2] = clampByte(216 * slatFactor + sideEdge + micro);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticDoorVenezianaLouverCanvas = canvas;
+  return canvas;
+}
+
+function getRealisticDoorVenezianaMetalCanvas(): HTMLCanvasElement | null {
+  if (realisticDoorVenezianaMetalCanvas) return realisticDoorVenezianaMetalCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      // Brushed silver/satin chrome hardware
+      const brush = pSmoothNoise(x, y, 3, 28, size, 8501);
+      const sheen = pFbm(x, y, 4, 4, size, 2, 8513);
+      const edgeHighlight = x < 10 || y < 10 ? 18 : x > size - 10 || y > size - 10 ? -18 : 0;
+      const base = 186 + (brush - 0.5) * 14 + (sheen - 0.5) * 16 + edgeHighlight;
+      d[idx] = clampByte(base);
+      d[idx + 1] = clampByte(base + 2);
+      d[idx + 2] = clampByte(base + 5);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticDoorVenezianaMetalCanvas = canvas;
+  return canvas;
+}
+
 function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
   switch (tileIdx) {
     case TileIndex.BRICKS:
@@ -2645,6 +2874,16 @@ function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
       return getRealisticRoadPaintCanvas(true);
     case TileIndex.IRON_METAL:
       return getRealisticIronMetalCanvas();
+    case TileIndex.DOOR_WHITE_PANEL:
+      return getRealisticDoorWhitePanelCanvas();
+    case TileIndex.DOOR_WHITE_FRAME:
+      return getRealisticDoorWhiteFrameCanvas();
+    case TileIndex.DOOR_VENEZIANA_WHITE:
+      return getRealisticDoorVenezianaWhiteCanvas();
+    case TileIndex.DOOR_VENEZIANA_LOUVER:
+      return getRealisticDoorVenezianaLouverCanvas();
+    case TileIndex.DOOR_VENEZIANA_METAL:
+      return getRealisticDoorVenezianaMetalCanvas();
     default:
       return null;
   }
@@ -2889,6 +3128,125 @@ export function getBlockPreviewUrl(blockId: BlockIdType): string {
     // Metallic handle
     ctx.fillStyle = isModern ? '#e2e8f0' : '#facc15';
     ctx.fillRect(39, 30, 5, 3);
+    const url = canvas.toDataURL();
+    previewUrlCache.set(blockId, url);
+    return url;
+  }
+
+  if (blockId === BlockId.DOOR_WHITE) {
+    // Matching pale ice-blue casing (batente) with subtle bevel edge
+    ctx.fillStyle = '#9bb5c1';
+    ctx.fillRect(15, 5, 34, 54);
+    ctx.fillStyle = '#b2cdd8';
+    ctx.fillRect(16, 6, 32, 53);
+    // Subtle dark reveal gap around leaf
+    ctx.fillStyle = '#6f8994';
+    ctx.fillRect(19, 8, 26, 51);
+    // Smooth flat pale ice-blue door leaf (no glass, no panels)
+    ctx.fillStyle = '#b2cdd8';
+    ctx.fillRect(20, 9, 24, 50);
+    // Very subtle satin sheen gradient
+    ctx.fillStyle = 'rgba(220,240,248,0.45)';
+    ctx.fillRect(20, 9, 7, 50);
+    // Dark graphite vertical escutcheon plate
+    ctx.fillStyle = '#1f242b';
+    ctx.fillRect(39, 29, 2.5, 11);
+    // Upper lever handle
+    ctx.fillRect(35, 32, 6, 2.2);
+    // Lower keyhole / privacy thumb-turn
+    ctx.fillRect(36.5, 36.5, 4.5, 1.8);
+    const url = canvas.toDataURL();
+    previewUrlCache.set(blockId, url);
+    return url;
+  }
+
+  if (blockId === BlockId.DOOR_VENEZIANA) {
+    // Full outer pale greenish-blue frame matching the other door with left & right veneziana sidelights
+    ctx.fillStyle = '#8faab6';
+    ctx.fillRect(4, 3, 56, 58);
+    ctx.fillStyle = '#b2cdd8';
+    ctx.fillRect(5, 4, 54, 56);
+
+    // Draw slim louvered sidelights so the main door leaf looks wider & bigger
+    const drawSide = (sx: number) => {
+      // Upper louver vent
+      ctx.fillStyle = '#6f8994';
+      ctx.fillRect(sx, 7, 7, 13);
+      ctx.fillStyle = '#b8d2dd';
+      for (let ly = 8; ly < 20; ly += 2) ctx.fillRect(sx + 0.5, ly, 6, 1);
+      // Middle flat panel
+      ctx.fillStyle = '#99b4c0';
+      ctx.fillRect(sx, 22, 7, 10);
+      ctx.fillStyle = '#bcd5df';
+      ctx.fillRect(sx + 1, 23, 5, 8);
+      // Lower louver vent
+      ctx.fillStyle = '#6f8994';
+      ctx.fillRect(sx, 34, 7, 15);
+      ctx.fillStyle = '#b8d2dd';
+      for (let ly = 35; ly < 49; ly += 2) ctx.fillRect(sx + 0.5, ly, 6, 1);
+      // Bottom solid panel
+      ctx.fillStyle = '#99b4c0';
+      ctx.fillRect(sx, 51, 7, 6);
+      ctx.fillStyle = '#bcd5df';
+      ctx.fillRect(sx + 1, 52, 5, 4);
+    };
+    drawSide(7);
+    drawSide(50);
+
+    // Door leaf reveal shadow
+    ctx.fillStyle = '#718b96';
+    ctx.fillRect(15.5, 5.5, 33, 54);
+    // Larger main door leaf in matching pale greenish-blue
+    ctx.fillStyle = '#b2cdd8';
+    ctx.fillRect(16, 6, 32, 53);
+
+    // Top 3 recessed vertical almofadas
+    for (let i = 0; i < 3; i++) {
+      const px = 18.5 + i * 9.5;
+      ctx.fillStyle = '#92adb8';
+      ctx.fillRect(px, 8.5, 7.5, 17);
+      ctx.fillStyle = '#abc7d3';
+      ctx.fillRect(px + 1, 9.5, 5.5, 15);
+    }
+    // Raised center hinged postigo shutter window
+    ctx.fillStyle = '#5c7580';
+    ctx.fillRect(28.5, 9, 8.2, 16.5);
+    ctx.fillStyle = '#bed7e1';
+    ctx.fillRect(27.8, 8.5, 8, 16);
+    ctx.fillStyle = '#93aeb9';
+    ctx.fillRect(29.2, 10, 5.2, 13);
+    ctx.fillStyle = '#b2cdd8';
+    ctx.fillRect(29.9, 10.7, 3.8, 11.6);
+    // Postigo tiny silver hinges & latch
+    ctx.fillStyle = '#b4bac0';
+    ctx.fillRect(27.5, 11, 1, 2);
+    ctx.fillRect(27.5, 20, 1, 2);
+    ctx.fillRect(35, 16.5, 2, 1);
+
+    // Wide middle recessed horizontal panel band
+    ctx.fillStyle = '#92adb8';
+    ctx.fillRect(18.5, 28, 27, 8);
+    ctx.fillStyle = '#acc7d3';
+    ctx.fillRect(19.5, 29, 25, 6);
+
+    // Bottom 3 tall recessed vertical almofadas
+    for (let i = 0; i < 3; i++) {
+      const px = 18.5 + i * 9.5;
+      ctx.fillStyle = '#92adb8';
+      ctx.fillRect(px, 39, 7.5, 17.5);
+      ctx.fillStyle = '#abc7d3';
+      ctx.fillRect(px + 1, 40, 5.5, 15.5);
+    }
+
+    // Ornate silver escutcheon lock plate + lever + keyhole
+    ctx.fillStyle = '#8b9299';
+    ctx.fillRect(43.5, 28.5, 3, 9.5);
+    ctx.fillStyle = '#cbd0d5';
+    ctx.fillRect(43.9, 29.5, 2.2, 7.5);
+    ctx.fillStyle = '#62686f';
+    ctx.fillRect(41.5, 31.2, 4, 1.5);
+    ctx.fillRect(44.7, 34.5, 1, 1.8);
+
     const url = canvas.toDataURL();
     previewUrlCache.set(blockId, url);
     return url;

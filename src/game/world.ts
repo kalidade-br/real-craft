@@ -18,6 +18,7 @@ import {
   getBonecaLocalBoxes,
   getDoorBoundsForAlignment,
   getLocalColliders,
+  getVenezianaDoorLayout,
   inverseRotateLocalPoint,
   MeshBuffers,
   NibSide,
@@ -74,6 +75,44 @@ export interface RaycastHit {
   hitZ?: number;
 }
 
+export interface VoxelSnapshot {
+  wx: number;
+  wy: number;
+  wz: number;
+  id: BlockIdType;
+  meta: number;
+  faceFinishes?: BlockFaceFinishes;
+  fillPieces?: VoxelFillPiece[];
+  underCeramic?: BlockIdType;
+  postigoOpen?: boolean;
+}
+
+const ALL_FACE_DIRS: readonly FaceDirection[] = [0, 1, 2, 3, 4, 5];
+
+function cloneFaceFinishes(ff: BlockFaceFinishes | undefined): BlockFaceFinishes | undefined {
+  if (!ff) return undefined;
+  const out: BlockFaceFinishes = {};
+  for (const k of ALL_FACE_DIRS) {
+    const v = ff[k];
+    if (v) out[k] = { ...v };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function cloneFillPieces(list: VoxelFillPiece[] | undefined): VoxelFillPiece[] | undefined {
+  if (!list || list.length === 0) return undefined;
+  return list.map((p) => ({
+    blockId: p.blockId,
+    minX: p.minX,
+    minY: p.minY,
+    minZ: p.minZ,
+    maxX: p.maxX,
+    maxY: p.maxY,
+    maxZ: p.maxZ,
+    ...(p.faceFinishes ? { faceFinishes: cloneFaceFinishes(p.faceFinishes) } : {}),
+  }));
+}
+
 export interface SavedPlayerState {
   x: number;
   y: number;
@@ -81,6 +120,17 @@ export interface SavedPlayerState {
   yaw: number;
   pitch: number;
   flyMode: boolean;
+}
+
+export interface WorldSaveData {
+  seed?: number;
+  deltas?: Record<string, number>;
+  metaDeltas?: Record<string, number>;
+  faceFinishes?: Record<string, BlockFaceFinishes>;
+  fillPieces?: Record<string, VoxelFillPiece[]>;
+  underCeramics?: Record<string, number>;
+  openPostigos?: string[];
+  player?: SavedPlayerState | null;
 }
 
 interface ChunkData {
@@ -310,6 +360,7 @@ export class VoxelWorld {
   private faceFinishes = new Map<string, BlockFaceFinishes>();
   private fillPieces = new Map<string, VoxelFillPiece[]>();
   private underCeramics = new Map<string, BlockIdType>();
+  private openPostigos = new Set<string>();
   private chunkDeltaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in deltas
   private chunkMetaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in metaDeltas
   private scene: Scene;
@@ -322,6 +373,7 @@ export class VoxelWorld {
   public seed: number;
   public modifiedCount = 0;
   public savedPlayer: SavedPlayerState | null = null;
+  public onVoxelWillChange: ((wx: number, wy: number, wz: number) => void) | null = null;
   private pendingPlayerState: SavedPlayerState | null = null;
 
   constructor(
@@ -1081,11 +1133,14 @@ export class VoxelWorld {
     wz: number,
     rot: BlockRotation,
     topHalf: boolean,
-    alignment: WallAlignment
+    alignment: WallAlignment,
+    doorBlockId?: BlockIdType
   ): { extLeft: number; extRight: number } {
     const bottomY = topHalf && wy > 0 ? wy - 1 : wy;
     const topY = bottomY + 1;
     const { z0, z1 } = getDoorBoundsForAlignment(alignment);
+    const allowAnyThinBlock = doorBlockId === BlockId.DOOR_VENEZIANA;
+    const maxGap = allowAnyThinBlock ? 0.95 : 0.9;
 
     const measureSideGap = (sideDir: -1 | 1): number => {
       const [dx, , dz] = rotateLocalDir(sideDir, 0, 0, rot);
@@ -1094,29 +1149,56 @@ export class VoxelWorld {
       const nx = wx + stepX;
       const nz = wz + stepZ;
 
-      const measureAtY = (cy: number): { isBoneca: boolean; isAir: boolean; gap: number } => {
-        if (!this.inYBounds(cy)) return { isBoneca: false, isAir: true, gap: 0 };
+      const measureAtY = (cy: number): { isFrameHost: boolean; isAir: boolean; gap: number } => {
+        if (!this.inYBounds(cy)) return { isFrameHost: false, isAir: true, gap: 0 };
         const st = this.getBlockState(nx, cy, nz);
-        if (st.id === BlockId.AIR) {
-          return { isBoneca: false, isAir: true, gap: 0 };
+        if (st.id === BlockId.AIR || (allowAnyThinBlock && BLOCKS[st.id]?.specialShape === 'ceramic')) {
+          return { isFrameHost: false, isAir: true, gap: 0 };
         }
-        if (st.shape !== BlockShape.BONECA) {
-          return { isBoneca: false, isAir: false, gap: 0 };
+        const sDef = BLOCKS[st.id];
+        const isBoneca = st.shape === BlockShape.BONECA;
+        const isThinBlock =
+          allowAnyThinBlock &&
+          sDef.solid &&
+          !sDef.specialShape &&
+          st.shape !== BlockShape.FULL &&
+          st.shape !== BlockShape.RAMP &&
+          st.shape !== BlockShape.CORNER_RAMP &&
+          st.shape !== BlockShape.THIN_RAMP &&
+          st.shape !== BlockShape.ROOF_TIMBER &&
+          st.shape !== BlockShape.ROOF_RIDGE;
+
+        if (!isBoneca && !isThinBlock) {
+          return { isFrameHost: false, isAir: false, gap: 0 };
         }
-        const bAlign = this.getWallAlignmentForOpening(nx, cy, nz, st.rot, false, false);
-        const bBoxes = getBonecaLocalBoxes(st.rot, bAlign, st.nibSide, st.nibSize);
+
+        let hostBoxes: AABB[];
+        if (isBoneca) {
+          const bAlign = this.getWallAlignmentForOpening(nx, cy, nz, st.rot, false, false);
+          hostBoxes = getBonecaLocalBoxes(st.rot, bAlign, st.nibSide, st.nibSize);
+        } else if (st.shape === BlockShape.WALL_CENTER) {
+          const conn = this.getWallCenterConnections(nx, cy, nz, st.rot);
+          hostBoxes = [{ minX: 0.37, minY: 0, minZ: 0.37, maxX: 0.63, maxY: 1, maxZ: 0.63 }];
+          if (conn.posX) hostBoxes.push({ minX: 0.63, minY: 0, minZ: 0.37, maxX: 1, maxY: 1, maxZ: 0.63 });
+          if (conn.negX) hostBoxes.push({ minX: 0, minY: 0, minZ: 0.37, maxX: 0.37, maxY: 1, maxZ: 0.63 });
+          if (conn.posZ) hostBoxes.push({ minX: 0.37, minY: 0, minZ: 0.63, maxX: 0.63, maxY: 1, maxZ: 1 });
+          if (conn.negZ) hostBoxes.push({ minX: 0.37, minY: 0, minZ: 0, maxX: 0.63, maxY: 1, maxZ: 0.37 });
+        } else {
+          hostBoxes = getLocalColliders(st.shape, st.rot);
+        }
+
         let touchesDoorPlane = false;
         let minLocalX = Infinity;
         let maxLocalX = -Infinity;
 
-        for (const b of bBoxes) {
+        for (const b of hostBoxes) {
           const [lx1, , lz1] = inverseRotateLocalPoint(stepX + b.minX, 0, stepZ + b.minZ, rot);
           const [lx2, , lz2] = inverseRotateLocalPoint(stepX + b.maxX, 0, stepZ + b.maxZ, rot);
           const bx0 = Math.min(lx1, lx2);
           const bx1 = Math.max(lx1, lx2);
           const bz0 = Math.min(lz1, lz2);
           const bz1 = Math.max(lz1, lz2);
-          if (bz1 >= z0 - 0.05 && bz0 <= z1 + 0.05) {
+          if (bz1 >= z0 - 0.14 && bz0 <= z1 + 0.14) {
             touchesDoorPlane = true;
             if (bx0 < minLocalX) minLocalX = bx0;
             if (bx1 > maxLocalX) maxLocalX = bx1;
@@ -1124,17 +1206,17 @@ export class VoxelWorld {
         }
 
         if (!touchesDoorPlane) {
-          return { isBoneca: true, isAir: false, gap: 0 };
+          return { isFrameHost: true, isAir: false, gap: 0 };
         }
 
         let gap = 0;
         if (sideDir === -1) {
           if (maxLocalX < -0.01) {
-            gap = Math.min(0.9, -maxLocalX);
+            gap = Math.min(maxGap, -maxLocalX);
           }
         } else {
           if (minLocalX > 1.01) {
-            gap = Math.min(0.9, minLocalX - 1.0);
+            gap = Math.min(maxGap, minLocalX - 1.0);
           }
         }
 
@@ -1157,20 +1239,24 @@ export class VoxelWorld {
           }
         }
 
-        return { isBoneca: true, isAir: false, gap: gap > 0.01 ? gap : 0 };
+        return { isFrameHost: true, isAir: false, gap: gap > 0.01 ? gap : 0 };
       };
 
       const bot = measureAtY(bottomY);
       const top = measureAtY(topY);
 
-      if (bot.isBoneca && top.isBoneca) {
+      if (bot.isFrameHost && top.isFrameHost) {
         return Math.min(bot.gap, top.gap);
       }
-      if (bot.isBoneca && top.isAir) {
+      if (bot.isFrameHost && top.isAir) {
         return bot.gap;
       }
-      if (top.isBoneca && bot.isAir) {
+      if (top.isFrameHost && bot.isAir) {
         return top.gap;
+      }
+      if (allowAnyThinBlock && bot.isAir && top.isAir) {
+        // Default 0.50 half-block sidelight on each open side (0.5 | 1.0 | 0.5 total 2-block width)
+        return 0.5;
       }
       return 0;
     };
@@ -1187,8 +1273,9 @@ export class VoxelWorld {
     wz: number,
     rot: BlockRotation,
     topHalf: boolean,
-    alignment: WallAlignment
-  ): { extLeft: number; extRight: number; xStart: number; xEnd: number } {
+    alignment: WallAlignment,
+    blockId?: BlockIdType
+  ): { extLeft: number; extRight: number; xStart: number; xEnd: number; isVeneziana?: boolean } {
     const { z0, z1 } = getDoorBoundsForAlignment(alignment);
     const bottomY = topHalf && wy > 0 ? wy - 1 : wy;
     const topY = bottomY + 1;
@@ -1214,7 +1301,7 @@ export class VoxelWorld {
       }
     }
 
-    const rawExt = this.getDoorExtensionForBonecas(wx, wy, wz, rot, topHalf, alignment);
+    const rawExt = this.getDoorExtensionForBonecas(wx, wy, wz, rot, topHalf, alignment, blockId);
     const extLeft = insetLeft > 0.01 ? 0 : rawExt.extLeft;
     const extRight = insetRight > 0.01 ? 0 : rawExt.extRight;
     let xStart = insetLeft > 0.01 ? insetLeft : -extLeft;
@@ -1224,7 +1311,7 @@ export class VoxelWorld {
       xStart = mid - 0.07;
       xEnd = mid + 0.07;
     }
-    return { extLeft, extRight, xStart, xEnd };
+    return { extLeft, extRight, xStart, xEnd, isVeneziana: blockId === BlockId.DOOR_VENEZIANA };
   }
 
   public getBaseColliders(wx: number, wy: number, wz: number): AABB[] {
@@ -1278,7 +1365,7 @@ export class VoxelWorld {
       );
       const doorExt =
         def.specialShape === 'door'
-          ? this.getDoorSpanBounds(wx, wy, wz, rot, topHalf, wallAlignment)
+          ? this.getDoorSpanBounds(wx, wy, wz, rot, topHalf, wallAlignment, id)
           : undefined;
       const locals = getLocalColliders(shape, rot, def.specialShape, open, wallAlignment, 'left', 2, doorExt);
       return locals.map((b) => ({
@@ -1388,6 +1475,7 @@ export class VoxelWorld {
     const chunk = this.getOrCreateChunk(cx, cz);
     const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
     const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    this.onVoxelWillChange?.(wx, wy, wz);
     this.underCeramics.set(bKey, ceramicId);
     this.modifiedCount =
       this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
@@ -1428,6 +1516,7 @@ export class VoxelWorld {
       maxZ,
       ...(piece.faceFinishes ? { faceFinishes: { ...piece.faceFinishes } } : {}),
     };
+    this.onVoxelWillChange?.(wx, wy, wz);
     const list = [...(this.fillPieces.get(bKey) ?? []), entry];
     this.fillPieces.set(bKey, list);
     this.modifiedCount =
@@ -1490,6 +1579,7 @@ export class VoxelWorld {
     const hitIdx = this.findFillPieceIndexAtPoint(wx, wy, wz, hitX, hitY, hitZ, nx, ny, nz);
     if (hitIdx === -1) return null;
 
+    this.onVoxelWillChange?.(wx, wy, wz);
     const removed = fills[hitIdx];
     const next = fills.filter((_, idx) => idx !== hitIdx);
     if (next.length === 0) {
@@ -1561,6 +1651,13 @@ export class VoxelWorld {
     if (current === id && currentMeta === metaVal) return false;
     if (id === BlockId.AIR && !BLOCKS[current].breakable) return false;
 
+    this.onVoxelWillChange?.(wx, wy, wz);
+    if ((id === BlockId.AIR || id !== BlockId.DOOR_VENEZIANA) && wy > 0) {
+      if (this.openPostigos.has(this.blockKey(wx, wy - 1, wz))) {
+        this.onVoxelWillChange?.(wx, wy - 1, wz);
+      }
+    }
+
     const finalMeta = id === BlockId.AIR ? 0 : metaVal;
     chunk.blocks[idx] = id;
     chunk.meta[idx] = finalMeta;
@@ -1587,6 +1684,10 @@ export class VoxelWorld {
     ) {
       this.underCeramics.delete(bKey);
     }
+    if (id === BlockId.AIR || id !== BlockId.DOOR_VENEZIANA) {
+      this.openPostigos.delete(bKey);
+      this.openPostigos.delete(this.blockKey(wx, wy - 1, wz));
+    }
     this.recordMetaDelta(chunk, wx, wy, wz, finalMeta);
     this.modifiedCount =
       this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
@@ -1594,6 +1695,81 @@ export class VoxelWorld {
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
     return true;
+  }
+
+  public isPostigoOpen(wx: number, wy: number, wz: number): boolean {
+    const st = this.getBlockState(wx, wy, wz);
+    if (st.id !== BlockId.DOOR_VENEZIANA) return false;
+    const bottomY = st.topHalf && wy > 0 ? wy - 1 : wy;
+    return this.openPostigos.has(this.blockKey(wx, bottomY, wz));
+  }
+
+  public togglePostigo(wx: number, wy: number, wz: number): boolean {
+    const st = this.getBlockState(wx, wy, wz);
+    if (st.id !== BlockId.DOOR_VENEZIANA) return false;
+    const bottomY = st.topHalf && wy > 0 ? wy - 1 : wy;
+    const bKey = this.blockKey(wx, bottomY, wz);
+    const nextOpen = !this.openPostigos.has(bKey);
+    this.onVoxelWillChange?.(wx, bottomY, wz);
+    if (nextOpen) {
+      this.openPostigos.add(bKey);
+    } else {
+      this.openPostigos.delete(bKey);
+    }
+    const cx = Math.floor(wx / CHUNK_SIZE);
+    const cz = Math.floor(wz / CHUNK_SIZE);
+    const chunk = this.chunks.get(this.chunkKey(cx, cz));
+    if (chunk) {
+      const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+      const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+      this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
+    }
+    this.scheduleSave();
+    return nextOpen;
+  }
+
+  public isHitOnDoorPostigo(
+    wx: number,
+    wy: number,
+    wz: number,
+    hitX: number,
+    hitY: number,
+    hitZ: number
+  ): boolean {
+    const st = this.getBlockState(wx, wy, wz);
+    if (st.id !== BlockId.DOOR_VENEZIANA || !st.topHalf) return false;
+    const alignment = this.getWallAlignmentForOpening(wx, wy, wz, st.rot, true, true);
+    const { z0, z1, flipSwing } = getDoorBoundsForAlignment(alignment);
+    const span = this.getDoorSpanBounds(wx, wy, wz, st.rot, true, alignment, st.id);
+    const lay = getVenezianaDoorLayout(span.xStart, span.xEnd, span.extLeft, span.extRight);
+
+    const stileW = Math.min(0.095, lay.leafW * 0.14);
+    const innerMulW = Math.min(0.048, lay.leafW * 0.068);
+    const innerW = Math.max(0.06, lay.leafW - stileW * 2);
+    const bayW = (innerW - innerMulW * 2) / 3;
+    if (bayW <= 0.03) return false;
+
+    const m1 = lay.leafStart + stileW + bayW;
+    const m2 = m1 + innerMulW + bayW;
+    const px0 = m1 + innerMulW - 0.02;
+    const px1 = m2 + 0.02;
+    const py0 = 0.08;
+    const py1 = 0.82;
+
+    const localY = hitY - wy;
+    if (localY < py0 || localY > py1) return false;
+
+    const [lx, , lz] = inverseRotateLocalPoint(hitX - wx, localY, hitZ - wz, st.rot);
+
+    if (!st.open) {
+      return lx >= px0 - 0.03 && lx <= px1 + 0.03;
+    }
+
+    // When main door is open, check the postigo region on the swung door leaf
+    const leafCoordX = !flipSwing
+      ? lay.leafStart + (lz - (z0 + 0.02))
+      : lay.leafStart + ((z1 - 0.02) - lz);
+    return leafCoordX >= px0 - 0.03 && leafCoordX <= px1 + 0.03;
   }
 
   public setBlockMetaAndUpdate(wx: number, wy: number, wz: number, metaVal: number): boolean {
@@ -1607,6 +1783,7 @@ export class VoxelWorld {
     if (chunk.blocks[idx] === BlockId.AIR) return false;
     if (chunk.meta[idx] === metaVal) return false;
 
+    this.onVoxelWillChange?.(wx, wy, wz);
     chunk.meta[idx] = metaVal;
     this.recordMetaDelta(chunk, wx, wy, wz, metaVal);
     this.modifiedCount =
@@ -1615,6 +1792,111 @@ export class VoxelWorld {
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
     return true;
+  }
+
+  public captureVoxel(wx: number, wy: number, wz: number): VoxelSnapshot {
+    if (wy < 0 || wy >= WORLD_SIZE_Y) {
+      return { wx, wy, wz, id: BlockId.AIR, meta: 0 };
+    }
+    const cx = Math.floor(wx / CHUNK_SIZE);
+    const cz = Math.floor(wz / CHUNK_SIZE);
+    const chunk = this.getOrCreateChunk(cx, cz);
+    const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const idx = this.localIdx(lx, wy, lz);
+    const id = chunk.blocks[idx] as BlockIdType;
+    const meta = chunk.meta[idx] ?? 0;
+    const bKey = this.blockKey(wx, wy, wz);
+    const ff = cloneFaceFinishes(this.getEffectiveFaceFinishes(wx, wy, wz));
+    const fills = cloneFillPieces(this.fillPieces.get(bKey));
+    const underCeramic = this.underCeramics.get(bKey);
+    const postigoOpen = this.openPostigos.has(bKey);
+    return {
+      wx,
+      wy,
+      wz,
+      id,
+      meta,
+      ...(ff ? { faceFinishes: ff } : {}),
+      ...(fills ? { fillPieces: fills } : {}),
+      ...(underCeramic !== undefined ? { underCeramic } : {}),
+      ...(postigoOpen ? { postigoOpen: true } : {}),
+    };
+  }
+
+  public applyVoxelSnapshots(snaps: VoxelSnapshot[]): void {
+    if (snaps.length === 0) return;
+    const dirtyChunks = new Map<string, ChunkData>();
+    const markDirty = (cx: number, cz: number) => {
+      const key = this.chunkKey(cx, cz);
+      if (dirtyChunks.has(key)) return;
+      const c = this.chunks.get(key);
+      if (c) dirtyChunks.set(key, c);
+    };
+
+    for (const snap of snaps) {
+      const { wx, wy, wz, id } = snap;
+      if (wy < 0 || wy >= WORLD_SIZE_Y) continue;
+      const cx = Math.floor(wx / CHUNK_SIZE);
+      const cz = Math.floor(wz / CHUNK_SIZE);
+      const chunk = this.getOrCreateChunk(cx, cz);
+      const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+      const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+      const idx = this.localIdx(lx, wy, lz);
+      const finalMeta = id === BlockId.AIR ? 0 : snap.meta;
+
+      chunk.blocks[idx] = id;
+      chunk.meta[idx] = finalMeta;
+
+      const bKey = this.blockKey(wx, wy, wz);
+      if (!this.deltas.has(bKey)) {
+        const list = this.chunkDeltaIndex.get(chunk.key) ?? [];
+        list.push(bKey);
+        this.chunkDeltaIndex.set(chunk.key, list);
+      }
+      this.deltas.set(bKey, id);
+      this.recordMetaDelta(chunk, wx, wy, wz, finalMeta);
+
+      const ff = cloneFaceFinishes(snap.faceFinishes);
+      if (ff && id !== BlockId.AIR) {
+        this.faceFinishes.set(bKey, ff);
+      } else {
+        this.faceFinishes.delete(bKey);
+      }
+
+      const fills = cloneFillPieces(snap.fillPieces);
+      if (fills && id !== BlockId.AIR) {
+        this.fillPieces.set(bKey, fills);
+      } else {
+        this.fillPieces.delete(bKey);
+      }
+
+      if (snap.underCeramic !== undefined && id !== BlockId.AIR) {
+        this.underCeramics.set(bKey, snap.underCeramic);
+      } else {
+        this.underCeramics.delete(bKey);
+      }
+
+      if (snap.postigoOpen && id === BlockId.DOOR_VENEZIANA) {
+        this.openPostigos.add(bKey);
+      } else {
+        this.openPostigos.delete(bKey);
+      }
+
+      dirtyChunks.set(chunk.key, chunk);
+      const dx = lx <= 1 ? -1 : lx >= CHUNK_SIZE - 2 ? 1 : 0;
+      const dz = lz <= 1 ? -1 : lz >= CHUNK_SIZE - 2 ? 1 : 0;
+      if (dx !== 0) markDirty(cx + dx, cz);
+      if (dz !== 0) markDirty(cx, cz + dz);
+      if (dx !== 0 && dz !== 0) markDirty(cx + dx, cz + dz);
+    }
+
+    this.modifiedCount =
+      this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
+    for (const c of dirtyChunks.values()) {
+      this.rebuildChunkMesh(c);
+    }
+    this.scheduleSave();
   }
 
   public canPlasterBlock(id: BlockIdType): boolean {
@@ -1709,6 +1991,7 @@ export class VoxelWorld {
             [face]: { plastered: true },
           },
         };
+        this.onVoxelWillChange?.(wx, wy, wz);
         this.fillPieces.set(bKey, nextFills);
         this.modifiedCount =
           this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
@@ -1734,6 +2017,7 @@ export class VoxelWorld {
     }
 
     const wasPainted = Boolean(curFace?.paintColor);
+    this.onVoxelWillChange?.(wx, wy, wz);
     this.faceFinishes.set(bKey, {
       ...existing,
       [face]: { plastered: true },
@@ -1791,6 +2075,7 @@ export class VoxelWorld {
             [face]: { plastered: true, paintColor: colorHex },
           },
         };
+        this.onVoxelWillChange?.(wx, wy, wz);
         this.fillPieces.set(bKey, nextFills);
         this.modifiedCount =
           this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
@@ -1814,6 +2099,7 @@ export class VoxelWorld {
       return 'needs_plaster';
     }
 
+    this.onVoxelWillChange?.(wx, wy, wz);
     this.faceFinishes.set(bKey, {
       ...existing,
       [face]: { plastered: true, paintColor: colorHex },
@@ -1867,6 +2153,9 @@ export class VoxelWorld {
       this.faceFinishes.delete(bKey);
       this.fillPieces.delete(bKey);
       this.underCeramics.delete(bKey);
+      if (id !== BlockId.DOOR_VENEZIANA) {
+        this.openPostigos.delete(bKey);
+      }
 
       dirtyChunks.add(chunk);
       if (lx === 0) {
@@ -2465,30 +2754,113 @@ export class VoxelWorld {
     alignment: WallAlignment
   ): void {
     const isModern = blockId === BlockId.DOOR_MODERN;
-    const frameFaces = this.makeUniformFaces(isModern ? TileIndex.DOOR_MODERN_PANEL : TileIndex.LOG_SIDE);
-    const panelFaces = this.makeUniformFaces(isModern ? TileIndex.DOOR_MODERN_PANEL : TileIndex.DOOR_WOOD_PANEL);
-    const handleFaces = this.makeUniformFaces(isModern ? TileIndex.GLASS : TileIndex.BRASS_METAL);
+    const isWhiteFlat = blockId === BlockId.DOOR_WHITE;
+    const isVeneziana = blockId === BlockId.DOOR_VENEZIANA;
+    const frameFaces = this.makeUniformFaces(
+      isVeneziana
+        ? TileIndex.DOOR_VENEZIANA_WHITE
+        : isWhiteFlat
+          ? TileIndex.DOOR_WHITE_FRAME
+          : isModern
+            ? TileIndex.DOOR_MODERN_PANEL
+            : TileIndex.LOG_SIDE
+    );
+    const panelFaces = this.makeUniformFaces(
+      isVeneziana
+        ? TileIndex.DOOR_VENEZIANA_WHITE
+        : isWhiteFlat
+          ? TileIndex.DOOR_WHITE_PANEL
+          : isModern
+            ? TileIndex.DOOR_MODERN_PANEL
+            : TileIndex.DOOR_WOOD_PANEL
+    );
+    const handleFaces = this.makeUniformFaces(
+      isVeneziana
+        ? TileIndex.DOOR_VENEZIANA_METAL
+        : isWhiteFlat
+          ? TileIndex.IRON_METAL
+          : isModern
+            ? TileIndex.GLASS
+            : TileIndex.BRASS_METAL
+    );
+    const louverFaces = this.makeUniformFaces(TileIndex.DOOR_VENEZIANA_LOUVER);
     const glassFaces = this.makeUniformFaces(TileIndex.GLASS);
 
     const { z0, z1, flipSwing } = getDoorBoundsForAlignment(alignment);
     const frameZ0 = Math.max(0.0, z0 - 0.03);
     const frameZ1 = Math.min(1.0, z1 + 0.03);
-    const { xStart, xEnd } = this.getDoorSpanBounds(wx, wy, wz, rot, topHalf, alignment);
+    const { extLeft, extRight, xStart, xEnd } = this.getDoorSpanBounds(wx, wy, wz, rot, topHalf, alignment, blockId);
     const spanW = Math.max(0.14, xEnd - xStart);
     const jambT = Math.min(0.09, spanW * 0.14);
-    const leafStart = xStart + jambT;
-    const leafEnd = xEnd - jambT;
+    const venezianaLayout = isVeneziana ? getVenezianaDoorLayout(xStart, xEnd, extLeft, extRight) : null;
+    const leafStart = venezianaLayout ? venezianaLayout.leafStart : xStart + jambT;
+    const leafEnd = venezianaLayout ? venezianaLayout.leafEnd : xEnd - jambT;
     const leafW = Math.max(0.08, leafEnd - leafStart);
     const bottomY = topHalf && wy > 0 ? wy - 1 : wy;
     const overCeramic = !topHalf && this.hasCeramicForDoor(wx, bottomY, wz);
     const jambY0 = overCeramic ? 0.082 : 0.0;
     const leafY0 = overCeramic ? 0.088 : 0.0;
+    const frameTint = isWhiteFlat || isVeneziana ? 1.0 : 0.85;
+    const zMid = (z0 + z1) * 0.5;
 
-    // Outer door jambs (batente) aligned with wall plane and resting cleanly above ceramic floors
-    emitSubBox(opBuf, wx, wy, wz, rot, xStart, jambY0, frameZ0, leafStart, 1.0, frameZ1, frameFaces, false, 0.85);
-    emitSubBox(opBuf, wx, wy, wz, rot, leafEnd, jambY0, frameZ0, xEnd, 1.0, frameZ1, frameFaces, false, 0.85);
-    if (topHalf) {
-      emitSubBox(opBuf, wx, wy, wz, rot, leafStart, 0.91, frameZ0, leafEnd, 1.0, frameZ1, frameFaces, false, 0.85);
+    if (venezianaLayout) {
+      // Outer left & right white jambs + inner divider posts separating fixed veneziana sidelights from swinging leaf
+      if (venezianaLayout.leftSideX0 > venezianaLayout.xStart + 0.002) {
+        emitSubBox(opBuf, wx, wy, wz, rot, venezianaLayout.xStart, jambY0, frameZ0, venezianaLayout.leftSideX0, 1.0, frameZ1, frameFaces, false, 0.99);
+      }
+      if (venezianaLayout.leafStart > venezianaLayout.leftSideX1 + 0.002) {
+        emitSubBox(opBuf, wx, wy, wz, rot, venezianaLayout.leftSideX1, jambY0, frameZ0, venezianaLayout.leafStart, 1.0, frameZ1, frameFaces, false, 0.99);
+      }
+      if (venezianaLayout.rightSideX0 > venezianaLayout.leafEnd + 0.002) {
+        emitSubBox(opBuf, wx, wy, wz, rot, venezianaLayout.leafEnd, jambY0, frameZ0, venezianaLayout.rightSideX0, 1.0, frameZ1, frameFaces, false, 0.99);
+      }
+      if (venezianaLayout.xEnd > venezianaLayout.rightSideX1 + 0.002) {
+        emitSubBox(opBuf, wx, wy, wz, rot, venezianaLayout.rightSideX1, jambY0, frameZ0, venezianaLayout.xEnd, 1.0, frameZ1, frameFaces, false, 0.99);
+      }
+
+      if (topHalf) {
+        // Slimmer continuous header rail across entire span so the door leaf looks taller and grander
+        emitSubBox(opBuf, wx, wy, wz, rot, venezianaLayout.xStart, 0.95, frameZ0, venezianaLayout.xEnd, 1.0, frameZ1, frameFaces, false, 1.0);
+      }
+
+      const emitSidelight = (sx0: number, sx1: number) => {
+        if (sx1 - sx0 < 0.025) return;
+        const insetZ0 = Math.max(0.01, zMid - 0.028);
+        const insetZ1 = Math.min(0.99, zMid + 0.028);
+        if (!topHalf) {
+          // Bottom kick rail
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, jambY0, z0, sx1, Math.min(0.20, jambY0 + 0.08), z1, panelFaces, false, 0.98);
+          // Lower solid panel
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, Math.min(0.20, jambY0 + 0.08), insetZ0, sx1, 0.36, insetZ1, panelFaces, false, 0.94);
+          // Horizontal divider rail
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, 0.36, z0, sx1, 0.42, z1, panelFaces, false, 1.0);
+          // Lower-middle slatted veneziana louver vent
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, 0.42, insetZ0, sx1, 0.95, insetZ1, louverFaces, false, 0.98);
+          // Top rail meeting upper half
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, 0.95, z0, sx1, 1.0, z1, panelFaces, false, 1.0);
+        } else {
+          // Lower divider rail
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, 0.0, z0, sx1, 0.06, z1, panelFaces, false, 1.0);
+          // Middle solid flat panel (matching photo)
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, 0.06, insetZ0, sx1, 0.38, insetZ1, panelFaces, false, 0.94);
+          // Horizontal divider rail
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, 0.38, z0, sx1, 0.44, z1, panelFaces, false, 1.0);
+          // Upper slatted veneziana louver vent
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, 0.44, insetZ0, sx1, 0.91, insetZ1, louverFaces, false, 0.98);
+          // Top rail under header
+          emitSubBox(opBuf, wx, wy, wz, rot, sx0, 0.91, z0, sx1, 0.95, z1, panelFaces, false, 1.0);
+        }
+      };
+
+      emitSidelight(venezianaLayout.leftSideX0, venezianaLayout.leftSideX1);
+      emitSidelight(venezianaLayout.rightSideX0, venezianaLayout.rightSideX1);
+    } else {
+      // Outer door jambs (batente) aligned with wall plane and resting cleanly above ceramic floors
+      emitSubBox(opBuf, wx, wy, wz, rot, xStart, jambY0, frameZ0, leafStart, 1.0, frameZ1, frameFaces, false, frameTint);
+      emitSubBox(opBuf, wx, wy, wz, rot, leafEnd, jambY0, frameZ0, xEnd, 1.0, frameZ1, frameFaces, false, frameTint);
+      if (topHalf) {
+        emitSubBox(opBuf, wx, wy, wz, rot, leafStart, 0.91, frameZ0, leafEnd, 1.0, frameZ1, frameFaces, false, frameTint);
+      }
     }
 
     // Hinged Door Leaf (rotates 90° around hinge x=leafStart)
@@ -2522,49 +2894,222 @@ export class VoxelWorld {
       }
     };
 
-    const zMid = (z0 + z1) * 0.5;
     if (!topHalf) {
-      // Bottom half: sturdy solid door body + raised inset + 3D handle
-      const insetPad = leafW * 0.13;
-      const handleInset = Math.min(0.19, leafW * 0.45);
-      const handleEdge = Math.min(0.05, leafW * 0.12);
-      const handlePost = Math.min(0.12, leafW * 0.30);
-      leafBox(leafStart, leafY0, z0, leafEnd, 1.0, z1, panelFaces);
-      if (leafEnd - insetPad > leafStart + insetPad + 0.02) {
+      if (isVeneziana) {
+        const coreZ0 = Math.max(0.01, zMid - 0.025);
+        const coreZ1 = Math.min(0.99, zMid + 0.025);
+        const stileW = Math.min(0.095, leafW * 0.14);
+        const innerMulW = Math.min(0.048, leafW * 0.068);
+        const kickTop = Math.min(0.24, leafY0 + 0.14);
+
+        // Recessed solid core backing so all almofada panels show crisp 3D shadow relief
+        leafBox(leafStart, leafY0, coreZ0, leafEnd, 1.0, coreZ1, panelFaces, opBuf, 0.90);
+        // Left & right vertical stiles
+        leafBox(leafStart, leafY0, z0, leafStart + stileW, 1.0, z1, panelFaces, opBuf, 1.0);
+        leafBox(leafEnd - stileW, leafY0, z0, leafEnd, 1.0, z1, panelFaces, opBuf, 1.0);
+        // Bottom kick rail
+        leafBox(leafStart + stileW, leafY0, z0, leafEnd - stileW, kickTop, z1, panelFaces, opBuf, 0.99);
+        // Mid horizontal lock rail
+        leafBox(leafStart + stileW, 0.62, z0, leafEnd - stileW, 0.70, z1, panelFaces, opBuf, 1.0);
+        // Top divider rail separating wide lock-band panel from upper half
+        leafBox(leafStart + stileW, 0.94, z0, leafEnd - stileW, 1.0, z1, panelFaces, opBuf, 1.0);
+
+        // 2 raised vertical mullions forming 3 classic lower almofadas
+        const innerW = Math.max(0.06, leafW - stileW * 2);
+        const bayW = (innerW - innerMulW * 2) / 3;
+        if (bayW > 0.03) {
+          const m1 = leafStart + stileW + bayW;
+          const m2 = m1 + innerMulW + bayW;
+          leafBox(m1, kickTop, z0, m1 + innerMulW, 0.62, z1, panelFaces, opBuf, 1.0);
+          leafBox(m2, kickTop, z0, m2 + innerMulW, 0.62, z1, panelFaces, opBuf, 1.0);
+          // Slightly proud beveled centers inside each lower bay
+          for (let i = 0; i < 3; i++) {
+            const bx0 = leafStart + stileW + i * (bayW + innerMulW) + 0.015;
+            const bx1 = leafStart + stileW + i * (bayW + innerMulW) + bayW - 0.015;
+            if (bx1 > bx0 + 0.01) {
+              leafBox(bx0, kickTop + 0.025, Math.max(0.01, coreZ0 - 0.009), bx1, 0.595, Math.min(0.99, coreZ1 + 0.009), panelFaces, opBuf, 0.95);
+            }
+          }
+        }
+
+        // Wide horizontal upper-middle recessed almofada band (matching photo)
+        if (leafEnd - stileW > leafStart + stileW + 0.04) {
+          leafBox(
+            leafStart + stileW + 0.02,
+            0.725,
+            Math.max(0.01, coreZ0 - 0.009),
+            leafEnd - stileW - 0.02,
+            0.915,
+            Math.min(0.99, coreZ1 + 0.009),
+            panelFaces,
+            opBuf,
+            0.95
+          );
+        }
+
+        // Ornate brushed-silver vertical escutcheon lock plate + handle + keyhole on BOTH faces
+        const plateW = Math.min(0.044, stileW * 0.62);
+        const plateX1 = leafEnd - Math.max(0.012, (stileW - plateW) * 0.45);
+        const plateX0 = plateX1 - plateW;
+        const plateMidX = (plateX0 + plateX1) * 0.5;
+        leafBox(plateX0, 0.69, Math.max(0.0, z0 - 0.02), plateX1, 0.95, Math.min(1.0, z1 + 0.02), handleFaces, opBuf, 0.98);
+        // Tapered pointed tips matching classic lock plate
+        leafBox(plateMidX - plateW * 0.28, 0.665, Math.max(0.0, z0 - 0.018), plateMidX + plateW * 0.28, 0.975, Math.min(1.0, z1 + 0.018), handleFaces, opBuf, 0.98);
+        // Handle lever/knob protruding both sides
+        const leverLen = Math.min(0.105, leafW * 0.16);
+        leafBox(plateMidX - leverLen, 0.825, Math.max(0.0, z0 - 0.058), plateMidX + plateW * 0.35, 0.865, Math.min(1.0, z1 + 0.058), handleFaces, opBuf, 1.04);
+        // Keyhole shadow slot
+        leafBox(plateMidX - 0.008, 0.725, Math.max(0.0, z0 - 0.025), plateMidX + 0.008, 0.768, Math.min(1.0, z1 + 0.025), this.makeUniformFaces(TileIndex.IRON_METAL), opBuf, 0.55);
+      } else if (isWhiteFlat) {
+        // Smooth flat white door leaf + sleek dark graphite vertical lock plate, lever handle, and lower latch
+        leafBox(leafStart, leafY0, z0, leafEnd, 1.0, z1, panelFaces, opBuf, 1.0);
+        const lockEdge = Math.min(0.05, leafW * 0.10);
+        const plateW = Math.min(0.036, leafW * 0.08);
+        const leverLen = Math.min(0.115, leafW * 0.25);
+        const lockX1 = leafEnd - lockEdge;
+        const lockX0 = lockX1 - plateW;
+        // Vertical escutcheon plate
+        leafBox(lockX0, 0.77, Math.max(0.0, z0 - 0.022), lockX1, 0.96, Math.min(1.0, z1 + 0.022), handleFaces, opBuf, 0.72);
+        // Upper lever handle
+        leafBox(lockX1 - leverLen, 0.875, Math.max(0.0, z0 - 0.052), lockX1 - 0.004, 0.905, Math.min(1.0, z1 + 0.052), handleFaces, opBuf, 0.62);
+        // Lower keyhole / privacy thumb-turn bar
+        leafBox(lockX1 - leverLen * 0.75, 0.805, Math.max(0.0, z0 - 0.042), lockX1 - 0.004, 0.832, Math.min(1.0, z1 + 0.042), handleFaces, opBuf, 0.68);
+      } else {
+        // Bottom half: sturdy solid door body + raised inset + 3D handle
+        const insetPad = leafW * 0.13;
+        const handleInset = Math.min(0.19, leafW * 0.45);
+        const handleEdge = Math.min(0.05, leafW * 0.12);
+        const handlePost = Math.min(0.12, leafW * 0.30);
+        leafBox(leafStart, leafY0, z0, leafEnd, 1.0, z1, panelFaces);
+        if (leafEnd - insetPad > leafStart + insetPad + 0.02) {
+          leafBox(
+            leafStart + insetPad,
+            overCeramic ? 0.17 : 0.12,
+            Math.max(0.01, z0 - 0.015),
+            leafEnd - insetPad,
+            0.78,
+            Math.min(0.99, z1 + 0.015),
+            panelFaces,
+            opBuf,
+            0.92
+          );
+        }
         leafBox(
-          leafStart + insetPad,
-          overCeramic ? 0.17 : 0.12,
-          Math.max(0.01, z0 - 0.015),
-          leafEnd - insetPad,
-          0.78,
-          Math.min(0.99, z1 + 0.015),
-          panelFaces,
+          leafEnd - handleInset,
+          0.84,
+          Math.max(0.0, z0 - 0.05),
+          leafEnd - handleEdge,
+          0.91,
+          Math.min(1.0, z1 + 0.05),
+          handleFaces,
           opBuf,
-          0.92
+          1.05
+        );
+        leafBox(
+          leafEnd - handlePost,
+          0.82,
+          Math.max(0.0, z0 - 0.04),
+          leafEnd - Math.min(0.06, handleEdge),
+          0.93,
+          Math.min(1.0, z1 + 0.04),
+          handleFaces,
+          opBuf,
+          0.95
         );
       }
-      leafBox(
-        leafEnd - handleInset,
-        0.84,
-        Math.max(0.0, z0 - 0.05),
-        leafEnd - handleEdge,
-        0.91,
-        Math.min(1.0, z1 + 0.05),
-        handleFaces,
-        opBuf,
-        1.05
-      );
-      leafBox(
-        leafEnd - handlePost,
-        0.82,
-        Math.max(0.0, z0 - 0.04),
-        leafEnd - Math.min(0.06, handleEdge),
-        0.93,
-        Math.min(1.0, z1 + 0.04),
-        handleFaces,
-        opBuf,
-        0.95
-      );
+    } else if (isVeneziana) {
+      const postigoOpen = this.isPostigoOpen(wx, bottomY, wz);
+      const coreZ0 = Math.max(0.01, zMid - 0.025);
+      const coreZ1 = Math.min(0.99, zMid + 0.025);
+      const stileW = Math.min(0.095, leafW * 0.14);
+      const innerMulW = Math.min(0.048, leafW * 0.068);
+      const innerW = Math.max(0.06, leafW - stileW * 2);
+      const bayW = (innerW - innerMulW * 2) / 3;
+
+      // Left & right vertical stiles
+      leafBox(leafStart, 0.0, z0, leafStart + stileW, 0.95, z1, panelFaces, opBuf, 1.0);
+      leafBox(leafEnd - stileW, 0.0, z0, leafEnd, 0.95, z1, panelFaces, opBuf, 1.0);
+      // Bottom & top rails
+      leafBox(leafStart + stileW, 0.0, z0, leafEnd - stileW, 0.08, z1, panelFaces, opBuf, 1.0);
+      leafBox(leafStart + stileW, 0.82, z0, leafEnd - stileW, 0.95, z1, panelFaces, opBuf, 1.0);
+
+      if (bayW > 0.03) {
+        const m1 = leafStart + stileW + bayW;
+        const m2 = m1 + innerMulW + bayW;
+        // Solid recessed core for LEFT and RIGHT bays (center bay stays open when postigoOpen is true!)
+        leafBox(leafStart + stileW, 0.08, coreZ0, m1 + innerMulW, 0.82, coreZ1, panelFaces, opBuf, 0.90);
+        leafBox(m2, 0.08, coreZ0, leafEnd - stileW, 0.82, coreZ1, panelFaces, opBuf, 0.90);
+        if (!postigoOpen) {
+          leafBox(m1 + innerMulW, 0.08, coreZ0, m2, 0.82, coreZ1, panelFaces, opBuf, 0.90);
+        }
+
+        // 2 raised vertical mullions forming 3 upper almofadas
+        leafBox(m1, 0.08, z0, m1 + innerMulW, 0.82, z1, panelFaces, opBuf, 1.0);
+        leafBox(m2, 0.08, z0, m2 + innerMulW, 0.82, z1, panelFaces, opBuf, 1.0);
+
+        // Side recessed panel bevels
+        const leftBx0 = leafStart + stileW + 0.015;
+        const leftBx1 = m1 - 0.015;
+        if (leftBx1 > leftBx0 + 0.01) {
+          leafBox(leftBx0, 0.11, Math.max(0.01, coreZ0 - 0.009), leftBx1, 0.79, Math.min(0.99, coreZ1 + 0.009), panelFaces, opBuf, 0.95);
+        }
+        const rightBx0 = m2 + innerMulW + 0.015;
+        const rightBx1 = leafEnd - stileW - 0.015;
+        if (rightBx1 > rightBx0 + 0.01) {
+          leafBox(rightBx0, 0.11, Math.max(0.01, coreZ0 - 0.009), rightBx1, 0.79, Math.min(0.99, coreZ1 + 0.009), panelFaces, opBuf, 0.95);
+        }
+
+        // Center hinged wooden POSTIGO shutter window (closes flush OR swings open 90° on left hinges!)
+        const px0 = m1 + innerMulW - 0.012;
+        const px1 = m2 + 0.012;
+        const py0 = 0.10;
+        const py1 = 0.80;
+        const postW = px1 - px0;
+        const postZ0 = Math.max(0.0, z0 - 0.028);
+        const postZ1 = Math.min(1.0, z1 + 0.028);
+        const postT = 0.055;
+
+        // 2 tiny silver hinges fixed on left edge of postigo frame
+        leafBox(px0 - 0.012, 0.22, Math.max(0.0, postZ0 - 0.01), px0 + 0.012, 0.31, Math.min(1.0, postZ1 + 0.01), handleFaces, opBuf, 1.0);
+        leafBox(px0 - 0.012, 0.59, Math.max(0.0, postZ0 - 0.01), px0 + 0.012, 0.68, Math.min(1.0, postZ1 + 0.01), handleFaces, opBuf, 1.0);
+
+        if (!postigoOpen) {
+          // Subtle dark perimeter shadow gap behind right/bottom of closed postigo
+          leafBox(px0 + 0.012, py0 - 0.012, Math.max(0.0, z0 - 0.008), px1 + 0.012, py1, Math.min(1.0, z1 + 0.008), this.makeUniformFaces(TileIndex.IRON_METAL), opBuf, 0.72);
+          // Postigo outer raised frame
+          leafBox(px0, py0, postZ0, px1, py1, postZ1, panelFaces, opBuf, 1.02);
+          // Recessed panel center inside the postigo door
+          if (postW > 0.08) {
+            leafBox(px0 + 0.03, py0 + 0.06, Math.max(0.0, postZ0 - 0.004), px1 - 0.03, py1 - 0.06, Math.min(1.0, postZ1 + 0.004), panelFaces, opBuf, 0.93);
+          }
+          // Small silver horizontal latch/pull on right edge of postigo
+          leafBox(px1 - 0.055, 0.435, Math.max(0.0, postZ0 - 0.022), px1 + 0.022, 0.465, Math.min(1.0, postZ1 + 0.022), handleFaces, opBuf, 1.04);
+        } else {
+          // Inner frame lip lining the open postigo window hole
+          leafBox(m1 + innerMulW, 0.08, z0, m2, 0.105, z1, panelFaces, opBuf, 0.96);
+          leafBox(m1 + innerMulW, 0.795, z0, m2, 0.82, z1, panelFaces, opBuf, 0.96);
+          // Swing postigo shutter 90° around left hinge px0 (stays real 1:1 size!)
+          const swingDir = !flipSwing ? 1 : -1;
+          const pzA = !flipSwing ? postZ1 - 0.01 : postZ0 + 0.01;
+          const pzB = pzA + swingDir * Math.min(0.42, postW);
+          const sz0 = Math.max(0.0, Math.min(pzA, pzB));
+          const sz1 = Math.min(1.0, Math.max(pzA, pzB));
+          leafBox(px0, py0, sz0, px0 + postT, py1, sz1, panelFaces, opBuf, 1.02);
+          // Recessed inner center on swung postigo
+          if (sz1 - sz0 > 0.10) {
+            leafBox(px0 - 0.004, py0 + 0.06, sz0 + 0.03, px0 + postT + 0.004, py1 - 0.06, sz1 - 0.03, panelFaces, opBuf, 0.93);
+          }
+          // Silver latch protruding from swung tip
+          const tipZ0 = !flipSwing ? sz1 - 0.045 : sz0;
+          const tipZ1 = !flipSwing ? sz1 : sz0 + 0.045;
+          leafBox(px0 - 0.018, 0.435, tipZ0, px0 + postT + 0.018, 0.465, tipZ1, handleFaces, opBuf, 1.04);
+        }
+      } else {
+        leafBox(leafStart, 0.0, coreZ0, leafEnd, 0.95, coreZ1, panelFaces, opBuf, 0.90);
+      }
+    } else if (isWhiteFlat) {
+      // Top half: continuous smooth flat white leaf with no glass
+      leafBox(leafStart, 0.0, z0, leafEnd, 0.91, z1, panelFaces, opBuf, 1.0);
     } else {
       // Top half: stiles, rails, mullion & glass
       const xMid = (leafStart + leafEnd) * 0.5;
@@ -2741,7 +3286,7 @@ export class VoxelWorld {
       );
       const doorExt =
         def.specialShape === 'door'
-          ? this.getDoorSpanBounds(cx, wy, cz, st.rot, st.topHalf, alignment)
+          ? this.getDoorSpanBounds(cx, wy, cz, st.rot, st.topHalf, alignment, st.id)
           : undefined;
       const locals = getLocalColliders(st.shape, st.rot, def.specialShape, false, alignment, 'left', 2, doorExt);
       const colliders: AABB[] = locals.map((b) => ({
@@ -5179,6 +5724,7 @@ export class VoxelWorld {
     this.faceFinishes.clear();
     this.fillPieces.clear();
     this.underCeramics.clear();
+    this.openPostigos.clear();
     this.chunkDeltaIndex.clear();
     this.chunkMetaIndex.clear();
     this.modifiedCount = 0;
@@ -5205,40 +5751,154 @@ export class VoxelWorld {
     }, 500);
   }
 
+  public exportSaveData(): WorldSaveData {
+    const deltaEntries: Record<string, number> = {};
+    for (const [k, v] of this.deltas) {
+      deltaEntries[k] = v;
+    }
+    const metaEntries: Record<string, number> = {};
+    for (const [k, v] of this.metaDeltas) {
+      if (v !== 0) metaEntries[k] = v;
+    }
+    const finishEntries: Record<string, BlockFaceFinishes> = {};
+    for (const [k, v] of this.faceFinishes) {
+      finishEntries[k] = v;
+    }
+    const fillEntries: Record<string, VoxelFillPiece[]> = {};
+    for (const [k, v] of this.fillPieces) {
+      if (v.length > 0) fillEntries[k] = v;
+    }
+    const underCeramicEntries: Record<string, number> = {};
+    for (const [k, v] of this.underCeramics) {
+      underCeramicEntries[k] = v;
+    }
+    return {
+      seed: this.seed,
+      deltas: deltaEntries,
+      metaDeltas: metaEntries,
+      faceFinishes: finishEntries,
+      fillPieces: fillEntries,
+      underCeramics: underCeramicEntries,
+      openPostigos: Array.from(this.openPostigos),
+      player: this.pendingPlayerState ?? this.savedPlayer,
+    };
+  }
+
+  public importSaveData(data: WorldSaveData): void {
+    for (const chunk of this.chunks.values()) {
+      chunk.opaqueMesh?.dispose();
+      chunk.cutoutMesh?.dispose();
+      chunk.transparentMesh?.dispose();
+      chunk.grassMesh?.dispose();
+    }
+    this.chunks.clear();
+    this.deltas.clear();
+    this.metaDeltas.clear();
+    this.faceFinishes.clear();
+    this.fillPieces.clear();
+    this.underCeramics.clear();
+    this.openPostigos.clear();
+    this.chunkDeltaIndex.clear();
+    this.chunkMetaIndex.clear();
+    this.modifiedCount = 0;
+    this.savedPlayer = null;
+    this.pendingPlayerState = null;
+
+    this.applySaveData(data);
+    this.saveToStorage();
+
+    const restored = this.savedPlayer as SavedPlayerState | null;
+    const spawnX = restored?.x ?? 0.5;
+    const spawnZ = restored?.z ?? 0.5;
+    this.ensureInitialChunksAround(spawnX, spawnZ);
+  }
+
   public saveToStorage(): void {
     try {
-      const deltaEntries: Record<string, number> = {};
-      for (const [k, v] of this.deltas) {
-        deltaEntries[k] = v;
-      }
-      const metaEntries: Record<string, number> = {};
-      for (const [k, v] of this.metaDeltas) {
-        if (v !== 0) metaEntries[k] = v;
-      }
-      const finishEntries: Record<string, BlockFaceFinishes> = {};
-      for (const [k, v] of this.faceFinishes) {
-        finishEntries[k] = v;
-      }
-      const fillEntries: Record<string, VoxelFillPiece[]> = {};
-      for (const [k, v] of this.fillPieces) {
-        if (v.length > 0) fillEntries[k] = v;
-      }
-      const underCeramicEntries: Record<string, number> = {};
-      for (const [k, v] of this.underCeramics) {
-        underCeramicEntries[k] = v;
-      }
-      const payload = JSON.stringify({
-        seed: this.seed,
-        deltas: deltaEntries,
-        metaDeltas: metaEntries,
-        faceFinishes: finishEntries,
-        fillPieces: fillEntries,
-        underCeramics: underCeramicEntries,
-        player: this.pendingPlayerState ?? this.savedPlayer,
-      });
+      const payload = JSON.stringify(this.exportSaveData());
       localStorage.setItem(STORAGE_KEY, payload);
     } catch {
       // Ignore storage quota errors
+    }
+  }
+
+  private applySaveData(parsed: WorldSaveData): void {
+    if (typeof parsed.seed === 'number' && Number.isFinite(parsed.seed)) {
+      this.seed = parsed.seed;
+    }
+    if (parsed.deltas && typeof parsed.deltas === 'object') {
+      for (const [bKey, val] of Object.entries(parsed.deltas)) {
+        if (typeof val !== 'number' || !Number.isFinite(val)) continue;
+        const id = val as BlockIdType;
+        this.deltas.set(bKey, id);
+        const [wxStr, , wzStr] = bKey.split(',');
+        const cx = Math.floor(Number(wxStr) / CHUNK_SIZE);
+        const cz = Math.floor(Number(wzStr) / CHUNK_SIZE);
+        const cKey = this.chunkKey(cx, cz);
+        const list = this.chunkDeltaIndex.get(cKey) ?? [];
+        list.push(bKey);
+        this.chunkDeltaIndex.set(cKey, list);
+      }
+    }
+    if (parsed.metaDeltas && typeof parsed.metaDeltas === 'object') {
+      for (const [bKey, val] of Object.entries(parsed.metaDeltas)) {
+        if (typeof val !== 'number' || val === 0 || !Number.isFinite(val)) continue;
+        this.metaDeltas.set(bKey, val);
+        const [wxStr, , wzStr] = bKey.split(',');
+        const cx = Math.floor(Number(wxStr) / CHUNK_SIZE);
+        const cz = Math.floor(Number(wzStr) / CHUNK_SIZE);
+        const cKey = this.chunkKey(cx, cz);
+        const list = this.chunkMetaIndex.get(cKey) ?? [];
+        list.push(bKey);
+        this.chunkMetaIndex.set(cKey, list);
+      }
+    }
+    if (parsed.faceFinishes && typeof parsed.faceFinishes === 'object') {
+      for (const [bKey, val] of Object.entries(parsed.faceFinishes)) {
+        if (val && typeof val === 'object') {
+          this.faceFinishes.set(bKey, val);
+        }
+      }
+    }
+    if (parsed.fillPieces && typeof parsed.fillPieces === 'object') {
+      for (const [bKey, val] of Object.entries(parsed.fillPieces)) {
+        if (Array.isArray(val) && val.length > 0) {
+          this.fillPieces.set(bKey, val);
+        }
+      }
+    }
+    if (parsed.underCeramics && typeof parsed.underCeramics === 'object') {
+      for (const [bKey, val] of Object.entries(parsed.underCeramics)) {
+        if (typeof val === 'number' && BLOCKS[val as BlockIdType]?.specialShape === 'ceramic') {
+          this.underCeramics.set(bKey, val as BlockIdType);
+        }
+      }
+    }
+    if (Array.isArray(parsed.openPostigos)) {
+      for (const bKey of parsed.openPostigos) {
+        if (typeof bKey === 'string') {
+          this.openPostigos.add(bKey);
+        }
+      }
+    }
+    this.modifiedCount =
+      this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
+    if (
+      parsed.player &&
+      typeof parsed.player.x === 'number' &&
+      typeof parsed.player.y === 'number' &&
+      typeof parsed.player.z === 'number'
+    ) {
+      const cleanPlayer: SavedPlayerState = {
+        x: parsed.player.x,
+        y: parsed.player.y,
+        z: parsed.player.z,
+        yaw: typeof parsed.player.yaw === 'number' ? parsed.player.yaw : 0,
+        pitch: typeof parsed.player.pitch === 'number' ? parsed.player.pitch : 0,
+        flyMode: Boolean(parsed.player.flyMode),
+      };
+      this.savedPlayer = cleanPlayer;
+      this.pendingPlayerState = cleanPlayer;
     }
   }
 
@@ -5246,71 +5906,8 @@ export class VoxelWorld {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return;
-      const parsed = JSON.parse(raw) as {
-        seed?: number;
-        deltas?: Record<string, number>;
-        metaDeltas?: Record<string, number>;
-        faceFinishes?: Record<string, BlockFaceFinishes>;
-        fillPieces?: Record<string, VoxelFillPiece[]>;
-        underCeramics?: Record<string, number>;
-        player?: SavedPlayerState | null;
-      };
-      if (typeof parsed.seed === 'number') {
-        this.seed = parsed.seed;
-      }
-      if (parsed.deltas) {
-        for (const [bKey, val] of Object.entries(parsed.deltas)) {
-          const id = val as BlockIdType;
-          this.deltas.set(bKey, id);
-          const [wxStr, , wzStr] = bKey.split(',');
-          const cx = Math.floor(Number(wxStr) / CHUNK_SIZE);
-          const cz = Math.floor(Number(wzStr) / CHUNK_SIZE);
-          const cKey = this.chunkKey(cx, cz);
-          const list = this.chunkDeltaIndex.get(cKey) ?? [];
-          list.push(bKey);
-          this.chunkDeltaIndex.set(cKey, list);
-        }
-      }
-      if (parsed.metaDeltas) {
-        for (const [bKey, val] of Object.entries(parsed.metaDeltas)) {
-          if (typeof val !== 'number' || val === 0) continue;
-          this.metaDeltas.set(bKey, val);
-          const [wxStr, , wzStr] = bKey.split(',');
-          const cx = Math.floor(Number(wxStr) / CHUNK_SIZE);
-          const cz = Math.floor(Number(wzStr) / CHUNK_SIZE);
-          const cKey = this.chunkKey(cx, cz);
-          const list = this.chunkMetaIndex.get(cKey) ?? [];
-          list.push(bKey);
-          this.chunkMetaIndex.set(cKey, list);
-        }
-      }
-      if (parsed.faceFinishes) {
-        for (const [bKey, val] of Object.entries(parsed.faceFinishes)) {
-          if (val && typeof val === 'object') {
-            this.faceFinishes.set(bKey, val);
-          }
-        }
-      }
-      if (parsed.fillPieces) {
-        for (const [bKey, val] of Object.entries(parsed.fillPieces)) {
-          if (Array.isArray(val) && val.length > 0) {
-            this.fillPieces.set(bKey, val);
-          }
-        }
-      }
-      if (parsed.underCeramics) {
-        for (const [bKey, val] of Object.entries(parsed.underCeramics)) {
-          if (typeof val === 'number' && BLOCKS[val as BlockIdType]?.specialShape === 'ceramic') {
-            this.underCeramics.set(bKey, val as BlockIdType);
-          }
-        }
-      }
-      this.modifiedCount =
-        this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size + this.underCeramics.size;
-      if (parsed.player) {
-        this.savedPlayer = parsed.player;
-        this.pendingPlayerState = parsed.player;
-      }
+      const parsed = JSON.parse(raw) as WorldSaveData;
+      this.applySaveData(parsed);
     } catch {
       // ignore corrupted storage
     }

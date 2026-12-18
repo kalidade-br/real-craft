@@ -35,6 +35,8 @@ export const BlockId = {
   DIAGONAL_CERAMIC: 33,
   ASPHALT: 34,
   IRON_BARS: 35,
+  DOOR_WHITE: 36,
+  DOOR_VENEZIANA: 37,
 } as const;
 
 export type BlockIdType = (typeof BlockId)[keyof typeof BlockId];
@@ -90,6 +92,11 @@ export const TileIndex = {
   ROAD_LINE_WHITE: 47,
   ROAD_LINE_YELLOW: 48,
   IRON_METAL: 49,
+  DOOR_WHITE_PANEL: 50,
+  DOOR_WHITE_FRAME: 51,
+  DOOR_VENEZIANA_WHITE: 52,
+  DOOR_VENEZIANA_LOUVER: 53,
+  DOOR_VENEZIANA_METAL: 54,
 } as const;
 
 export type SoundMaterial = 'grass' | 'dirt' | 'stone' | 'wood' | 'glass' | 'leaves';
@@ -516,6 +523,44 @@ export const BLOCKS: Record<BlockIdType, BlockDefinition> = {
       front: TileIndex.BRASS_METAL,
     },
   },
+  [BlockId.DOOR_WHITE]: {
+    id: BlockId.DOOR_WHITE,
+    name: 'Porta Azul-Claro Lisa',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    interactive: 'door',
+    specialShape: 'door',
+    soundMaterial: 'wood',
+    particleColor: '#b2cdd8',
+    faces: {
+      top: TileIndex.DOOR_WHITE_PANEL,
+      side: TileIndex.DOOR_WHITE_PANEL,
+      bottom: TileIndex.DOOR_WHITE_PANEL,
+      front: TileIndex.IRON_METAL,
+    },
+  },
+  [BlockId.DOOR_VENEZIANA]: {
+    id: BlockId.DOOR_VENEZIANA,
+    name: 'Porta com Veneziana',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    interactive: 'door',
+    specialShape: 'door',
+    soundMaterial: 'wood',
+    particleColor: '#b2cdd8',
+    faces: {
+      top: TileIndex.DOOR_VENEZIANA_WHITE,
+      side: TileIndex.DOOR_VENEZIANA_LOUVER,
+      bottom: TileIndex.DOOR_VENEZIANA_WHITE,
+      front: TileIndex.DOOR_VENEZIANA_METAL,
+    },
+  },
   [BlockId.WINDOW_FRAME]: {
     id: BlockId.WINDOW_FRAME,
     name: 'Janela Realista',
@@ -700,6 +745,8 @@ export const PLACEABLE_BLOCKS: BlockIdType[] = [
   BlockId.PAINT_ROLLER,
   BlockId.DOOR_WOOD,
   BlockId.DOOR_MODERN,
+  BlockId.DOOR_WHITE,
+  BlockId.DOOR_VENEZIANA,
   BlockId.WINDOW_FRAME,
   BlockId.CONCRETE_WHITE,
   BlockId.ROOF_TILES,

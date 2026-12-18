@@ -16,6 +16,7 @@ import {
   FURNITURE_BY_ID,
   FURNITURE_CATALOG,
   FurnitureDefinition,
+  FurnitureSaveData,
   getDefaultTownFurniture,
   loadFurnitureSave,
   PlacedFurniture,
@@ -762,6 +763,22 @@ export class FurnitureManager {
     clearFurnitureSave();
     this.removedDefaults.clear();
     this.userPlaced = [];
+    if (this.loaded) {
+      this.spawnAllSavedAndDefaults();
+    }
+  }
+
+  public exportSaveData(): FurnitureSaveData {
+    return {
+      placed: this.userPlaced.map((p) => ({ ...p })),
+      removedDefaults: Array.from(this.removedDefaults),
+    };
+  }
+
+  public importSaveData(data: Partial<FurnitureSaveData>): void {
+    this.removedDefaults = new Set(Array.isArray(data.removedDefaults) ? data.removedDefaults.filter((s) => typeof s === 'string') : []);
+    this.userPlaced = Array.isArray(data.placed) ? data.placed.map((p) => ({ ...p })) : [];
+    this.persist();
     if (this.loaded) {
       this.spawnAllSavedAndDefaults();
     }

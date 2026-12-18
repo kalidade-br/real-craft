@@ -250,6 +250,108 @@ export function getBonecaLocalBoxes(
   return [rotateAABB({ minX: 0, minY: 0, minZ: z0, maxX: w, maxY: 1, maxZ: z1 }, rot)];
 }
 
+export interface VenezianaDoorLayout {
+  xStart: number;
+  xEnd: number;
+  outerJamb: number;
+  innerPost: number;
+  sideLeftW: number;
+  sideRightW: number;
+  leftSideX0: number;
+  leftSideX1: number;
+  rightSideX0: number;
+  rightSideX1: number;
+  leafStart: number;
+  leafEnd: number;
+  leafW: number;
+}
+
+export function getVenezianaDoorLayout(
+  xStart: number,
+  xEnd: number,
+  extLeft = 0,
+  extRight = 0
+): VenezianaDoorLayout {
+  const spanW = Math.max(0.24, xEnd - xStart);
+  const outerJamb = Math.min(0.024, spanW * 0.02);
+  const innerPost = Math.min(0.024, spanW * 0.02);
+
+  // Align left sidelight to [-extLeft..0], main swinging door leaf to exact [0..1] full block,
+  // and right sidelight to [1..1+extRight] so half-block/Boneca walls meet flush with zero gap.
+  if (extLeft >= 0.14 || extRight >= 0.14) {
+    const hasLeftExt = extLeft >= 0.14;
+    const hasRightExt = extRight >= 0.14;
+    const leftOuter = hasLeftExt ? outerJamb : 0;
+    const leftInner = hasLeftExt ? innerPost : outerJamb;
+    const rightOuter = hasRightExt ? outerJamb : 0;
+    const rightInner = hasRightExt ? innerPost : outerJamb;
+
+    const leftSideX0 = xStart + leftOuter;
+    const leftSideX1 = hasLeftExt ? -leftInner : leftSideX0;
+    const leafStart = hasLeftExt ? 0 : xStart + leftInner;
+
+    const rightSideX1 = xEnd - rightOuter;
+    const rightSideX0 = hasRightExt ? 1 + rightInner : rightSideX1;
+    const leafEnd = hasRightExt ? 1 : xEnd - rightInner;
+
+    return {
+      xStart,
+      xEnd,
+      outerJamb,
+      innerPost,
+      sideLeftW: Math.max(0, leftSideX1 - leftSideX0),
+      sideRightW: Math.max(0, rightSideX1 - rightSideX0),
+      leftSideX0,
+      leftSideX1,
+      rightSideX0,
+      rightSideX1,
+      leafStart,
+      leafEnd,
+      leafW: Math.max(0.08, leafEnd - leafStart),
+    };
+  }
+
+  const minBaseSide = Math.min(0.052, spanW * 0.055);
+  const availInner = Math.max(0.12, spanW - outerJamb * 2 - innerPost * 2);
+
+  let sideLeftW = Math.max(minBaseSide, extLeft + 0.035);
+  let sideRightW = Math.max(minBaseSide, extRight + 0.035);
+
+  // Fallback for tight 1-block enclosed openings between full solid walls
+  const targetMinLeaf = spanW >= 1.35 ? 1.08 : Math.max(0.10, availInner * 0.88);
+  const maxSidesTotal = Math.max(0, availInner - targetMinLeaf);
+  const rawTotal = sideLeftW + sideRightW;
+  if (rawTotal > maxSidesTotal && rawTotal > 0.001) {
+    const scale = maxSidesTotal / rawTotal;
+    sideLeftW *= scale;
+    sideRightW *= scale;
+  }
+
+  const leftSideX0 = xStart + outerJamb;
+  const leftSideX1 = leftSideX0 + sideLeftW;
+  const leafStart = leftSideX1 + innerPost;
+  const rightSideX1 = xEnd - outerJamb;
+  const rightSideX0 = rightSideX1 - sideRightW;
+  const leafEnd = rightSideX0 - innerPost;
+  const leafW = Math.max(0.08, leafEnd - leafStart);
+
+  return {
+    xStart,
+    xEnd,
+    outerJamb,
+    innerPost,
+    sideLeftW,
+    sideRightW,
+    leftSideX0,
+    leftSideX1,
+    rightSideX0,
+    rightSideX1,
+    leafStart,
+    leafEnd,
+    leafW,
+  };
+}
+
 /**
  * Returns local [0..1] collision boxes for any sculpted shape, door, or window.
  */
@@ -261,7 +363,7 @@ export function getLocalColliders(
   wallAlignment: WallAlignment = 'center',
   nibSide: NibSide = 'left',
   nibSize: NibSizeIndex = 2,
-  doorExt?: { extLeft: number; extRight: number; xStart?: number; xEnd?: number }
+  doorExt?: { extLeft: number; extRight: number; xStart?: number; xEnd?: number; isVeneziana?: boolean }
 ): AABB[] {
   if (special === 'door') {
     const { z0, z1, flipSwing } = getDoorBoundsForAlignment(wallAlignment);
@@ -270,6 +372,18 @@ export function getLocalColliders(
     const xStart = doorExt?.xStart ?? -extLeft;
     const xEnd = doorExt?.xEnd ?? 1 + extRight;
     if (open) {
+      if (doorExt?.isVeneziana) {
+        const lay = getVenezianaDoorLayout(xStart, xEnd, extLeft, extRight);
+        const leafThick = Math.min(0.10, z1 - z0);
+        const swungLeaf = !flipSwing
+          ? { minX: lay.leafStart, minY: 0, minZ: z0 + 0.02, maxX: lay.leafStart + leafThick, maxY: 1, maxZ: z0 + 0.02 + lay.leafW }
+          : { minX: lay.leafStart, minY: 0, minZ: z1 - 0.02 - lay.leafW, maxX: lay.leafStart + leafThick, maxY: 1, maxZ: z1 - 0.02 };
+        return [
+          rotateAABB({ minX: lay.xStart, minY: 0, minZ: z0 - 0.02, maxX: lay.leafStart, maxY: 1, maxZ: z1 + 0.02 }, rot),
+          rotateAABB(swungLeaf, rot),
+          rotateAABB({ minX: lay.leafEnd, minY: 0, minZ: z0 - 0.02, maxX: lay.xEnd, maxY: 1, maxZ: z1 + 0.02 }, rot),
+        ];
+      }
       const spanW = Math.max(0.14, xEnd - xStart);
       const jambT = Math.min(0.09, spanW * 0.14);
       const leafStart = xStart + jambT;

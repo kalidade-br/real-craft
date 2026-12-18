@@ -3,6 +3,7 @@ import {
   Armchair,
   Box,
   Compass,
+  Download,
   Eye,
   EyeOff,
   Feather,
@@ -14,10 +15,13 @@ import {
   MoreHorizontal,
   Pause,
   Play,
+  Redo2,
   RotateCcw,
   Smartphone,
   Sun,
   Sunset,
+  Undo2,
+  Upload,
   Volume2,
   VolumeX,
   X,
@@ -50,6 +54,13 @@ import {
   PersistedEntities,
   savePersistedEntities,
 } from './game/interactions';
+import {
+  buildBackupHtml,
+  downloadBackupHtml,
+  formatBackupDate,
+  MapBackupPayload,
+  parseBackupHtml,
+} from './game/mapBackup';
 import { BlockRotation, BlockShape, BlockShapeType, NIB_SIZE_OPTIONS, NibSizeIndex } from './game/shapes';
 import { soundManager } from './game/sound';
 import { getBlockPreviewUrl } from './game/textures';
@@ -226,7 +237,12 @@ export default function App() {
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialPrefs.timeOfDay);
   const [muted, setMuted] = useState(initialPrefs.muted);
   const [modifiedCount, setModifiedCount] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [pendingBackup, setPendingBackup] = useState<MapBackupPayload | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [breakRing, setBreakRing] = useState({ progress: 0, x: 0, y: 0 });
@@ -483,6 +499,10 @@ export default function App() {
       onInteractBlock: (type, bx, by, bz) => handleInteractBlock(type, bx, by, bz),
       onBlockBroken: (bx, by, bz) => handleBlockBroken(bx, by, bz),
       onToast: (msg) => showActionToast(msg),
+      onHistoryChange: (undoAvail, redoAvail) => {
+        setCanUndo(undoAvail);
+        setCanRedo(redoAvail);
+      },
     });
 
     engineRef.current = engine;
@@ -601,6 +621,20 @@ export default function App() {
       ) {
         e.preventDefault();
         handleToggleHud();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        !paused &&
+        !catalogOpen &&
+        !furnitureCatalogOpen &&
+        !activeStation
+      ) {
+        if (e.code === 'KeyZ' && !e.shiftKey) {
+          e.preventDefault();
+          engineRef.current?.undo();
+        } else if (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)) {
+          e.preventDefault();
+          engineRef.current?.redo();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -753,6 +787,72 @@ export default function App() {
     engineRef.current?.enterGame();
   };
 
+  const handleExportBackup = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    try {
+      setBackupError(null);
+      const snapshot = engine.exportMapBackupSnapshot();
+      const now = new Date();
+      const payload: MapBackupPayload = {
+        format: 'blococraft-map-backup',
+        version: 1,
+        mapName: 'Meu Mapa BlocoCraft',
+        exportedAt: now.toISOString(),
+        modifiedCount: snapshot.modifiedCount,
+        furnitureCount: snapshot.furnitureCount,
+        playerPos: snapshot.playerPos,
+        previewImage: snapshot.previewImage,
+        world: snapshot.world,
+        furniture: snapshot.furniture,
+        entities,
+      };
+      const html = buildBackupHtml(payload);
+      const fileName = downloadBackupHtml(html, now);
+      soundManager.playClick();
+      showActionToast(`Backup salvo: ${fileName}`);
+    } catch {
+      setBackupError('Não foi possível gerar o arquivo de backup.');
+    }
+  };
+
+  const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      setBackupError(null);
+      const text = await file.text();
+      const parsed = parseBackupHtml(text);
+      setPendingBackup(parsed);
+      soundManager.playClick();
+    } catch (err) {
+      setPendingBackup(null);
+      setBackupError(err instanceof Error ? err.message : 'Erro ao ler o arquivo .html.');
+    }
+  };
+
+  const handleConfirmImportBackup = () => {
+    if (!pendingBackup || !engineRef.current) return;
+    savePersistedEntities(pendingBackup.entities);
+    setEntities(pendingBackup.entities);
+    setActiveStation(null);
+    setFurnitureCatalogOpen(false);
+    setCatalogOpen(false);
+    setHeldFurnitureId(null);
+    engineRef.current.setHeldFurniture(null);
+    engineRef.current.importMapBackupSnapshot(pendingBackup.world, pendingBackup.furniture);
+    setPendingBackup(null);
+    setBackupError(null);
+    setConfirmReset(false);
+    setPaused(false);
+    setStarted(true);
+    engineRef.current.setModalOpen(false);
+    engineRef.current.enterGame();
+    soundManager.playClick();
+    showActionToast(`Mapa carregado (${formatBackupDate(pendingBackup.exportedAt)})`);
+  };
+
   const handleSelectCatalogBlock = (blockId: BlockIdType) => {
     const slot = activeSlot;
     setHotbar((prev) => {
@@ -849,29 +949,69 @@ export default function App() {
         <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-4">
           {/* Top HUD Strip (Compact <= 52px height) */}
           <div className="flex items-start justify-between gap-2">
-              {/* Top-left Coordinates & Target Telemetry */}
-              <div
-                onPointerDown={(e) => e.stopPropagation()}
-                onPointerUp={(e) => e.stopPropagation()}
-                className="pointer-events-auto bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 text-[11px] sm:text-xs text-slate-200 shadow"
-              >
-                <div className="flex items-center gap-2">
-                  <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span className="font-mono-tabular tracking-tight text-white">
-                    {coords.x}, {coords.y}, {coords.z}
-                  </span>
+              {/* Top-left Coordinates, Target Telemetry & Compact Undo/Redo Buttons */}
+              <div className="flex flex-col items-start gap-1.5">
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  className="pointer-events-auto bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 text-[11px] sm:text-xs text-slate-200 shadow"
+                >
+                  <div className="flex items-center gap-2">
+                    <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="font-mono-tabular tracking-tight text-white">
+                      {coords.x}, {coords.y}, {coords.z}
+                    </span>
+                    {targetBlockName && (
+                      <>
+                        <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
+                        <span className="text-emerald-300 font-medium hidden sm:inline truncate max-w-[140px]">
+                          {targetBlockName}
+                        </span>
+                      </>
+                    )}
+                  </div>
                   {targetBlockName && (
-                    <>
-                      <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
-                      <span className="text-emerald-300 font-medium hidden sm:inline truncate max-w-[140px]">
-                        {targetBlockName}
-                      </span>
-                    </>
+                    <div className="sm:hidden text-[10px] text-emerald-300 font-medium truncate max-w-[140px] mt-0.5">
+                      {targetBlockName}
+                    </div>
                   )}
                 </div>
-                {targetBlockName && (
-                  <div className="sm:hidden text-[10px] text-emerald-300 font-medium truncate max-w-[140px] mt-0.5">
-                    {targetBlockName}
+
+                {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onPointerUp={(e) => e.stopPropagation()}
+                    className="pointer-events-auto flex items-center gap-1 bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg p-1 shadow"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.undo()}
+                      disabled={!canUndo}
+                      aria-label="Desfazer última ação"
+                      title="Desfazer / Reverter (Ctrl+Z)"
+                      className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors ${
+                        canUndo
+                          ? 'text-white hover:bg-white/15 active:bg-white/25'
+                          : 'text-slate-500 opacity-50 cursor-not-allowed'
+                      }`}
+                    >
+                      <Undo2 className="w-4 h-4" />
+                    </button>
+                    <div className="w-px h-4 bg-white/15" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.redo()}
+                      disabled={!canRedo}
+                      aria-label="Refazer ação"
+                      title="Refazer / Voltar (Ctrl+Y)"
+                      className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors ${
+                        canRedo
+                          ? 'text-white hover:bg-white/15 active:bg-white/25'
+                          : 'text-slate-500 opacity-50 cursor-not-allowed'
+                      }`}
+                    >
+                      <Redo2 className="w-4 h-4" />
+                    </button>
                   </div>
                 )}
               </div>
@@ -1462,6 +1602,85 @@ export default function App() {
                   {flyMode ? 'Modo Voo: Ativo' : 'Modo Caminhada'}
                 </button>
               </div>
+            </div>
+
+            {/* Portable HTML Map Backup (with live front photo + date + full map data) */}
+            <div className="bg-slate-950/60 border border-white/10 rounded-xl p-3.5 mb-5">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div>
+                  <div className="text-xs font-semibold text-white">Backup do Mapa (.html)</div>
+                  <div className="text-[11px] text-slate-400">
+                    Salva foto da frente, data e todo o mapa para guardar ou enviar
+                  </div>
+                </div>
+              </div>
+
+              <input
+                ref={backupFileInputRef}
+                type="file"
+                accept=".html,.htm,text/html"
+                onChange={handleBackupFileSelected}
+                className="hidden"
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportBackup}
+                  className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 text-xs font-semibold transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>Salvar Backup (.html)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => backupFileInputRef.current?.click()}
+                  className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 text-xs font-semibold transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>Carregar Backup (.html)</span>
+                </button>
+              </div>
+
+              {backupError && (
+                <div className="mt-2.5 text-xs text-red-300 bg-red-500/10 border border-red-400/30 rounded-lg px-3 py-2">
+                  {backupError}
+                </div>
+              )}
+
+              {pendingBackup && (
+                <div className="mt-3 rounded-xl border border-emerald-400/35 bg-slate-900/90 overflow-hidden">
+                  {pendingBackup.previewImage && (
+                    <img
+                      src={pendingBackup.previewImage}
+                      alt={`Prévia de ${pendingBackup.mapName}`}
+                      className="w-full h-36 object-cover block bg-slate-950"
+                    />
+                  )}
+                  <div className="p-3">
+                    <div className="text-xs font-semibold text-white">{pendingBackup.mapName}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {formatBackupDate(pendingBackup.exportedAt)} · {pendingBackup.modifiedCount} edições · {pendingBackup.furnitureCount} móveis
+                    </div>
+                    <div className="flex items-center gap-2 mt-3">
+                      <button
+                        type="button"
+                        onClick={handleConfirmImportBackup}
+                        className="flex-1 py-2 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold transition-colors"
+                      >
+                        Carregar Este Mapa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingBackup(null)}
+                        className="py-2 px-3 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-medium transition-colors"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Quick Controls Summary */}
