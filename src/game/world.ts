@@ -2506,22 +2506,18 @@ export class VoxelWorld {
       if (!open) {
         emitSubBox(buf, wx, wy, wz, rot, x0, y0, lz0, x1, y1, lz1, faces, false, tint);
       } else if (!flipSwing) {
-        // Swing 90° into +Z inside cell
+        // Swing 90° into +Z keeping exact 1:1 door dimensions (never shrink leaf when opening)
         const ox0 = leafStart + (lz0 - z0);
         const ox1 = leafStart + (lz1 - z0);
-        const maxSwingSpan = Math.min(0.82, 0.96 - z0);
-        const ratio = maxSwingSpan / leafW;
-        const oz0 = z0 + 0.02 + (x0 - leafStart) * ratio;
-        const oz1 = z0 + 0.02 + (x1 - leafStart) * ratio;
+        const oz0 = z0 + 0.02 + (x0 - leafStart);
+        const oz1 = z0 + 0.02 + (x1 - leafStart);
         emitSubBox(buf, wx, wy, wz, rot, ox0, y0, oz0, ox1, y1, oz1, faces, false, tint);
       } else {
-        // Swing 90° into -Z inside cell when aligned to back edge
+        // Swing 90° into -Z keeping exact 1:1 door dimensions when aligned to back edge
         const ox0 = leafStart + (lz0 - z0);
         const ox1 = leafStart + (lz1 - z0);
-        const maxSwingSpan = Math.min(0.82, z1 - 0.04);
-        const ratio = maxSwingSpan / leafW;
-        const oz1 = z1 - 0.02 - (x0 - leafStart) * ratio;
-        const oz0 = z1 - 0.02 - (x1 - leafStart) * ratio;
+        const oz1 = z1 - 0.02 - (x0 - leafStart);
+        const oz0 = z1 - 0.02 - (x1 - leafStart);
         emitSubBox(buf, wx, wy, wz, rot, ox0, y0, oz0, ox1, y1, oz1, faces, false, tint);
       }
     };

@@ -270,17 +270,19 @@ export function getLocalColliders(
     const xStart = doorExt?.xStart ?? -extLeft;
     const xEnd = doorExt?.xEnd ?? 1 + extRight;
     if (open) {
-      const leafSpan = Math.max(0.2, xEnd - xStart - 0.18);
-      const swingZ = Math.min(0.84, leafSpan);
+      const spanW = Math.max(0.14, xEnd - xStart);
+      const jambT = Math.min(0.09, spanW * 0.14);
+      const leafStart = xStart + jambT;
+      const leafW = Math.max(0.08, xEnd - jambT - leafStart);
       if (!flipSwing) {
         return [
-          rotateAABB({ minX: xStart, minY: 0, minZ: z0 - 0.02, maxX: xStart + 0.22, maxY: 1, maxZ: Math.min(0.98, z0 + swingZ) }, rot),
-          rotateAABB({ minX: xEnd - 0.10, minY: 0, minZ: z0 - 0.02, maxX: xEnd, maxY: 1, maxZ: z1 + 0.02 }, rot),
+          rotateAABB({ minX: xStart, minY: 0, minZ: z0 - 0.02, maxX: leafStart + (z1 - z0) + 0.04, maxY: 1, maxZ: z0 + 0.02 + leafW }, rot),
+          rotateAABB({ minX: xEnd - jambT, minY: 0, minZ: z0 - 0.02, maxX: xEnd, maxY: 1, maxZ: z1 + 0.02 }, rot),
         ];
       }
       return [
-        rotateAABB({ minX: xStart, minY: 0, minZ: Math.max(0.02, z1 - swingZ), maxX: xStart + 0.22, maxY: 1, maxZ: z1 + 0.02 }, rot),
-        rotateAABB({ minX: xEnd - 0.10, minY: 0, minZ: z0 - 0.02, maxX: xEnd, maxY: 1, maxZ: z1 + 0.02 }, rot),
+        rotateAABB({ minX: xStart, minY: 0, minZ: z1 - 0.02 - leafW, maxX: leafStart + (z1 - z0) + 0.04, maxY: 1, maxZ: z1 + 0.02 }, rot),
+        rotateAABB({ minX: xEnd - jambT, minY: 0, minZ: z0 - 0.02, maxX: xEnd, maxY: 1, maxZ: z1 + 0.02 }, rot),
       ];
     }
     return [rotateAABB({ minX: xStart, minY: 0, minZ: z0 - 0.02, maxX: xEnd, maxY: 1, maxZ: z1 + 0.02 }, rot)];
