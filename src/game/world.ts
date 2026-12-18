@@ -1530,8 +1530,8 @@ export class VoxelWorld {
 
   private rebuildAffectedNeighbors(chunk: ChunkData, cx: number, cz: number, lx: number, lz: number): void {
     this.rebuildChunkMesh(chunk);
-    const dx = lx === 0 ? -1 : lx === CHUNK_SIZE - 1 ? 1 : 0;
-    const dz = lz === 0 ? -1 : lz === CHUNK_SIZE - 1 ? 1 : 0;
+    const dx = lx <= 1 ? -1 : lx >= CHUNK_SIZE - 2 ? 1 : 0;
+    const dz = lz <= 1 ? -1 : lz >= CHUNK_SIZE - 2 ? 1 : 0;
     if (dx !== 0) {
       const n = this.chunks.get(this.chunkKey(cx + dx, cz));
       if (n) this.rebuildChunkMesh(n);
@@ -2870,8 +2870,7 @@ export class VoxelWorld {
     const neighborHasUnderCeramic = this.underCeramics.has(this.blockKey(nx, wy, nz));
     const neighborBlock = this.getBlock(nx, wy, nz);
     const isDoorNeighbor = BLOCKS[neighborBlock]?.specialShape === 'door';
-    const ceramicAcrossDoor = isDoorNeighbor && this.isCeramicAt(nx + dx, wy, nz + dz);
-    const doorThresholdDepth = ceramicAcrossDoor ? 0.50 : 1.0;
+    const ceramicAcross = this.isCeramicAt(nx + dx, wy, nz + dz);
 
     // Convert floor-touching colliders to local (wx, wy, wz) coords & measure facing span
     type LocalBox = { perp0: number; perp1: number; depthNear: number; depthFar: number; isOpening: boolean };
@@ -3033,9 +3032,15 @@ export class VoxelWorld {
         }
       }
 
-      // Always complete ceramic floor completely under door openings (never leaving a gap under the door)
-      if (!neighborHasUnderCeramic && isDoorNeighbor && doorThresholdDepth > extGap + 0.01) {
-        extraFloorRects.push(toLocalFloorRectBetween(extSpanMin, extSpanMax, extGap, doorThresholdDepth));
+      // Complete ceramic cleanly underneath the door opening without ever crossing to the far room side
+      if (!neighborHasUnderCeramic && isDoorNeighbor) {
+        const doorMidDepth = Math.max(0, Math.min(1, (bestWide.depthNear + bestWide.depthFar) * 0.5));
+        const doorEndDepth = ceramicAcross
+          ? doorMidDepth
+          : Math.min(1.0, Math.max(doorMidDepth, bestWide.depthFar));
+        if (doorEndDepth > extGap + 0.01) {
+          extraFloorRects.push(toLocalFloorRectBetween(extSpanMin, extSpanMax, extGap, doorEndDepth));
+        }
       }
 
       if (neighborHasUnderCeramic) {
@@ -3090,13 +3095,15 @@ export class VoxelWorld {
         }
 
         // Complete ceramic underneath the doorway opening span between embedded Boneca jambs
+        // (stops at door centerline when ceramic is on the other side, or at the outer frame face otherwise)
         if (isDoorNeighbor) {
           const fromD = extGap <= 0.015 ? 0 : extGap;
-          if (doorThresholdDepth > fromD + 0.01) {
-            for (const b of frontBoxes) {
-              if (b.isOpening && b.s1 - b.s0 >= 0.06) {
-                extraFloorRects.push(toLocalFloorRectBetween(b.s0, b.s1, fromD, doorThresholdDepth));
-              }
+          for (const b of frontBoxes) {
+            if (!b.isOpening || b.s1 - b.s0 < 0.06) continue;
+            const midD = Math.max(0, Math.min(1, (b.depthNear + b.depthFar) * 0.5));
+            const endD = ceramicAcross ? midD : Math.min(1.0, Math.max(midD, b.depthFar));
+            if (endD > fromD + 0.01) {
+              extraFloorRects.push(toLocalFloorRectBetween(b.s0, b.s1, fromD, endD));
             }
           }
           // If flush jambs were present, still emit the doorway threshold extension!
@@ -3105,9 +3112,14 @@ export class VoxelWorld {
           }
         } else if (mergedSolid.length >= 2) {
           // Also extend ceramic cleanly through an open doorway gap between two Bonecas / two fillPieces even before placing a door
+          // without ever crossing past the wall/jamb plane into the opposite room
           const fromD = extGap <= 0.015 ? 0 : extGap;
-          const ceramicAcross = this.isCeramicAt(nx + dx, wy, nz + dz);
-          const gapFillDepth = ceramicAcross ? 0.50 : 1.0;
+          let maxFar = extGap;
+          for (const b of frontBoxes) {
+            if (!b.isOpening && b.depthFar > maxFar) maxFar = b.depthFar;
+          }
+          const midD = Math.max(0, Math.min(1, (fromD + maxFar) * 0.5));
+          const gapFillDepth = ceramicAcross ? midD : Math.min(1.0, Math.max(midD, maxFar));
           if (gapFillDepth > fromD + 0.01) {
             for (let i = 0; i < mergedSolid.length - 1; i++) {
               const gapS0 = mergedSolid[i].s1;
@@ -3732,6 +3744,13 @@ export class VoxelWorld {
     return this.subtractFloorRects(pocket, covered);
   }
 
+  private getCeramicTypeAt(wx: number, wy: number, wz: number): BlockIdType {
+    if (!this.inYBounds(wy)) return BlockId.AIR;
+    const id = this.getBlock(wx, wy, wz);
+    if (BLOCKS[id]?.specialShape === 'ceramic') return id;
+    return this.underCeramics.get(this.blockKey(wx, wy, wz)) ?? BlockId.AIR;
+  }
+
   private emitUnderCeramicOverlay(
     buf: MeshBuffers,
     wx: number,
@@ -3757,14 +3776,154 @@ export class VoxelWorld {
         blockers.push([f.minX, f.minZ, f.maxX, f.maxZ]);
       }
     }
-    const openRects = blockers.length > 0 ? this.subtractFloorRects([0, 0, 1, 1], blockers) : [[0, 0, 1, 1] as [number, number, number, number]];
+
+    const negXCer = this.getCeramicTypeAt(wx - 1, wy, wz);
+    const posXCer = this.getCeramicTypeAt(wx + 1, wy, wz);
+    const negZCer = this.getCeramicTypeAt(wx, wy, wz - 1);
+    const posZCer = this.getCeramicTypeAt(wx, wy, wz + 1);
+
+    const emitForType = (typeId: BlockIdType, rects: [number, number, number, number][]) => {
+      if (rects.length === 0) return;
+      if (typeId === BlockId.DIAGONAL_CERAMIC) {
+        this.emitDiagonalCeramicFloorAndBaseboard(buf, wx, wy, wz, rects);
+      } else {
+        this.emitCeramicFloorAndBaseboard(buf, wx, wy, wz, rects);
+      }
+    };
+
+    // For doors (and windows), split cleanly along the opening plane when opposite rooms have different ceramics
+    // or stop at the outer door frame face so ceramic never pokes out into the other room or yard.
+    if (def && (def.specialShape === 'door' || def.specialShape === 'window')) {
+      const alignment = this.getWallAlignmentForOpening(wx, wy, wz, st.rot, def.specialShape === 'door', st.topHalf);
+      const locals = getLocalColliders(st.shape, st.rot, def.specialShape, false, alignment);
+      const refBox = locals[0];
+      if (refBox) {
+        const spanX = refBox.maxX - refBox.minX;
+        const spanZ = refBox.maxZ - refBox.minZ;
+        const isWallAlongX = spanX >= spanZ;
+        const plane0 = isWallAlongX ? Math.max(0, refBox.minZ) : Math.max(0, refBox.minX);
+        const plane1 = isWallAlongX ? Math.min(1, refBox.maxZ) : Math.min(1, refBox.maxX);
+        const planeMid = (plane0 + plane1) * 0.5;
+        const sideACer = isWallAlongX ? negZCer : negXCer;
+        const sideBCer = isWallAlongX ? posZCer : posXCer;
+
+        const sideARect: [number, number, number, number] | null = (() => {
+          if (sideACer === BlockId.AIR && sideBCer !== BlockId.AIR) return null;
+          if (sideACer === BlockId.AIR && sideBCer === BlockId.AIR) {
+            return isWallAlongX ? [0, 0, 1, planeMid] : [0, 0, planeMid, 1];
+          }
+          const end = sideBCer !== BlockId.AIR ? planeMid : Math.min(1, plane1);
+          return isWallAlongX ? [0, 0, 1, end] : [0, 0, end, 1];
+        })();
+        const sideBRect: [number, number, number, number] | null = (() => {
+          if (sideBCer === BlockId.AIR && sideACer !== BlockId.AIR) return null;
+          if (sideACer === BlockId.AIR && sideBCer === BlockId.AIR) {
+            return isWallAlongX ? [0, planeMid, 1, 1] : [planeMid, 0, 1, 1];
+          }
+          const start = sideACer !== BlockId.AIR ? planeMid : Math.max(0, plane0);
+          return isWallAlongX ? [0, start, 1, 1] : [start, 0, 1, 1];
+        })();
+
+        const clipOpen = (r: [number, number, number, number] | null) =>
+          r ? (blockers.length > 0 ? this.subtractFloorRects(r, blockers) : [r]) : [];
+
+        if (sideACer !== BlockId.AIR && sideBCer !== BlockId.AIR && sideACer !== sideBCer) {
+          emitForType(sideACer, clipOpen(sideARect));
+          emitForType(sideBCer, clipOpen(sideBRect));
+          return;
+        }
+        const chosenA = sideACer !== BlockId.AIR ? sideACer : ceramicId;
+        const chosenB = sideBCer !== BlockId.AIR ? sideBCer : ceramicId;
+        if (sideARect && sideBRect && chosenA === chosenB) {
+          emitForType(chosenA, [...clipOpen(sideARect), ...clipOpen(sideBRect)]);
+          return;
+        }
+        if (sideARect) emitForType(chosenA, clipOpen(sideARect));
+        if (sideBRect) emitForType(chosenB, clipOpen(sideBRect));
+        return;
+      }
+    }
+
+    const openRects =
+      blockers.length > 0
+        ? this.subtractFloorRects([0, 0, 1, 1], blockers)
+        : [[0, 0, 1, 1] as [number, number, number, number]];
     if (openRects.length === 0) return;
 
-    if (ceramicId === BlockId.DIAGONAL_CERAMIC) {
-      this.emitDiagonalCeramicFloorAndBaseboard(buf, wx, wy, wz, openRects);
-    } else {
-      this.emitCeramicFloorAndBaseboard(buf, wx, wy, wz, openRects);
+    // For dividing walls / Bonecas / fillPieces: keep each side's strip strictly matched to the room it faces
+    // so one ceramic type NEVER bleeds under the wall onto the opposite side.
+    if (openRects.length > 1) {
+      const grouped = new Map<BlockIdType, [number, number, number, number][]>();
+      const pushRect = (id: BlockIdType, r: [number, number, number, number]) => {
+        const list = grouped.get(id) ?? [];
+        list.push(r);
+        grouped.set(id, list);
+      };
+      for (const r of openRects) {
+        const [rx0, rz0, rx1, rz1] = r;
+        const touchesNegX = rx0 <= 0.015;
+        const touchesPosX = rx1 >= 0.985;
+        const touchesNegZ = rz0 <= 0.015;
+        const touchesPosZ = rz1 >= 0.985;
+        // Collect ceramic neighbors that strictly border this side strip (excluding full-span opposite faces)
+        const sideCers: BlockIdType[] = [];
+        if (touchesNegX && !touchesPosX && negXCer !== BlockId.AIR) sideCers.push(negXCer);
+        if (touchesPosX && !touchesNegX && posXCer !== BlockId.AIR) sideCers.push(posXCer);
+        if (touchesNegZ && !touchesPosZ && negZCer !== BlockId.AIR) sideCers.push(negZCer);
+        if (touchesPosZ && !touchesNegZ && posZCer !== BlockId.AIR) sideCers.push(posZCer);
+
+        if (sideCers.length > 0) {
+          // If this strip faces the opposite room's different ceramic, use that room's ceramic instead of bleeding across
+          const resolved = sideCers.includes(ceramicId) ? ceramicId : sideCers[0];
+          pushRect(resolved, r);
+        } else {
+          // Open middle gap (e.g. doorway between two Bonecas): split at midpoint if opposite rooms differ
+          const hasDiffZ = negZCer !== BlockId.AIR && posZCer !== BlockId.AIR && negZCer !== posZCer;
+          const hasDiffX = negXCer !== BlockId.AIR && posXCer !== BlockId.AIR && negXCer !== posXCer;
+          if (hasDiffZ && rz0 < 0.49 && rz1 > 0.51) {
+            pushRect(negZCer, [rx0, rz0, rx1, 0.5]);
+            pushRect(posZCer, [rx0, 0.5, rx1, rz1]);
+          } else if (hasDiffX && rx0 < 0.49 && rx1 > 0.51) {
+            pushRect(negXCer, [rx0, rz0, 0.5, rz1]);
+            pushRect(posXCer, [0.5, rz0, rx1, rz1]);
+          } else {
+            // Check if this strip only belongs to the far room side with AIR on it while opposite side matches ceramicId
+            const farOnlyAir =
+              (touchesNegZ && !touchesPosZ && negZCer === BlockId.AIR && posZCer === ceramicId) ||
+              (touchesPosZ && !touchesNegZ && posZCer === BlockId.AIR && negZCer === ceramicId) ||
+              (touchesNegX && !touchesPosX && negXCer === BlockId.AIR && posXCer === ceramicId) ||
+              (touchesPosX && !touchesNegX && posXCer === BlockId.AIR && negXCer === ceramicId);
+            if (!farOnlyAir) {
+              // If an open doorway gap spans both sides with ceramic on only one side, stop at the outer jamb face
+              let cr0 = rx0;
+              let cz0 = rz0;
+              let cr1 = rx1;
+              let cz1 = rz1;
+              if (touchesNegZ && touchesPosZ && negZCer !== posZCer && (negZCer === BlockId.AIR || posZCer === BlockId.AIR)) {
+                const bMinZ = Math.min(...blockers.map((b) => b[1]));
+                const bMaxZ = Math.max(...blockers.map((b) => b[3]));
+                if (negZCer === BlockId.AIR) cz0 = Math.max(cz0, bMinZ);
+                else cz1 = Math.min(cz1, bMaxZ);
+              } else if (touchesNegX && touchesPosX && negXCer !== posXCer && (negXCer === BlockId.AIR || posXCer === BlockId.AIR)) {
+                const bMinX = Math.min(...blockers.map((b) => b[0]));
+                const bMaxX = Math.max(...blockers.map((b) => b[2]));
+                if (negXCer === BlockId.AIR) cr0 = Math.max(cr0, bMinX);
+                else cr1 = Math.min(cr1, bMaxX);
+              }
+              if (cr1 - cr0 > 0.01 && cz1 - cz0 > 0.01) {
+                pushRect(ceramicId, [cr0, cz0, cr1, cz1]);
+              }
+            }
+          }
+        }
+      }
+      for (const [typeId, rects] of grouped) {
+        emitForType(typeId, rects);
+      }
+      return;
     }
+
+    emitForType(ceramicId, openRects);
   }
 
   /**
