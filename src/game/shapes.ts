@@ -12,11 +12,21 @@ export const BlockShape = {
   ROOF_TIMBER: 10,
   ROOF_RIDGE: 11,
   THIN_RAMP: 12,
+  BONECA: 13,
 } as const;
 
 export type BlockShapeType = (typeof BlockShape)[keyof typeof BlockShape];
 export type BlockRotation = 0 | 1 | 2 | 3;
 export type WallAlignment = 'center' | 'front' | 'back';
+export type NibSide = 'left' | 'right' | 'both';
+export type NibSizeIndex = 0 | 1 | 2 | 3;
+
+export const NIB_SIZE_OPTIONS: { id: NibSizeIndex; label: string; width: number; bothWidth: number }[] = [
+  { id: 0, label: '15cm', width: 0.16, bothWidth: 0.16 },
+  { id: 1, label: '1/4', width: 0.25, bothWidth: 0.25 },
+  { id: 2, label: '1/2', width: 0.50, bothWidth: 0.35 },
+  { id: 3, label: '3/4', width: 0.75, bothWidth: 0.42 },
+];
 
 export const FaceDir = {
   TOP: 0,    // +Y
@@ -77,6 +87,7 @@ export const SHAPE_LIST: ShapeDefinition[] = [
   { id: BlockShape.STAIRS, name: 'Escada', shortName: 'Escada', rotatable: true, isRoofLike: true, description: 'Degraus caminháveis com encaixe automático' },
   { id: BlockShape.WALL_CENTER, name: 'Parede Fina (Centro)', shortName: 'Parede', rotatable: true, description: 'Parede fina central que conecta quinas, portas e janelas' },
   { id: BlockShape.WALL_EDGE, name: 'Parede de Borda', shortName: 'Borda', rotatable: true, description: 'Parede fina alinhada na borda com encaixe de canto' },
+  { id: BlockShape.BONECA, name: 'Boneca de Alvenaria', shortName: 'Boneca', rotatable: true, description: 'Meia-parede na espessura da parede para portas e divisórias' },
   { id: BlockShape.SLAB_BOTTOM, name: 'Laje Inferior', shortName: 'Laje ↓', rotatable: false, description: 'Meia altura no chão ou piso' },
   { id: BlockShape.SLAB_TOP, name: 'Laje Superior', shortName: 'Laje ↑', rotatable: false, description: 'Meia altura no teto ou marquise' },
   { id: BlockShape.PILLAR, name: 'Pilar Arquitetônico', shortName: 'Pilar', rotatable: false, description: 'Coluna estrutural com base e capitel' },
@@ -92,16 +103,22 @@ export const SHAPE_MAP: Record<BlockShapeType, ShapeDefinition> = SHAPE_LIST.red
 );
 
 // Bit-packed metadata inside 1 byte:
-// bits 0..3: shape (0..15)
+// bits 0..3: shape (0..15; 13=BONECA left, 14=BONECA right, 15=BONECA both)
 // bits 4..5: rotation (0..3 -> 0°, 90°, 180°, 270° around Y)
-// bit 6: open (for doors: 0=closed, 1=open)
-// bit 7: topHalf (for 2-block-tall doors: 0=bottom, 1=top)
+// bit 6: open (for doors: 0=closed, 1=open) | bit 0 of nibSize for BONECA
+// bit 7: topHalf (for 2-block-tall doors: 0=bottom, 1=top) | bit 1 of nibSize for BONECA
 export function packMeta(
   shape: BlockShapeType,
   rot: BlockRotation = 0,
   open = false,
-  topHalf = false
+  topHalf = false,
+  nibSide: NibSide = 'left',
+  nibSize: NibSizeIndex = 2
 ): number {
+  if (shape === BlockShape.BONECA) {
+    const rawShape = nibSide === 'right' ? 14 : nibSide === 'both' ? 15 : 13;
+    return (rawShape & 0x0f) | ((rot & 0x03) << 4) | ((nibSize & 0x03) << 6);
+  }
   return (shape & 0x0f) | ((rot & 0x03) << 4) | (open ? 0x40 : 0) | (topHalf ? 0x80 : 0);
 }
 
@@ -110,13 +127,20 @@ export function unpackMeta(meta: number): {
   rot: BlockRotation;
   open: boolean;
   topHalf: boolean;
+  nibSide: NibSide;
+  nibSize: NibSizeIndex;
 } {
   const rawShape = meta & 0x0f;
-  const shape = (rawShape <= BlockShape.THIN_RAMP ? rawShape : BlockShape.FULL) as BlockShapeType;
   const rot = ((meta >> 4) & 0x03) as BlockRotation;
+  if (rawShape >= 13 && rawShape <= 15) {
+    const nibSide: NibSide = rawShape === 14 ? 'right' : rawShape === 15 ? 'both' : 'left';
+    const nibSize = ((meta >> 6) & 0x03) as NibSizeIndex;
+    return { shape: BlockShape.BONECA, rot, open: false, topHalf: false, nibSide, nibSize };
+  }
+  const shape = (rawShape <= BlockShape.THIN_RAMP ? rawShape : BlockShape.FULL) as BlockShapeType;
   const open = (meta & 0x40) !== 0;
   const topHalf = (meta & 0x80) !== 0;
-  return { shape, rot, open, topHalf };
+  return { shape, rot, open, topHalf, nibSide: 'left', nibSize: 2 };
 }
 
 export function yawToRotation(yaw: number): BlockRotation {
@@ -136,6 +160,19 @@ export function rotateLocalPoint(x: number, y: number, z: number, rot: BlockRota
       return [1 - x, y, 1 - z];
     case 3:
       return [1 - z, y, x];
+  }
+}
+
+export function inverseRotateLocalPoint(x: number, y: number, z: number, rot: BlockRotation): [number, number, number] {
+  switch (rot) {
+    case 0:
+      return [x, y, z];
+    case 1:
+      return [1 - z, y, x];
+    case 2:
+      return [1 - x, y, 1 - z];
+    case 3:
+      return [z, y, 1 - x];
   }
 }
 
@@ -189,6 +226,30 @@ export function getDoorBoundsForAlignment(alignment: WallAlignment): { z0: numbe
   return { z0: 0.42, z1: 0.58, flipSwing: false };
 }
 
+export function getBonecaLocalBoxes(
+  rot: BlockRotation,
+  alignment: WallAlignment,
+  nibSide: NibSide,
+  nibSize: NibSizeIndex
+): AABB[] {
+  const z0 = alignment === 'front' ? 0.0 : alignment === 'back' ? 0.76 : 0.37;
+  const z1 = alignment === 'front' ? 0.24 : alignment === 'back' ? 1.0 : 0.63;
+  const opt = NIB_SIZE_OPTIONS[nibSize] ?? NIB_SIZE_OPTIONS[2];
+
+  if (nibSide === 'both') {
+    const w = opt.bothWidth;
+    return [
+      rotateAABB({ minX: 0, minY: 0, minZ: z0, maxX: w, maxY: 1, maxZ: z1 }, rot),
+      rotateAABB({ minX: 1 - w, minY: 0, minZ: z0, maxX: 1, maxY: 1, maxZ: z1 }, rot),
+    ];
+  }
+  const w = opt.width;
+  if (nibSide === 'right') {
+    return [rotateAABB({ minX: 1 - w, minY: 0, minZ: z0, maxX: 1, maxY: 1, maxZ: z1 }, rot)];
+  }
+  return [rotateAABB({ minX: 0, minY: 0, minZ: z0, maxX: w, maxY: 1, maxZ: z1 }, rot)];
+}
+
 /**
  * Returns local [0..1] collision boxes for any sculpted shape, door, or window.
  */
@@ -197,23 +258,32 @@ export function getLocalColliders(
   rot: BlockRotation,
   special?: 'door' | 'window',
   open = false,
-  wallAlignment: WallAlignment = 'center'
+  wallAlignment: WallAlignment = 'center',
+  nibSide: NibSide = 'left',
+  nibSize: NibSizeIndex = 2,
+  doorExt?: { extLeft: number; extRight: number }
 ): AABB[] {
   if (special === 'door') {
     const { z0, z1, flipSwing } = getDoorBoundsForAlignment(wallAlignment);
+    const extLeft = doorExt?.extLeft ?? 0;
+    const extRight = doorExt?.extRight ?? 0;
+    const xStart = -extLeft;
+    const xEnd = 1 + extRight;
     if (open) {
+      const leafSpan = Math.max(0.2, xEnd - xStart - 0.18);
+      const swingZ = Math.min(0.84, leafSpan);
       if (!flipSwing) {
         return [
-          rotateAABB({ minX: 0.0, minY: 0, minZ: z0 - 0.02, maxX: 0.22, maxY: 1, maxZ: Math.min(0.98, z0 + 0.82) }, rot),
-          rotateAABB({ minX: 0.9, minY: 0, minZ: z0 - 0.02, maxX: 1.0, maxY: 1, maxZ: z1 + 0.02 }, rot),
+          rotateAABB({ minX: xStart, minY: 0, minZ: z0 - 0.02, maxX: xStart + 0.22, maxY: 1, maxZ: Math.min(0.98, z0 + swingZ) }, rot),
+          rotateAABB({ minX: xEnd - 0.10, minY: 0, minZ: z0 - 0.02, maxX: xEnd, maxY: 1, maxZ: z1 + 0.02 }, rot),
         ];
       }
       return [
-        rotateAABB({ minX: 0.0, minY: 0, minZ: Math.max(0.02, z1 - 0.82), maxX: 0.22, maxY: 1, maxZ: z1 + 0.02 }, rot),
-        rotateAABB({ minX: 0.9, minY: 0, minZ: z0 - 0.02, maxX: 1.0, maxY: 1, maxZ: z1 + 0.02 }, rot),
+        rotateAABB({ minX: xStart, minY: 0, minZ: Math.max(0.02, z1 - swingZ), maxX: xStart + 0.22, maxY: 1, maxZ: z1 + 0.02 }, rot),
+        rotateAABB({ minX: xEnd - 0.10, minY: 0, minZ: z0 - 0.02, maxX: xEnd, maxY: 1, maxZ: z1 + 0.02 }, rot),
       ];
     }
-    return [rotateAABB({ minX: 0, minY: 0, minZ: z0 - 0.02, maxX: 1, maxY: 1, maxZ: z1 + 0.02 }, rot)];
+    return [rotateAABB({ minX: xStart, minY: 0, minZ: z0 - 0.02, maxX: xEnd, maxY: 1, maxZ: z1 + 0.02 }, rot)];
   }
 
   if (special === 'window') {
@@ -236,6 +306,9 @@ export function getLocalColliders(
 
     case BlockShape.WALL_CENTER:
       return [rotateAABB({ minX: 0, minY: 0, minZ: 0.37, maxX: 1, maxY: 1, maxZ: 0.63 }, rot)];
+
+    case BlockShape.BONECA:
+      return getBonecaLocalBoxes(rot, wallAlignment, nibSide, nibSize);
 
     case BlockShape.PILLAR:
       return [{ minX: 0.28, minY: 0, minZ: 0.28, maxX: 0.72, maxY: 1, maxZ: 0.72 }];
@@ -1152,6 +1225,11 @@ export function emitSculptedShapeMesh(
       break;
     case BlockShape.WALL_CENTER:
       emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0.37, 1, 1, 0.63, faces, emissive, 1.0, faceOverrides);
+      break;
+    case BlockShape.BONECA:
+      for (const b of getBonecaLocalBoxes(rot, 'center', 'left', 2)) {
+        emitSubBox(buf, wx, wy, wz, 0, b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ, faces, emissive, 1.0, faceOverrides);
+      }
       break;
     case BlockShape.PILLAR:
       // Column shaft + architectural base plinth & top capital

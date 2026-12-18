@@ -864,6 +864,46 @@ function generateTilePixels(tileIndex: number): PixelGrid {
       }
       break;
     }
+
+    case TileIndex.ASPHALT: {
+      const shades = ['#252930', '#2b3038', '#1f2329', '#343a44'];
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const r = rand();
+          g[y][x] = r < 0.14 ? shades[3] : r < 0.45 ? shades[0] : r < 0.8 ? shades[1] : shades[2];
+        }
+      }
+      break;
+    }
+
+    case TileIndex.ROAD_LINE_WHITE: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          g[y][x] = rand() < 0.18 ? '#dce3ec' : '#f4f7fb';
+        }
+      }
+      break;
+    }
+
+    case TileIndex.ROAD_LINE_YELLOW: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          g[y][x] = rand() < 0.2 ? '#e89d0c' : '#f6b91f';
+        }
+      }
+      break;
+    }
+
+    case TileIndex.IRON_METAL: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (x === 1 || y === 1) g[y][x] = '#475569';
+          else if (x === 14 || y === 14) g[y][x] = '#181e26';
+          else g[y][x] = rand() < 0.25 ? '#333c48' : '#252c35';
+        }
+      }
+      break;
+    }
   }
 
   return g;
@@ -887,6 +927,10 @@ let realisticCeramicWhiteCanvas: HTMLCanvasElement | null = null;
 let realisticCeramicGroutCanvas: HTMLCanvasElement | null = null;
 let realisticCeramicMarbleCanvas: HTMLCanvasElement | null = null;
 let realisticCeramicGroutDarkCanvas: HTMLCanvasElement | null = null;
+let realisticAsphaltCanvas: HTMLCanvasElement | null = null;
+let realisticRoadWhiteCanvas: HTMLCanvasElement | null = null;
+let realisticRoadYellowCanvas: HTMLCanvasElement | null = null;
+let realisticIronMetalCanvas: HTMLCanvasElement | null = null;
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
@@ -2454,6 +2498,109 @@ export function createGrassTuftTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
+function getRealisticAsphaltCanvas(): HTMLCanvasElement | null {
+  if (realisticAsphaltCanvas) return realisticAsphaltCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const macro = pFbm(x, y, 5, 5, size, 3, 7101);
+      const speck = pHash(x, y, size, size, 7109);
+      const pebble = pHash(Math.floor(x / 2), Math.floor(y / 2), size / 2, size / 2, 7121);
+      let lum = 38 + (macro - 0.5) * 14;
+      if (speck > 0.87) lum += 18;
+      else if (speck < 0.12) lum -= 9;
+      if (pebble > 0.93) lum += 15;
+      d[idx] = clampByte(lum);
+      d[idx + 1] = clampByte(lum + 2);
+      d[idx + 2] = clampByte(lum + 6);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticAsphaltCanvas = canvas;
+  return canvas;
+}
+
+function getRealisticRoadPaintCanvas(yellow: boolean): HTMLCanvasElement | null {
+  if (yellow && realisticRoadYellowCanvas) return realisticRoadYellowCanvas;
+  if (!yellow && realisticRoadWhiteCanvas) return realisticRoadWhiteCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const grain = pFbm(x, y, 6, 6, size, 2, yellow ? 7201 : 7301);
+      const wear = pHash(x, y, size, size, yellow ? 7211 : 7311);
+      const shade = (grain - 0.5) * 12 - (wear < 0.07 ? 16 : 0);
+      if (yellow) {
+        d[idx] = clampByte(246 + shade);
+        d[idx + 1] = clampByte(188 + shade * 0.9);
+        d[idx + 2] = clampByte(32 + shade * 0.4);
+      } else {
+        d[idx] = clampByte(242 + shade);
+        d[idx + 1] = clampByte(245 + shade);
+        d[idx + 2] = clampByte(249 + shade);
+      }
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  if (yellow) realisticRoadYellowCanvas = canvas;
+  else realisticRoadWhiteCanvas = canvas;
+  return canvas;
+}
+
+function getRealisticIronMetalCanvas(): HTMLCanvasElement | null {
+  if (realisticIronMetalCanvas) return realisticIronMetalCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const forge = pFbm(x, y, 6, 12, size, 3, 7401);
+      const brushed = pSmoothNoise(x, y, 2, 24, size, 7411);
+      const edgeHighlight = x < 14 || y < 14 ? 14 : x > size - 14 || y > size - 14 ? -10 : 0;
+      const base = 36 + (forge - 0.5) * 14 + (brushed - 0.5) * 10 + edgeHighlight;
+      d[idx] = clampByte(base);
+      d[idx + 1] = clampByte(base + 5);
+      d[idx + 2] = clampByte(base + 12);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticIronMetalCanvas = canvas;
+  return canvas;
+}
+
 function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
   switch (tileIdx) {
     case TileIndex.BRICKS:
@@ -2490,6 +2637,14 @@ function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
       return getRealisticCeramicMarbleCanvas();
     case TileIndex.CERAMIC_GROUT_DARK:
       return getRealisticCeramicGroutDarkCanvas();
+    case TileIndex.ASPHALT:
+      return getRealisticAsphaltCanvas();
+    case TileIndex.ROAD_LINE_WHITE:
+      return getRealisticRoadPaintCanvas(false);
+    case TileIndex.ROAD_LINE_YELLOW:
+      return getRealisticRoadPaintCanvas(true);
+    case TileIndex.IRON_METAL:
+      return getRealisticIronMetalCanvas();
     default:
       return null;
   }
@@ -2895,6 +3050,80 @@ export function getBlockPreviewUrl(blockId: BlockIdType): string {
 
     ctx.restore();
 
+    const url = canvas.toDataURL();
+    previewUrlCache.set(blockId, url);
+    return url;
+  }
+
+  if (blockId === BlockId.ASPHALT) {
+    // 2.5D curved asphalt carpet slab with white shoulder edges and curved yellow center dashes
+    ctx.fillStyle = '#1f2329';
+    ctx.beginPath();
+    ctx.moveTo(6, 48);
+    ctx.lineTo(58, 48);
+    ctx.lineTo(58, 54);
+    ctx.lineTo(6, 54);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#2d333c';
+    ctx.beginPath();
+    ctx.moveTo(14, 16);
+    ctx.quadraticCurveTo(48, 18, 56, 48);
+    ctx.lineTo(8, 48);
+    ctx.quadraticCurveTo(10, 30, 14, 16);
+    ctx.closePath();
+    ctx.fill();
+
+    // Outer white shoulder curve
+    ctx.strokeStyle = '#f1f5f9';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(12, 47);
+    ctx.quadraticCurveTo(14, 29, 18, 18);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(52, 47);
+    ctx.quadraticCurveTo(44, 22, 22, 17);
+    ctx.stroke();
+
+    // Dashed curved yellow centerline
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.moveTo(32, 47);
+    ctx.quadraticCurveTo(30, 29, 20, 18);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const url = canvas.toDataURL();
+    previewUrlCache.set(blockId, url);
+    return url;
+  }
+
+  if (blockId === BlockId.IRON_BARS) {
+    // Wrought iron grille icon with vertical spears and horizontal crossbars
+    ctx.fillStyle = '#1e242c';
+    ctx.fillRect(8, 18, 48, 4);
+    ctx.fillRect(8, 34, 48, 4);
+    ctx.fillRect(8, 49, 48, 4);
+    const barXs = [12, 22, 32, 42, 52];
+    for (const bx of barXs) {
+      ctx.fillStyle = '#2b3440';
+      ctx.fillRect(bx - 2, 12, 4, 44);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(bx - 1, 13, 1.5, 42);
+      // Spear finial
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(bx, 6);
+      ctx.lineTo(bx + 3.5, 13);
+      ctx.lineTo(bx - 3.5, 13);
+      ctx.closePath();
+      ctx.fill();
+    }
     const url = canvas.toDataURL();
     previewUrlCache.set(blockId, url);
     return url;

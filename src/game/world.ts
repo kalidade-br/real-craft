@@ -15,9 +15,13 @@ import {
   emitThinCornerRampMesh,
   emitThinInnerCornerRampMesh,
   FaceDirection,
+  getBonecaLocalBoxes,
   getDoorBoundsForAlignment,
   getLocalColliders,
+  inverseRotateLocalPoint,
   MeshBuffers,
+  NibSide,
+  NibSizeIndex,
   normalToFaceDir,
   rotateLocalDir,
   rotateLocalPoint,
@@ -26,6 +30,7 @@ import {
   WallAlignment,
 } from './shapes';
 import { getTileUVBounds } from './textures';
+import { getTownCell, getTownFaceFinishes, getTownGroundBlend, isInTownArea } from './town';
 
 export const CHUNK_SIZE = 16;
 export const WORLD_SIZE_Y = 48;
@@ -34,7 +39,7 @@ export const UNLOAD_RADIUS = 6; // dispose meshes beyond this chunk radius
 export const MAX_GEN_PER_FRAME = 2; // throttle terrain generation per frame
 export const MAX_MESH_PER_FRAME = 2; // throttle mesh building per frame
 
-const STORAGE_KEY = 'blococraft_infinite_v1';
+const STORAGE_KEY = 'blococraft_city_v2';
 
 export interface FaceFinish {
   plastered: boolean;
@@ -42,6 +47,16 @@ export interface FaceFinish {
 }
 
 export type BlockFaceFinishes = Partial<Record<FaceDirection, FaceFinish>>;
+
+export interface VoxelFillPiece {
+  blockId: BlockIdType;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
 
 export interface RaycastHit {
   hit: boolean;
@@ -53,6 +68,9 @@ export interface RaycastHit {
   nz: number;
   blockId: BlockIdType;
   distance: number;
+  hitX?: number;
+  hitY?: number;
+  hitZ?: number;
 }
 
 export interface SavedPlayerState {
@@ -289,6 +307,7 @@ export class VoxelWorld {
   private deltas = new Map<string, BlockIdType>();
   private metaDeltas = new Map<string, number>();
   private faceFinishes = new Map<string, BlockFaceFinishes>();
+  private fillPieces = new Map<string, VoxelFillPiece[]>();
   private chunkDeltaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in deltas
   private chunkMetaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in metaDeltas
   private scene: Scene;
@@ -339,7 +358,7 @@ export class VoxelWorld {
     const detailNoise = fbm2D(wx * 0.065, wz * 0.065, this.seed + 991, 2);
 
     let biome: 'plains' | 'forest' | 'desert' | 'hills' = 'plains';
-    if (distFromOrigin > 26) {
+    if (!isInTownArea(wx, wz) && distFromOrigin > 26) {
       if (biomeNoise < 0.34) biome = 'desert';
       else if (biomeNoise > 0.66) biome = 'hills';
       else if (biomeNoise > 0.50) biome = 'forest';
@@ -355,11 +374,8 @@ export class VoxelWorld {
       rawH = 6.5 + hillNoise * 13.5 + detailNoise * 2.5;
     }
 
-    // Smooth spawn clearing around (0, 0) so initial area is flat and welcoming
-    if (distFromOrigin < 20) {
-      const t = smoothstep(Math.max(0, (distFromOrigin - 8) / 12));
-      rawH = 5 * (1 - t) + rawH * t;
-    }
+    // Flatten the small town footprint smoothly to y = 5
+    rawH = getTownGroundBlend(wx, wz, rawH);
 
     const height = Math.max(2, Math.min(WORLD_SIZE_Y - 12, Math.floor(rawH)));
     return { height, biome };
@@ -415,8 +431,8 @@ export class VoxelWorld {
         const tx = gx * TREE_CELL + 2 + Math.floor(hash2D(gx, gz, this.seed + 11) * 4);
         const tz = gz * TREE_CELL + 2 + Math.floor(hash2D(gx, gz, this.seed + 22) * 4);
 
-        // Keep exact spawn point clear
-        if (Math.hypot(tx, tz) < 5) continue;
+        // Keep town footprint clear of random procedural trees
+        if (isInTownArea(tx, tz) || Math.hypot(tx, tz) < 5) continue;
 
         const surf = this.getSurfaceHeightAt(tx, tz);
         if (surf.biome === 'desert' || surf.height >= 13) continue;
@@ -426,6 +442,7 @@ export class VoxelWorld {
 
         const setIfInChunk = (wx: number, wy: number, wz: number, id: BlockIdType, onlyAir = false) => {
           if (wy < 1 || wy >= WORLD_SIZE_Y) return;
+          if (isInTownArea(wx, wz)) return;
           const lx = wx - startX;
           const lz = wz - startZ;
           if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) return;
@@ -449,6 +466,25 @@ export class VoxelWorld {
               }
               if (dy === 1 && Math.abs(dx) === 1 && Math.abs(dz) === 1) continue;
               setIfInChunk(tx + dx, topY + dy, tz + dz, BlockId.LEAVES, true);
+            }
+          }
+        }
+      }
+    }
+
+    // 2.5. Stamp ready-made small town blueprint (roads, square, houses, shops)
+    if (startX + CHUNK_SIZE - 1 >= -24 && startX <= 23 && startZ + CHUNK_SIZE - 1 >= -24 && startZ <= 23) {
+      for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        const wx = startX + lx;
+        for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+          const wz = startZ + lz;
+          if (!isInTownArea(wx, wz)) continue;
+          for (let y = 1; y < WORLD_SIZE_Y; y++) {
+            const cell = getTownCell(wx, y, wz);
+            if (cell !== undefined) {
+              const idx = this.localIdx(lx, y, lz);
+              blocks[idx] = cell.id;
+              meta[idx] = cell.meta;
             }
           }
         }
@@ -653,15 +689,23 @@ export class VoxelWorld {
     wx: number,
     wy: number,
     wz: number
-  ): { id: BlockIdType; shape: typeof BlockShape[keyof typeof BlockShape]; rot: BlockRotation; open: boolean; topHalf: boolean } {
+  ): {
+    id: BlockIdType;
+    shape: typeof BlockShape[keyof typeof BlockShape];
+    rot: BlockRotation;
+    open: boolean;
+    topHalf: boolean;
+    nibSide: NibSide;
+    nibSize: NibSizeIndex;
+  } {
     if (wy < 0 || wy >= WORLD_SIZE_Y) {
-      return { id: BlockId.AIR, shape: BlockShape.FULL, rot: 0, open: false, topHalf: false };
+      return { id: BlockId.AIR, shape: BlockShape.FULL, rot: 0, open: false, topHalf: false, nibSide: 'left', nibSize: 2 };
     }
     const cx = Math.floor(wx / CHUNK_SIZE);
     const cz = Math.floor(wz / CHUNK_SIZE);
     const chunk = this.chunks.get(this.chunkKey(cx, cz));
     if (!chunk) {
-      return { id: BlockId.AIR, shape: BlockShape.FULL, rot: 0, open: false, topHalf: false };
+      return { id: BlockId.AIR, shape: BlockShape.FULL, rot: 0, open: false, topHalf: false, nibSide: 'left', nibSize: 2 };
     }
     const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
     const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
@@ -671,13 +715,36 @@ export class VoxelWorld {
     return { id, ...meta };
   }
 
-  private isWallConnectable(wx: number, wy: number, wz: number): boolean {
+  private bonecaTouchesBoundary(
+    wx: number,
+    wy: number,
+    wz: number,
+    st: { rot: BlockRotation; nibSide: NibSide; nibSize: NibSizeIndex },
+    fromDx: number,
+    fromDz: number
+  ): boolean {
+    if (fromDx === 0 && fromDz === 0) return true;
+    const alignment = this.getWallAlignmentForOpening(wx, wy, wz, st.rot, false, false);
+    const boxes = getBonecaLocalBoxes(st.rot, alignment, st.nibSide, st.nibSize);
+    for (const b of boxes) {
+      if (fromDx === 1 && b.minX <= 0.005) return true;
+      if (fromDx === -1 && b.maxX >= 0.995) return true;
+      if (fromDz === 1 && b.minZ <= 0.005) return true;
+      if (fromDz === -1 && b.maxZ >= 0.995) return true;
+    }
+    return false;
+  }
+
+  private isWallConnectable(wx: number, wy: number, wz: number, fromDx = 0, fromDz = 0): boolean {
     const st = this.getBlockState(wx, wy, wz);
     if (st.id === BlockId.AIR) return false;
     const def = BLOCKS[st.id];
     if (!def.solid || def.interactive) return false;
     if (def.specialShape === 'door' || def.specialShape === 'window') return true;
     if (def.specialShape) return false;
+    if (st.shape === BlockShape.BONECA) {
+      return this.bonecaTouchesBoundary(wx, wy, wz, st, fromDx, fromDz);
+    }
     if (
       st.shape === BlockShape.WALL_CENTER ||
       st.shape === BlockShape.WALL_EDGE ||
@@ -694,10 +761,10 @@ export class VoxelWorld {
     wz: number,
     rot: BlockRotation
   ): { posX: boolean; negX: boolean; posZ: boolean; negZ: boolean } {
-    let posX = this.isWallConnectable(wx + 1, wy, wz);
-    let negX = this.isWallConnectable(wx - 1, wy, wz);
-    let posZ = this.isWallConnectable(wx, wy, wz + 1);
-    let negZ = this.isWallConnectable(wx, wy, wz - 1);
+    let posX = this.isWallConnectable(wx + 1, wy, wz, 1, 0);
+    let negX = this.isWallConnectable(wx - 1, wy, wz, -1, 0);
+    let posZ = this.isWallConnectable(wx, wy, wz + 1, 0, 1);
+    let negZ = this.isWallConnectable(wx, wy, wz - 1, 0, -1);
 
     const count = (posX ? 1 : 0) + (negX ? 1 : 0) + (posZ ? 1 : 0) + (negZ ? 1 : 0);
     if (count === 0) {
@@ -757,14 +824,14 @@ export class VoxelWorld {
     }
 
     // 2. Vertical wall neighbors directly above/below (window sitting on top of or under a WALL_EDGE wall)
-    const yCandidates = isDoor ? [checkY - 1, checkY + 2, checkY + 1] : [checkY - 1, checkY + 1, checkY - 2];
+    const yCandidates = isDoor ? [checkY - 1, checkY + 2, checkY + 1] : [checkY - 1, checkY + 1, checkY + 2, checkY - 2];
     for (const cy of yCandidates) {
       if (!this.inYBounds(cy)) continue;
       const aligned = alignFromWallState(this.getBlockState(wx, cy, wz));
       if (aligned) return aligned;
     }
 
-    // 3. Walk across connected multi-pane windows/doors along ±localX (e.g. 2-wide or 3-wide window)
+    // 3. Walk across connected multi-pane windows/doors/bonecas along ±localX
     for (const [sxStep, szStep] of [
       [stepRX, stepRZ],
       [stepLX, stepLZ],
@@ -777,7 +844,8 @@ export class VoxelWorld {
         const aligned = alignFromWallState(st);
         if (aligned) return aligned;
         const sDef = BLOCKS[st.id];
-        if (sDef.specialShape !== 'window' && sDef.specialShape !== 'door') break;
+        const isParallelBoneca = st.shape === BlockShape.BONECA && st.rot % 2 === rot % 2;
+        if (sDef.specialShape !== 'window' && sDef.specialShape !== 'door' && !isParallelBoneca) break;
         for (const cy of yCandidates) {
           if (!this.inYBounds(cy)) continue;
           const vAligned = alignFromWallState(this.getBlockState(cx, cy, cz));
@@ -810,7 +878,12 @@ export class VoxelWorld {
     return { axis: 'X', band: alignment === 'front' ? 'E' : alignment === 'back' ? 'W' : 'C' };
   }
 
-  private getNeighborZBand(wx: number, wy: number, wz: number): 'S' | 'N' | 'C' | 'FULL' | null {
+  private getNeighborZBand(
+    wx: number,
+    wy: number,
+    wz: number,
+    touchX?: 'min' | 'max'
+  ): 'S' | 'N' | 'C' | 'FULL' | null {
     const st = this.getBlockState(wx, wy, wz);
     if (st.id === BlockId.AIR) return null;
     const def = BLOCKS[st.id];
@@ -819,6 +892,13 @@ export class VoxelWorld {
       if (st.rot === 0) return 'S';
       if (st.rot === 2) return 'N';
       return null;
+    }
+    if (st.shape === BlockShape.BONECA) {
+      if (st.rot !== 0 && st.rot !== 2) return null;
+      const fromDx = touchX === 'min' ? 1 : touchX === 'max' ? -1 : 0;
+      if (fromDx !== 0 && !this.bonecaTouchesBoundary(wx, wy, wz, st, fromDx, 0)) return null;
+      const ob = this.getOpeningBand(wx, wy, wz, st.rot, false, false);
+      return ob.axis === 'Z' ? (ob.band as 'S' | 'N' | 'C') : null;
     }
     if (def.specialShape === 'door' || def.specialShape === 'window') {
       const ob = this.getOpeningBand(wx, wy, wz, st.rot, def.specialShape === 'door', st.topHalf);
@@ -832,7 +912,12 @@ export class VoxelWorld {
     return null;
   }
 
-  private getNeighborXBand(wx: number, wy: number, wz: number): 'W' | 'E' | 'C' | 'FULL' | null {
+  private getNeighborXBand(
+    wx: number,
+    wy: number,
+    wz: number,
+    touchZ?: 'min' | 'max'
+  ): 'W' | 'E' | 'C' | 'FULL' | null {
     const st = this.getBlockState(wx, wy, wz);
     if (st.id === BlockId.AIR) return null;
     const def = BLOCKS[st.id];
@@ -841,6 +926,13 @@ export class VoxelWorld {
       if (st.rot === 1) return 'W';
       if (st.rot === 3) return 'E';
       return null;
+    }
+    if (st.shape === BlockShape.BONECA) {
+      if (st.rot !== 1 && st.rot !== 3) return null;
+      const fromDz = touchZ === 'min' ? 1 : touchZ === 'max' ? -1 : 0;
+      if (fromDz !== 0 && !this.bonecaTouchesBoundary(wx, wy, wz, st, 0, fromDz)) return null;
+      const ob = this.getOpeningBand(wx, wy, wz, st.rot, false, false);
+      return ob.axis === 'X' ? (ob.band as 'W' | 'E' | 'C') : null;
     }
     if (def.specialShape === 'door' || def.specialShape === 'window') {
       const ob = this.getOpeningBand(wx, wy, wz, st.rot, def.specialShape === 'door', st.topHalf);
@@ -866,10 +958,10 @@ export class VoxelWorld {
   ): [number, number, number, number][] {
     const T = 0.24;
     const C = 0.76;
-    const e = this.getNeighborZBand(wx + 1, wy, wz);
-    const w = this.getNeighborZBand(wx - 1, wy, wz);
-    const n = this.getNeighborXBand(wx, wy, wz + 1);
-    const s = this.getNeighborXBand(wx, wy, wz - 1);
+    const e = this.getNeighborZBand(wx + 1, wy, wz, 'min');
+    const w = this.getNeighborZBand(wx - 1, wy, wz, 'max');
+    const n = this.getNeighborXBand(wx, wy, wz + 1, 'min');
+    const s = this.getNeighborXBand(wx, wy, wz - 1, 'max');
 
     const hasS = (b: string | null) => b === 'S' || b === 'FULL';
     const hasN = (b: string | null) => b === 'N' || b === 'FULL';
@@ -944,6 +1036,18 @@ export class VoxelWorld {
       if (e === 'C') rects.push([T, 0.37, 1, 0.63]);
       if (s === 'C') rects.push([T, 0, 0.63, 0.24]);
       if (n === 'C') rects.push([T, 0.76, 0.63, 1]);
+      if (
+        this.getBlock(wx, wy, wz + 1) === BlockId.AIR &&
+        this.getNeighborZBand(wx + 1, wy, wz + 1) === 'S'
+      ) {
+        rects.push([0, 1.0, T, 1 + T]);
+      }
+      if (
+        this.getBlock(wx, wy, wz - 1) === BlockId.AIR &&
+        this.getNeighborZBand(wx + 1, wy, wz - 1) === 'N'
+      ) {
+        rects.push([0, -T, T, 0]);
+      }
     } else {
       // Base East strip (x: C..1)
       rects.push([C, 0, 1, 1]);
@@ -952,12 +1056,130 @@ export class VoxelWorld {
       if (w === 'C') rects.push([0, 0.37, C, 0.63]);
       if (s === 'C') rects.push([0.37, 0, C, 0.24]);
       if (n === 'C') rects.push([0.37, 0.76, C, 1]);
+      if (
+        this.getBlock(wx, wy, wz + 1) === BlockId.AIR &&
+        this.getNeighborZBand(wx - 1, wy, wz + 1) === 'S'
+      ) {
+        rects.push([C, 1.0, 1, 1 + T]);
+      }
+      if (
+        this.getBlock(wx, wy, wz - 1) === BlockId.AIR &&
+        this.getNeighborZBand(wx - 1, wy, wz - 1) === 'N'
+      ) {
+        rects.push([C, -T, 1, 0]);
+      }
     }
 
     return rects;
   }
 
-  public getBlockColliders(wx: number, wy: number, wz: number): AABB[] {
+  private getDoorExtensionForBonecas(
+    wx: number,
+    wy: number,
+    wz: number,
+    rot: BlockRotation,
+    topHalf: boolean,
+    alignment: WallAlignment
+  ): { extLeft: number; extRight: number } {
+    const bottomY = topHalf && wy > 0 ? wy - 1 : wy;
+    const topY = bottomY + 1;
+    const { z0, z1 } = getDoorBoundsForAlignment(alignment);
+
+    const measureSideGap = (sideDir: -1 | 1): number => {
+      const [dx, , dz] = rotateLocalDir(sideDir, 0, 0, rot);
+      const stepX = Math.round(dx);
+      const stepZ = Math.round(dz);
+      const nx = wx + stepX;
+      const nz = wz + stepZ;
+
+      const measureAtY = (cy: number): { isBoneca: boolean; isAir: boolean; gap: number } => {
+        if (!this.inYBounds(cy)) return { isBoneca: false, isAir: true, gap: 0 };
+        const st = this.getBlockState(nx, cy, nz);
+        if (st.id === BlockId.AIR) {
+          return { isBoneca: false, isAir: true, gap: 0 };
+        }
+        if (st.shape !== BlockShape.BONECA) {
+          return { isBoneca: false, isAir: false, gap: 0 };
+        }
+        const bAlign = this.getWallAlignmentForOpening(nx, cy, nz, st.rot, false, false);
+        const bBoxes = getBonecaLocalBoxes(st.rot, bAlign, st.nibSide, st.nibSize);
+        let touchesDoorPlane = false;
+        let minLocalX = Infinity;
+        let maxLocalX = -Infinity;
+
+        for (const b of bBoxes) {
+          const [lx1, , lz1] = inverseRotateLocalPoint(stepX + b.minX, 0, stepZ + b.minZ, rot);
+          const [lx2, , lz2] = inverseRotateLocalPoint(stepX + b.maxX, 0, stepZ + b.maxZ, rot);
+          const bx0 = Math.min(lx1, lx2);
+          const bx1 = Math.max(lx1, lx2);
+          const bz0 = Math.min(lz1, lz2);
+          const bz1 = Math.max(lz1, lz2);
+          if (bz1 >= z0 - 0.05 && bz0 <= z1 + 0.05) {
+            touchesDoorPlane = true;
+            if (bx0 < minLocalX) minLocalX = bx0;
+            if (bx1 > maxLocalX) maxLocalX = bx1;
+          }
+        }
+
+        if (!touchesDoorPlane) {
+          return { isBoneca: true, isAir: false, gap: 0 };
+        }
+
+        let gap = 0;
+        if (sideDir === -1) {
+          if (maxLocalX < -0.01) {
+            gap = Math.min(0.9, -maxLocalX);
+          }
+        } else {
+          if (minLocalX > 1.01) {
+            gap = Math.min(0.9, minLocalX - 1.0);
+          }
+        }
+
+        if (gap > 0) {
+          const fills = this.getFillPieces(nx, cy, nz);
+          for (const f of fills) {
+            const [fx1, , fz1] = inverseRotateLocalPoint(stepX + f.minX, 0, stepZ + f.minZ, rot);
+            const [fx2, , fz2] = inverseRotateLocalPoint(stepX + f.maxX, 0, stepZ + f.maxZ, rot);
+            const fbx0 = Math.min(fx1, fx2);
+            const fbx1 = Math.max(fx1, fx2);
+            const fbz0 = Math.min(fz1, fz2);
+            const fbz1 = Math.max(fz1, fz2);
+            if (fbz1 > z0 - 0.03 && fbz0 < z1 + 0.03) {
+              if (sideDir === -1 && fbx1 > -gap - 0.005) {
+                gap = Math.max(0, Math.min(gap, -fbx1));
+              } else if (sideDir === 1 && fbx0 < 1 + gap + 0.005) {
+                gap = Math.max(0, Math.min(gap, fbx0 - 1));
+              }
+            }
+          }
+        }
+
+        return { isBoneca: true, isAir: false, gap: gap > 0.01 ? gap : 0 };
+      };
+
+      const bot = measureAtY(bottomY);
+      const top = measureAtY(topY);
+
+      if (bot.isBoneca && top.isBoneca) {
+        return Math.min(bot.gap, top.gap);
+      }
+      if (bot.isBoneca && top.isAir) {
+        return bot.gap;
+      }
+      if (top.isBoneca && bot.isAir) {
+        return top.gap;
+      }
+      return 0;
+    };
+
+    return {
+      extLeft: measureSideGap(-1),
+      extRight: measureSideGap(1),
+    };
+  }
+
+  public getBaseColliders(wx: number, wy: number, wz: number): AABB[] {
     if (wy < 0 || wy >= WORLD_SIZE_Y) return [];
     const cx = Math.floor(wx / CHUNK_SIZE);
     const cz = Math.floor(wz / CHUNK_SIZE);
@@ -972,13 +1194,29 @@ export class VoxelWorld {
     if (!def.solid) return [];
 
     const metaVal = chunk.meta[idx] ?? 0;
-    const { shape, rot, open, topHalf } = unpackMeta(metaVal);
+    const { shape, rot, open, topHalf, nibSide, nibSize } = unpackMeta(metaVal);
     if (shape === BlockShape.FULL && !def.specialShape) {
       return [{ minX: wx, minY: wy, minZ: wz, maxX: wx + 1, maxY: wy + 1, maxZ: wz + 1 }];
     }
 
-    if (def.specialShape === 'ceramic') {
+    if (def.specialShape === 'ceramic' || def.specialShape === 'asphalt') {
       return [{ minX: wx, minY: wy, minZ: wz, maxX: wx + 1, maxY: wy + 0.082, maxZ: wz + 1 }];
+    }
+
+    if (def.specialShape === 'iron_bars') {
+      const { cx, cz, posX, negX, posZ, negZ } = this.getIronBarsLayout(wx, wy, wz);
+      const boxes: AABB[] = [
+        { minX: wx + cx - 0.06, minY: wy, minZ: wz + cz - 0.06, maxX: wx + cx + 0.06, maxY: wy + 1, maxZ: wz + cz + 0.06 },
+      ];
+      if (!posX && !negX && !posZ && !negZ) {
+        boxes.push({ minX: wx, minY: wy, minZ: wz + cz - 0.05, maxX: wx + 1, maxY: wy + 1, maxZ: wz + cz + 0.05 });
+      } else {
+        if (negX) boxes.push({ minX: wx, minY: wy, minZ: wz + cz - 0.05, maxX: wx + cx, maxY: wy + 1, maxZ: wz + cz + 0.05 });
+        if (posX) boxes.push({ minX: wx + cx, minY: wy, minZ: wz + cz - 0.05, maxX: wx + 1, maxY: wy + 1, maxZ: wz + cz + 0.05 });
+        if (negZ) boxes.push({ minX: wx + cx - 0.05, minY: wy, minZ: wz, maxX: wx + cx + 0.05, maxY: wy + 1, maxZ: wz + cz });
+        if (posZ) boxes.push({ minX: wx + cx - 0.05, minY: wy, minZ: wz + cz, maxX: wx + cx + 0.05, maxY: wy + 1, maxZ: wz + 1 });
+      }
+      return boxes;
     }
 
     if (def.specialShape === 'door' || def.specialShape === 'window') {
@@ -990,7 +1228,24 @@ export class VoxelWorld {
         def.specialShape === 'door',
         topHalf
       );
-      const locals = getLocalColliders(shape, rot, def.specialShape, open, wallAlignment);
+      const doorExt =
+        def.specialShape === 'door'
+          ? this.getDoorExtensionForBonecas(wx, wy, wz, rot, topHalf, wallAlignment)
+          : undefined;
+      const locals = getLocalColliders(shape, rot, def.specialShape, open, wallAlignment, 'left', 2, doorExt);
+      return locals.map((b) => ({
+        minX: wx + b.minX,
+        minY: wy + b.minY,
+        minZ: wz + b.minZ,
+        maxX: wx + b.maxX,
+        maxY: wy + b.maxY,
+        maxZ: wz + b.maxZ,
+      }));
+    }
+
+    if (shape === BlockShape.BONECA) {
+      const wallAlignment = this.getWallAlignmentForOpening(wx, wy, wz, rot, false, false);
+      const locals = getBonecaLocalBoxes(rot, wallAlignment, nibSide, nibSize);
       return locals.map((b) => ({
         minX: wx + b.minX,
         minY: wy + b.minY,
@@ -1025,7 +1280,7 @@ export class VoxelWorld {
       }));
     }
 
-    const locals = getLocalColliders(shape, rot, def.specialShape, open);
+    const locals = getLocalColliders(shape, rot, undefined, open);
     return locals.map((b) => ({
       minX: wx + b.minX,
       minY: wy + b.minY,
@@ -1034,6 +1289,111 @@ export class VoxelWorld {
       maxY: wy + b.maxY,
       maxZ: wz + b.maxZ,
     }));
+  }
+
+  public getBlockColliders(wx: number, wy: number, wz: number): AABB[] {
+    const boxes = this.getBaseColliders(wx, wy, wz);
+    if (boxes.length === 0) return boxes;
+    const fills = this.fillPieces.get(this.blockKey(wx, wy, wz));
+    if (fills && fills.length > 0) {
+      for (const f of fills) {
+        boxes.push({
+          minX: wx + f.minX,
+          minY: wy + f.minY,
+          minZ: wz + f.minZ,
+          maxX: wx + f.maxX,
+          maxY: wy + f.maxY,
+          maxZ: wz + f.maxZ,
+        });
+      }
+    }
+    return boxes;
+  }
+
+  public getFillPieces(wx: number, wy: number, wz: number): VoxelFillPiece[] {
+    return this.fillPieces.get(this.blockKey(wx, wy, wz)) ?? [];
+  }
+
+  public addFillPiece(wx: number, wy: number, wz: number, piece: VoxelFillPiece): boolean {
+    if (wy < 0 || wy >= WORLD_SIZE_Y) return false;
+    const minX = Math.max(0, Math.min(1, piece.minX));
+    const minY = Math.max(0, Math.min(1, piece.minY));
+    const minZ = Math.max(0, Math.min(1, piece.minZ));
+    const maxX = Math.max(0, Math.min(1, piece.maxX));
+    const maxY = Math.max(0, Math.min(1, piece.maxY));
+    const maxZ = Math.max(0, Math.min(1, piece.maxZ));
+    if (maxX - minX < 0.03 || maxY - minY < 0.03 || maxZ - minZ < 0.03) return false;
+
+    const cx = Math.floor(wx / CHUNK_SIZE);
+    const cz = Math.floor(wz / CHUNK_SIZE);
+    const chunk = this.getOrCreateChunk(cx, cz);
+    const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    if (chunk.blocks[this.localIdx(lx, wy, lz)] === BlockId.AIR) return false;
+
+    const bKey = this.blockKey(wx, wy, wz);
+    const list = [...(this.fillPieces.get(bKey) ?? []), { blockId: piece.blockId, minX, minY, minZ, maxX, maxY, maxZ }];
+    this.fillPieces.set(bKey, list);
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+    this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
+    this.scheduleSave();
+    return true;
+  }
+
+  public removeFillPieceAtPoint(
+    wx: number,
+    wy: number,
+    wz: number,
+    hitX: number,
+    hitY: number,
+    hitZ: number,
+    nx: number,
+    ny: number,
+    nz: number
+  ): BlockIdType | null {
+    const bKey = this.blockKey(wx, wy, wz);
+    const fills = this.fillPieces.get(bKey);
+    if (!fills || fills.length === 0) return null;
+
+    const px = hitX - nx * 0.015 - wx;
+    const py = hitY - ny * 0.015 - wy;
+    const pz = hitZ - nz * 0.015 - wz;
+    const eps = 0.005;
+
+    let hitIdx = -1;
+    for (let i = fills.length - 1; i >= 0; i--) {
+      const f = fills[i];
+      if (
+        px >= f.minX - eps &&
+        px <= f.maxX + eps &&
+        py >= f.minY - eps &&
+        py <= f.maxY + eps &&
+        pz >= f.minZ - eps &&
+        pz <= f.maxZ + eps
+      ) {
+        hitIdx = i;
+        break;
+      }
+    }
+    if (hitIdx === -1) return null;
+
+    const removed = fills[hitIdx];
+    const next = fills.filter((_, idx) => idx !== hitIdx);
+    if (next.length === 0) {
+      this.fillPieces.delete(bKey);
+    } else {
+      this.fillPieces.set(bKey, next);
+    }
+
+    const cx = Math.floor(wx / CHUNK_SIZE);
+    const cz = Math.floor(wz / CHUNK_SIZE);
+    const chunk = this.getOrCreateChunk(cx, cz);
+    const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+    this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
+    this.scheduleSave();
+    return removed.blockId;
   }
 
   public inYBounds(wy: number): boolean {
@@ -1102,8 +1462,11 @@ export class VoxelWorld {
     if (id === BlockId.AIR || !this.canPlasterBlock(id)) {
       this.faceFinishes.delete(bKey);
     }
+    if (id === BlockId.AIR || (unpackMeta(finalMeta).shape === BlockShape.FULL && !BLOCKS[id]?.specialShape)) {
+      this.fillPieces.delete(bKey);
+    }
     this.recordMetaDelta(chunk, wx, wy, wz, finalMeta);
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
 
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
@@ -1123,7 +1486,7 @@ export class VoxelWorld {
 
     chunk.meta[idx] = metaVal;
     this.recordMetaDelta(chunk, wx, wy, wz, metaVal);
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
 
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
@@ -1137,12 +1500,22 @@ export class VoxelWorld {
     return def.solid && !def.transparent && !def.specialShape && !def.interactive;
   }
 
+  private getEffectiveFaceFinishes(wx: number, wy: number, wz: number): BlockFaceFinishes | undefined {
+    const bKey = this.blockKey(wx, wy, wz);
+    const base = !this.deltas.has(bKey) ? getTownFaceFinishes(wx, wy, wz) : undefined;
+    const custom = this.faceFinishes.get(bKey);
+    if (!base && !custom) return undefined;
+    if (!base) return custom;
+    if (!custom) return base;
+    return { ...base, ...custom };
+  }
+
   public getFaceFinish(wx: number, wy: number, wz: number, face: FaceDirection): FaceFinish | undefined {
-    return this.faceFinishes.get(this.blockKey(wx, wy, wz))?.[face];
+    return this.getEffectiveFaceFinishes(wx, wy, wz)?.[face];
   }
 
   public getBlockFaceOverrides(wx: number, wy: number, wz: number): BlockFaceOverrides | undefined {
-    const finishes = this.faceFinishes.get(this.blockKey(wx, wy, wz));
+    const finishes = this.getEffectiveFaceFinishes(wx, wy, wz);
     if (!finishes) return undefined;
     const overrides: BlockFaceOverrides = {};
     let hasAny = false;
@@ -1180,7 +1553,7 @@ export class VoxelWorld {
     if (!this.canPlasterBlock(id)) return 'invalid';
 
     const bKey = this.blockKey(wx, wy, wz);
-    const existing = this.faceFinishes.get(bKey) ?? {};
+    const existing = this.getEffectiveFaceFinishes(wx, wy, wz) ?? {};
     const curFace = existing[face];
 
     if (curFace?.plastered && !curFace.paintColor) {
@@ -1192,7 +1565,7 @@ export class VoxelWorld {
       ...existing,
       [face]: { plastered: true },
     });
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
 
     const cx = Math.floor(wx / CHUNK_SIZE);
     const cz = Math.floor(wz / CHUNK_SIZE);
@@ -1216,7 +1589,7 @@ export class VoxelWorld {
     if (!this.canPlasterBlock(id)) return 'invalid';
 
     const bKey = this.blockKey(wx, wy, wz);
-    const existing = this.faceFinishes.get(bKey);
+    const existing = this.getEffectiveFaceFinishes(wx, wy, wz);
     const curFace = existing?.[face];
     if (!curFace?.plastered) {
       return 'needs_plaster';
@@ -1226,7 +1599,7 @@ export class VoxelWorld {
       ...existing,
       [face]: { plastered: true, paintColor: colorHex },
     });
-    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
+    this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
 
     const cx = Math.floor(wx / CHUNK_SIZE);
     const cz = Math.floor(wz / CHUNK_SIZE);
@@ -1272,6 +1645,7 @@ export class VoxelWorld {
       this.deltas.set(bKey, id);
       this.metaDeltas.delete(bKey);
       this.faceFinishes.delete(bKey);
+      this.fillPieces.delete(bKey);
 
       dirtyChunks.add(chunk);
       if (lx === 0) {
@@ -1291,7 +1665,7 @@ export class VoxelWorld {
     }
 
     if (applied.length > 0) {
-      this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
+      this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
       for (const c of dirtyChunks) {
         this.rebuildChunkMesh(c);
       }
@@ -1365,7 +1739,11 @@ export class VoxelWorld {
 
           const def = BLOCKS[blockId];
           const metaVal = chunk.meta[cellIdx] ?? 0;
-          const { shape, rot, open, topHalf } = unpackMeta(metaVal);
+          const { shape, rot, open, topHalf, nibSide, nibSize } = unpackMeta(metaVal);
+
+          if (this.fillPieces.size > 0) {
+            this.emitFillPieces(opBuf, cuBuf, trBuf, wx, y, wz);
+          }
 
           // Special Realistic 3D Doors (auto-aligned to adjacent thin or full walls)
           if (def.specialShape === 'door') {
@@ -1388,6 +1766,18 @@ export class VoxelWorld {
             } else {
               this.emitCeramicFloorAndBaseboard(opBuf, wx, y, wz);
             }
+            continue;
+          }
+
+          // Special Asphalt Carpet with Auto Straight & Curved Traffic Markings
+          if (def.specialShape === 'asphalt') {
+            this.emitAsphaltCarpet(opBuf, wx, y, wz);
+            continue;
+          }
+
+          // Special Wrought-Iron Grilles / Fences (Grades de Ferro)
+          if (def.specialShape === 'iron_bars') {
+            this.emitIronBars(opBuf, wx, y, wz);
             continue;
           }
 
@@ -1439,6 +1829,12 @@ export class VoxelWorld {
               this.emitAutoWallCenter(targetBuf, wx, y, wz, rot, faces, def.emissive, faceOverrides);
             } else if (shape === BlockShape.WALL_EDGE) {
               this.emitAutoWallEdge(targetBuf, wx, y, wz, rot, faces, def.emissive, faceOverrides);
+            } else if (shape === BlockShape.BONECA) {
+              const alignment = this.getWallAlignmentForOpening(wx, y, wz, rot, false, false);
+              const boxes = getBonecaLocalBoxes(rot, alignment, nibSide, nibSize);
+              for (const b of boxes) {
+                emitSubBox(targetBuf, wx, y, wz, 0, b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ, faces, def.emissive, 1.0, faceOverrides);
+              }
             } else if (
               shape === BlockShape.RAMP ||
               shape === BlockShape.THIN_RAMP ||
@@ -1823,15 +2219,21 @@ export class VoxelWorld {
     const { z0, z1, flipSwing } = getDoorBoundsForAlignment(alignment);
     const frameZ0 = Math.max(0.0, z0 - 0.03);
     const frameZ1 = Math.min(1.0, z1 + 0.03);
+    const { extLeft, extRight } = this.getDoorExtensionForBonecas(wx, wy, wz, rot, topHalf, alignment);
+    const xStart = -extLeft;
+    const xEnd = 1.0 + extRight;
+    const leafStart = xStart + 0.09;
+    const leafEnd = xEnd - 0.09;
+    const leafW = Math.max(0.2, leafEnd - leafStart);
 
-    // Outer door jambs (batente) aligned with wall plane
-    emitSubBox(opBuf, wx, wy, wz, rot, 0.0, 0.0, frameZ0, 0.09, 1.0, frameZ1, frameFaces, false, 0.85);
-    emitSubBox(opBuf, wx, wy, wz, rot, 0.91, 0.0, frameZ0, 1.0, 1.0, frameZ1, frameFaces, false, 0.85);
+    // Outer door jambs (batente) aligned with wall plane and stretched to meet Bonecas flush
+    emitSubBox(opBuf, wx, wy, wz, rot, xStart, 0.0, frameZ0, leafStart, 1.0, frameZ1, frameFaces, false, 0.85);
+    emitSubBox(opBuf, wx, wy, wz, rot, leafEnd, 0.0, frameZ0, xEnd, 1.0, frameZ1, frameFaces, false, 0.85);
     if (topHalf) {
-      emitSubBox(opBuf, wx, wy, wz, rot, 0.09, 0.91, frameZ0, 0.91, 1.0, frameZ1, frameFaces, false, 0.85);
+      emitSubBox(opBuf, wx, wy, wz, rot, leafStart, 0.91, frameZ0, leafEnd, 1.0, frameZ1, frameFaces, false, 0.85);
     }
 
-    // Hinged Door Leaf (rotates 90° around hinge x=0.09)
+    // Hinged Door Leaf (rotates 90° around hinge x=leafStart)
     const leafBox = (
       x0: number,
       y0: number,
@@ -1847,21 +2249,21 @@ export class VoxelWorld {
         emitSubBox(buf, wx, wy, wz, rot, x0, y0, lz0, x1, y1, lz1, faces, false, tint);
       } else if (!flipSwing) {
         // Swing 90° into +Z inside cell
-        const ox0 = 0.09 + (lz0 - z0);
-        const ox1 = 0.09 + (lz1 - z0);
+        const ox0 = leafStart + (lz0 - z0);
+        const ox1 = leafStart + (lz1 - z0);
         const maxSwingSpan = Math.min(0.82, 0.96 - z0);
-        const ratio = maxSwingSpan / 0.82;
-        const oz0 = z0 + 0.02 + (x0 - 0.09) * ratio;
-        const oz1 = z0 + 0.02 + (x1 - 0.09) * ratio;
+        const ratio = maxSwingSpan / leafW;
+        const oz0 = z0 + 0.02 + (x0 - leafStart) * ratio;
+        const oz1 = z0 + 0.02 + (x1 - leafStart) * ratio;
         emitSubBox(buf, wx, wy, wz, rot, ox0, y0, oz0, ox1, y1, oz1, faces, false, tint);
       } else {
         // Swing 90° into -Z inside cell when aligned to back edge
-        const ox0 = 0.09 + (lz0 - z0);
-        const ox1 = 0.09 + (lz1 - z0);
+        const ox0 = leafStart + (lz0 - z0);
+        const ox1 = leafStart + (lz1 - z0);
         const maxSwingSpan = Math.min(0.82, z1 - 0.04);
-        const ratio = maxSwingSpan / 0.82;
-        const oz1 = z1 - 0.02 - (x0 - 0.09) * ratio;
-        const oz0 = z1 - 0.02 - (x1 - 0.09) * ratio;
+        const ratio = maxSwingSpan / leafW;
+        const oz1 = z1 - 0.02 - (x0 - leafStart) * ratio;
+        const oz0 = z1 - 0.02 - (x1 - leafStart) * ratio;
         emitSubBox(buf, wx, wy, wz, rot, ox0, y0, oz0, ox1, y1, oz1, faces, false, tint);
       }
     };
@@ -1869,18 +2271,30 @@ export class VoxelWorld {
     const zMid = (z0 + z1) * 0.5;
     if (!topHalf) {
       // Bottom half: sturdy solid door body + raised inset + 3D handle
-      leafBox(0.09, 0.0, z0, 0.91, 1.0, z1, panelFaces);
-      leafBox(0.20, 0.12, Math.max(0.01, z0 - 0.015), 0.80, 0.78, Math.min(0.99, z1 + 0.015), panelFaces, opBuf, 0.92);
-      leafBox(0.72, 0.84, Math.max(0.0, z0 - 0.05), 0.86, 0.91, Math.min(1.0, z1 + 0.05), handleFaces, opBuf, 1.05);
-      leafBox(0.79, 0.82, Math.max(0.0, z0 - 0.04), 0.85, 0.93, Math.min(1.0, z1 + 0.04), handleFaces, opBuf, 0.95);
+      const insetPad = leafW * 0.13;
+      leafBox(leafStart, 0.0, z0, leafEnd, 1.0, z1, panelFaces);
+      leafBox(
+        leafStart + insetPad,
+        0.12,
+        Math.max(0.01, z0 - 0.015),
+        leafEnd - insetPad,
+        0.78,
+        Math.min(0.99, z1 + 0.015),
+        panelFaces,
+        opBuf,
+        0.92
+      );
+      leafBox(leafEnd - 0.19, 0.84, Math.max(0.0, z0 - 0.05), leafEnd - 0.05, 0.91, Math.min(1.0, z1 + 0.05), handleFaces, opBuf, 1.05);
+      leafBox(leafEnd - 0.12, 0.82, Math.max(0.0, z0 - 0.04), leafEnd - 0.06, 0.93, Math.min(1.0, z1 + 0.04), handleFaces, opBuf, 0.95);
     } else {
       // Top half: stiles, rails, mullion & glass
-      leafBox(0.09, 0.0, z0, 0.23, 0.91, z1, panelFaces);
-      leafBox(0.77, 0.0, z0, 0.91, 0.91, z1, panelFaces);
-      leafBox(0.23, 0.0, z0, 0.77, 0.14, z1, panelFaces);
-      leafBox(0.23, 0.77, z0, 0.77, 0.91, z1, panelFaces);
-      leafBox(0.48, 0.14, zMid - 0.03, 0.52, 0.77, zMid + 0.03, frameFaces, opBuf, 0.88);
-      leafBox(0.23, 0.14, zMid - 0.02, 0.77, 0.77, zMid + 0.02, glassFaces, trBuf, 1.0);
+      const xMid = (leafStart + leafEnd) * 0.5;
+      leafBox(leafStart, 0.0, z0, leafStart + 0.14, 0.91, z1, panelFaces);
+      leafBox(leafEnd - 0.14, 0.0, z0, leafEnd, 0.91, z1, panelFaces);
+      leafBox(leafStart + 0.14, 0.0, z0, leafEnd - 0.14, 0.14, z1, panelFaces);
+      leafBox(leafStart + 0.14, 0.77, z0, leafEnd - 0.14, 0.91, z1, panelFaces);
+      leafBox(xMid - 0.02, 0.14, zMid - 0.03, xMid + 0.02, 0.77, zMid + 0.03, frameFaces, opBuf, 0.88);
+      leafBox(leafStart + 0.14, 0.14, zMid - 0.02, leafEnd - 0.14, 0.77, zMid + 0.02, glassFaces, trBuf, 1.0);
     }
   }
 
@@ -2011,6 +2425,7 @@ export class VoxelWorld {
       shape === BlockShape.FULL ||
       shape === BlockShape.WALL_EDGE ||
       shape === BlockShape.WALL_CENTER ||
+      shape === BlockShape.BONECA ||
       shape === BlockShape.PILLAR
     );
   }
@@ -2034,7 +2449,11 @@ export class VoxelWorld {
         def.specialShape === 'door',
         st.topHalf
       );
-      const locals = getLocalColliders(st.shape, st.rot, def.specialShape, false, alignment);
+      const doorExt =
+        def.specialShape === 'door'
+          ? this.getDoorExtensionForBonecas(cx, wy, cz, st.rot, st.topHalf, alignment)
+          : undefined;
+      const locals = getLocalColliders(st.shape, st.rot, def.specialShape, false, alignment, 'left', 2, doorExt);
       return {
         colliders: locals.map((b) => ({
           minX: cx + b.minX,
@@ -2818,6 +3237,419 @@ export class VoxelWorld {
     this.emitSleekBaseboards(buf, wx, wy, wz, plan.hBaseboards, plan.vBaseboards, marbleFaces, groutFaces, 3);
   }
 
+  private isAsphaltAt(wx: number, wy: number, wz: number): boolean {
+    if (!this.inYBounds(wy)) return false;
+    return BLOCKS[this.getBlock(wx, wy, wz)]?.specialShape === 'asphalt';
+  }
+
+  private getOuterAsphaltCorner(
+    wx: number,
+    wy: number,
+    wz: number
+  ): { pivotX: number; pivotZ: number; angStart: number; angEnd: number; diagDx: number; diagDz: number } | null {
+    const n = this.isAsphaltAt(wx, wy, wz + 1);
+    const s = this.isAsphaltAt(wx, wy, wz - 1);
+    const e = this.isAsphaltAt(wx + 1, wy, wz);
+    const w = this.isAsphaltAt(wx - 1, wy, wz);
+    if (s && e && !n && !w) return { pivotX: 1, pivotZ: 0, angStart: Math.PI * 0.5, angEnd: Math.PI, diagDx: 1, diagDz: -1 };
+    if (s && w && !n && !e) return { pivotX: 0, pivotZ: 0, angStart: 0, angEnd: Math.PI * 0.5, diagDx: -1, diagDz: -1 };
+    if (n && e && !s && !w) return { pivotX: 1, pivotZ: 1, angStart: Math.PI, angEnd: Math.PI * 1.5, diagDx: 1, diagDz: 1 };
+    if (n && w && !s && !e) return { pivotX: 0, pivotZ: 1, angStart: Math.PI * 1.5, angEnd: Math.PI * 2, diagDx: -1, diagDz: 1 };
+    return null;
+  }
+
+  private emitArcStrip(
+    buf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number,
+    px: number,
+    pz: number,
+    rIn: number,
+    rOut: number,
+    angStart: number,
+    angEnd: number,
+    segments: number,
+    yBot: number,
+    yTop: number,
+    tile: [number, number, number, number],
+    withOuterRim: boolean,
+    withInnerRim = false
+  ): void {
+    const [tu0, tv0, tu1, tv1] = tile;
+    const uSpan = tu1 - tu0;
+    const vSpan = tv1 - tv0;
+    const step = (angEnd - angStart) / segments;
+
+    const pushTopQuad = (
+      ax: number, az: number,
+      bx: number, bz: number,
+      cx: number, cz: number,
+      dx: number, dz: number
+    ) => {
+      // Orient CCW looking from +Y (cross > 0)
+      const cross = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+      const pts: [number, number][] =
+        cross >= 0
+          ? [[ax, az], [bx, bz], [cx, cz], [dx, dz]]
+          : [[ax, az], [dx, dz], [cx, cz], [bx, bz]];
+      const base = buf.pos.length / 3;
+      for (const [qx, qz] of pts) {
+        buf.pos.push(wx + qx, wy + yTop, wz + qz);
+        buf.norm.push(0, 1, 0);
+        buf.col.push(1.0, 1.0, 1.0, 1.0);
+        buf.uv.push(tu0 + uSpan * Math.min(1, Math.max(0, qx)), tv0 + vSpan * Math.min(1, Math.max(0, qz)));
+      }
+      buf.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+
+    const pushSideWall = (ax: number, az: number, bx: number, bz: number, outNx: number, outNz: number) => {
+      const shade = Math.abs(outNz) > Math.abs(outNx) ? (outNz < 0 ? 0.92 : 0.89) : 0.86;
+      // Ensure outward winding: (b - a) x (up) points along (outNx, outNz)
+      const crossY = (bx - ax) * outNz - (bz - az) * outNx;
+      const sx0 = crossY >= 0 ? bx : ax;
+      const sz0 = crossY >= 0 ? bz : az;
+      const sx1 = crossY >= 0 ? ax : bx;
+      const sz1 = crossY >= 0 ? az : bz;
+      const base = buf.pos.length / 3;
+      buf.pos.push(
+        wx + sx0, wy + yBot, wz + sz0,
+        wx + sx0, wy + yTop, wz + sz0,
+        wx + sx1, wy + yTop, wz + sz1,
+        wx + sx1, wy + yBot, wz + sz1
+      );
+      for (let v = 0; v < 4; v++) {
+        buf.norm.push(outNx, 0, outNz);
+        buf.col.push(shade, shade, shade, 1);
+      }
+      buf.uv.push(tu0, tv0, tu0, tv0 + vSpan * 0.1, tu1, tv0 + vSpan * 0.1, tu1, tv0);
+      buf.idx.push(base, base + 3, base + 2, base, base + 2, base + 1);
+    };
+
+    for (let i = 0; i < segments; i++) {
+      const a0 = angStart + i * step;
+      const a1 = angStart + (i + 1) * step;
+      const c0 = Math.cos(a0);
+      const s0 = Math.sin(a0);
+      const c1 = Math.cos(a1);
+      const s1 = Math.sin(a1);
+
+      const ox0 = px + c0 * rOut;
+      const oz0 = pz + s0 * rOut;
+      const ox1 = px + c1 * rOut;
+      const oz1 = pz + s1 * rOut;
+
+      const ix0 = px + c0 * rIn;
+      const iz0 = pz + s0 * rIn;
+      const ix1 = px + c1 * rIn;
+      const iz1 = pz + s1 * rIn;
+
+      pushTopQuad(ix0, iz0, ox0, oz0, ox1, oz1, ix1, iz1);
+
+      if (withOuterRim && yTop > yBot) {
+        const midA = (a0 + a1) * 0.5;
+        pushSideWall(ox0, oz0, ox1, oz1, Math.cos(midA), Math.sin(midA));
+      }
+      if (withInnerRim && rIn > 0.001 && yTop > yBot) {
+        const midA = (a0 + a1) * 0.5;
+        pushSideWall(ix1, iz1, ix0, iz0, -Math.cos(midA), -Math.sin(midA));
+      }
+    }
+  }
+
+  private emitAsphaltCarpet(
+    buf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number
+  ): void {
+    const T = 0.082;
+    const YL0 = 0.082;
+    const YL1 = 0.087;
+    const asphaltFaces = this.makeUniformFaces(TileIndex.ASPHALT);
+    const whiteFaces = this.makeUniformFaces(TileIndex.ROAD_LINE_WHITE);
+    const yellowFaces = this.makeUniformFaces(TileIndex.ROAD_LINE_YELLOW);
+
+    const n = this.isAsphaltAt(wx, wy, wz + 1);
+    const s = this.isAsphaltAt(wx, wy, wz - 1);
+    const e = this.isAsphaltAt(wx + 1, wy, wz);
+    const w = this.isAsphaltAt(wx - 1, wy, wz);
+    const ne = this.isAsphaltAt(wx + 1, wy, wz + 1);
+    const nw = this.isAsphaltAt(wx - 1, wy, wz + 1);
+    const se = this.isAsphaltAt(wx + 1, wy, wz - 1);
+    const sw = this.isAsphaltAt(wx - 1, wy, wz - 1);
+    const count = (n ? 1 : 0) + (s ? 1 : 0) + (e ? 1 : 0) + (w ? 1 : 0);
+
+    const outerCorner = this.getOuterAsphaltCorner(wx, wy, wz);
+
+    // 1. Base asphalt slab (curved outer corner vs full rectangular)
+    if (outerCorner) {
+      this.emitArcStrip(
+        buf, wx, wy, wz,
+        outerCorner.pivotX, outerCorner.pivotZ,
+        0, 1.0,
+        outerCorner.angStart, outerCorner.angEnd,
+        8,
+        0, T,
+        asphaltFaces.top,
+        true
+      );
+      // Close the two straight chord faces along the connected sides
+      emitSubBox(buf, wx, wy, wz, 0, outerCorner.pivotX === 1 ? 0.99 : 0, 0, outerCorner.pivotZ === 1 ? 0.99 : 0, outerCorner.pivotX === 1 ? 1 : 0.01, T, outerCorner.pivotZ === 1 ? 1 : 0.01, asphaltFaces, false, 0.96);
+    } else {
+      emitSubBox(buf, wx, wy, wz, 0, 0, 0, 0, 1, T, 1, asphaltFaces, false, 1.0);
+    }
+
+    const emitLine = (x0: number, z0: number, x1: number, z1: number, faces: BoxFaceUVs) => {
+      emitSubBox(buf, wx, wy, wz, 0, x0, YL0, z0, x1, YL1, z1, faces, false, 1.0);
+    };
+
+    const emitYellowDashesCurve = (px: number, pz: number, aStart: number, aEnd: number) => {
+      const span = aEnd - aStart;
+      const dashAngles: [number, number][] = [
+        [aStart + span * 0.06, aStart + span * 0.30],
+        [aStart + span * 0.38, aStart + span * 0.62],
+        [aStart + span * 0.70, aStart + span * 0.94],
+      ];
+      for (const [da0, da1] of dashAngles) {
+        this.emitArcStrip(buf, wx, wy, wz, px, pz, 0.46, 0.54, da0, da1, 3, YL0, YL1, yellowFaces.top, true, true);
+      }
+    };
+
+    // 2. Outer 90° curve (1-wide road bend OR outer corner of a wide curved boulevard)
+    if (outerCorner) {
+      const isWide = this.isAsphaltAt(wx + outerCorner.diagDx, wy, wz + outerCorner.diagDz);
+      this.emitArcStrip(
+        buf, wx, wy, wz,
+        outerCorner.pivotX, outerCorner.pivotZ,
+        0.88, 0.96,
+        outerCorner.angStart, outerCorner.angEnd,
+        8, YL0, YL1,
+        whiteFaces.top,
+        true, true
+      );
+      if (!isWide) {
+        this.emitArcStrip(
+          buf, wx, wy, wz,
+          outerCorner.pivotX, outerCorner.pivotZ,
+          0.04, 0.12,
+          outerCorner.angStart, outerCorner.angEnd,
+          8, YL0, YL1,
+          whiteFaces.top,
+          true, true
+        );
+        emitYellowDashesCurve(outerCorner.pivotX, outerCorner.pivotZ, outerCorner.angStart, outerCorner.angEnd);
+      }
+      return;
+    }
+
+    // 3. Interior 4-neighbor tiles (center lane of 3-wide curves, straight 3-wide centerlines, or intersection corners)
+    if (count === 4) {
+      const nwOuter = this.getOuterAsphaltCorner(wx - 1, wy, wz + 1);
+      const neOuter = this.getOuterAsphaltCorner(wx + 1, wy, wz + 1);
+      const swOuter = this.getOuterAsphaltCorner(wx - 1, wy, wz - 1);
+      const seOuter = this.getOuterAsphaltCorner(wx + 1, wy, wz - 1);
+
+      if (nwOuter) {
+        emitYellowDashesCurve(1, 0, Math.PI * 0.5, Math.PI);
+        return;
+      }
+      if (neOuter) {
+        emitYellowDashesCurve(0, 0, 0, Math.PI * 0.5);
+        return;
+      }
+      if (swOuter) {
+        emitYellowDashesCurve(1, 1, Math.PI, Math.PI * 1.5);
+        return;
+      }
+      if (seOuter) {
+        emitYellowDashesCurve(0, 1, Math.PI * 1.5, Math.PI * 2);
+        return;
+      }
+
+      // Inner curb corners where a wide road curves or meets an intersection
+      if (!sw) this.emitArcStrip(buf, wx, wy, wz, 0, 0, 0.04, 0.12, 0, Math.PI * 0.5, 4, YL0, YL1, whiteFaces.top, true, true);
+      if (!se) this.emitArcStrip(buf, wx, wy, wz, 1, 0, 0.04, 0.12, Math.PI * 0.5, Math.PI, 4, YL0, YL1, whiteFaces.top, true, true);
+      if (!ne) this.emitArcStrip(buf, wx, wy, wz, 1, 1, 0.04, 0.12, Math.PI, Math.PI * 1.5, 4, YL0, YL1, whiteFaces.top, true, true);
+      if (!nw) this.emitArcStrip(buf, wx, wy, wz, 0, 1, 0.04, 0.12, Math.PI * 1.5, Math.PI * 2, 4, YL0, YL1, whiteFaces.top, true, true);
+      if (!sw || !se || !ne || !nw) return;
+
+      // 3-wide straight center lane yellow dashed centerline
+      const n2 = this.isAsphaltAt(wx, wy, wz + 2);
+      const s2 = this.isAsphaltAt(wx, wy, wz - 2);
+      const e2 = this.isAsphaltAt(wx + 2, wy, wz);
+      const w2 = this.isAsphaltAt(wx - 2, wy, wz);
+
+      if (n2 && s2 && !e2 && !w2) {
+        emitLine(0.46, 0.08, 0.54, 0.42, yellowFaces);
+        emitLine(0.46, 0.58, 0.54, 0.92, yellowFaces);
+      } else if (e2 && w2 && !n2 && !s2) {
+        emitLine(0.08, 0.46, 0.42, 0.54, yellowFaces);
+        emitLine(0.58, 0.46, 0.92, 0.54, yellowFaces);
+      }
+      return;
+    }
+
+    // 4. White curb edge lines on all non-asphalt sides
+    if (!w) emitLine(0.04, 0.0, 0.12, 1.0, whiteFaces);
+    if (!e) emitLine(0.88, 0.0, 0.96, 1.0, whiteFaces);
+    if (!s) emitLine(0.0, 0.04, 1.0, 0.12, whiteFaces);
+    if (!n) emitLine(0.0, 0.88, 1.0, 0.96, whiteFaces);
+
+    // 5. Yellow centerlines for 1-wide & 2-wide straight roads & dead-ends
+    if (n && s && !e && !w) {
+      // 1-wide N-S straight
+      emitLine(0.46, 0.08, 0.54, 0.42, yellowFaces);
+      emitLine(0.46, 0.58, 0.54, 0.92, yellowFaces);
+    } else if (e && w && !n && !s) {
+      // 1-wide E-W straight
+      emitLine(0.08, 0.46, 0.42, 0.54, yellowFaces);
+      emitLine(0.58, 0.46, 0.92, 0.54, yellowFaces);
+    } else if (count === 1) {
+      if (n) emitLine(0.46, 0.50, 0.54, 0.92, yellowFaces);
+      if (s) emitLine(0.46, 0.08, 0.54, 0.50, yellowFaces);
+      if (e) emitLine(0.50, 0.46, 0.92, 0.54, yellowFaces);
+      if (w) emitLine(0.08, 0.46, 0.50, 0.54, yellowFaces);
+    } else if (count === 3) {
+      // Crosswalk / intersection curb continuity or 2-wide seam
+      if (!w && n && s && e && !this.isAsphaltAt(wx + 2, wy, wz)) {
+        emitLine(0.95, 0.10, 1.00, 0.42, yellowFaces);
+        emitLine(0.95, 0.58, 1.00, 0.90, yellowFaces);
+      } else if (!e && n && s && w && !this.isAsphaltAt(wx - 2, wy, wz)) {
+        emitLine(0.00, 0.10, 0.05, 0.42, yellowFaces);
+        emitLine(0.00, 0.58, 0.05, 0.90, yellowFaces);
+      } else if (!s && e && w && n && !this.isAsphaltAt(wx, wy, wz + 2)) {
+        emitLine(0.10, 0.95, 0.42, 1.00, yellowFaces);
+        emitLine(0.58, 0.95, 0.90, 1.00, yellowFaces);
+      } else if (!n && e && w && s && !this.isAsphaltAt(wx, wy, wz - 2)) {
+        emitLine(0.10, 0.00, 0.42, 0.05, yellowFaces);
+        emitLine(0.58, 0.00, 0.90, 0.05, yellowFaces);
+      }
+      // Subtle pedestrian crosswalk stripe when a single-wide lane joins an avenue
+      if (!w && nw && sw && !this.isAsphaltAt(wx - 1, wy, wz) && this.isAsphaltAt(wx + 1, wy, wz)) {
+        // Leave avenue edge clean with subtle T-entry bars
+        emitLine(0.16, 0.18, 0.28, 0.36, whiteFaces);
+        emitLine(0.16, 0.42, 0.28, 0.58, whiteFaces);
+        emitLine(0.16, 0.64, 0.28, 0.82, whiteFaces);
+      } else if (!e && ne && se && !this.isAsphaltAt(wx + 1, wy, wz) && this.isAsphaltAt(wx - 1, wy, wz)) {
+        emitLine(0.72, 0.18, 0.84, 0.36, whiteFaces);
+        emitLine(0.72, 0.42, 0.84, 0.58, whiteFaces);
+        emitLine(0.72, 0.64, 0.84, 0.82, whiteFaces);
+      }
+    }
+  }
+
+  private isIronBarConnectable(wx: number, wy: number, wz: number): boolean {
+    if (!this.inYBounds(wy)) return false;
+    const st = this.getBlockState(wx, wy, wz);
+    if (st.id === BlockId.AIR) return false;
+    const def = BLOCKS[st.id];
+    if (!def || !def.solid) return false;
+    if (def.specialShape === 'ceramic' || def.specialShape === 'asphalt') return false;
+    return true;
+  }
+
+  private getIronBarsLayout(
+    wx: number,
+    wy: number,
+    wz: number
+  ): { cx: number; cz: number; posX: boolean; negX: boolean; posZ: boolean; negZ: boolean } {
+    let cx = 0.5;
+    let cz = 0.5;
+
+    const alignFromState = (st: { id: BlockIdType; shape: BlockShapeType; rot: BlockRotation }, nx: number, ny: number, nz: number) => {
+      if (st.id === BlockId.AIR) return;
+      if (st.shape === BlockShape.WALL_EDGE) {
+        if (st.rot === 0) cz = 0.12;
+        else if (st.rot === 2) cz = 0.88;
+        else if (st.rot === 1) cx = 0.12;
+        else if (st.rot === 3) cx = 0.88;
+      } else if (st.shape === BlockShape.BONECA) {
+        const align = this.getWallAlignmentForOpening(nx, ny, nz, st.rot, false, false);
+        if (st.rot % 2 === 0) {
+          cz = align === 'front' ? 0.12 : align === 'back' ? 0.88 : 0.5;
+        } else {
+          cx = align === 'front' ? 0.12 : align === 'back' ? 0.88 : 0.5;
+        }
+      }
+    };
+
+    if (wy > 0) {
+      alignFromState(this.getBlockState(wx, wy - 1, wz), wx, wy - 1, wz);
+    }
+    if (cx === 0.5 && cz === 0.5) {
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const nSt = this.getBlockState(wx + dx, wy, wz + dz);
+        if (nSt.id !== BlockId.AIR) alignFromState(nSt, wx + dx, wy, wz + dz);
+      }
+    }
+
+    const posX = this.isIronBarConnectable(wx + 1, wy, wz);
+    const negX = this.isIronBarConnectable(wx - 1, wy, wz);
+    const posZ = this.isIronBarConnectable(wx, wy, wz + 1);
+    const negZ = this.isIronBarConnectable(wx, wy, wz - 1);
+
+    return { cx, cz, posX, negX, posZ, negZ };
+  }
+
+  private emitIronBars(
+    buf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number
+  ): void {
+    const ironFaces = this.makeUniformFaces(TileIndex.IRON_METAL);
+    const { cx, cz, posX, negX, posZ, negZ } = this.getIronBarsLayout(wx, wy, wz);
+    const hasAbove = this.isIronBarConnectable(wx, wy + 1, wz);
+    const topBarY = hasAbove ? 1.0 : 0.93;
+
+    // Center post
+    emitSubBox(buf, wx, wy, wz, 0, cx - 0.04, 0.0, cz - 0.04, cx + 0.04, hasAbove ? 1.0 : 0.96, cz + 0.04, ironFaces, false, 1.04);
+    if (!hasAbove) {
+      emitSubBox(buf, wx, wy, wz, 0, cx - 0.024, 0.96, cz - 0.024, cx + 0.024, 1.02, cz + 0.024, ironFaces, false, 1.12);
+    }
+
+    const emitXArm = (x0: number, x1: number) => {
+      if (x1 - x0 <= 0.02) return;
+      emitSubBox(buf, wx, wy, wz, 0, x0, 0.08, cz - 0.03, x1, 0.14, cz + 0.03, ironFaces, false, 0.95);
+      emitSubBox(buf, wx, wy, wz, 0, x0, 0.48, cz - 0.028, x1, 0.54, cz + 0.028, ironFaces, false, 0.98);
+      emitSubBox(buf, wx, wy, wz, 0, x0, 0.84, cz - 0.032, x1, 0.90, cz + 0.032, ironFaces, false, 1.02);
+
+      for (const px of [0.16, 0.36, 0.64, 0.84]) {
+        if (px <= x0 + 0.04 || px >= x1 - 0.04 || Math.abs(px - cx) < 0.07) continue;
+        emitSubBox(buf, wx, wy, wz, 0, px - 0.024, 0.0, cz - 0.024, px + 0.024, topBarY, cz + 0.024, ironFaces, false, 1.0);
+        if (!hasAbove) {
+          emitSubBox(buf, wx, wy, wz, 0, px - 0.014, 0.93, cz - 0.014, px + 0.014, 0.99, cz + 0.014, ironFaces, false, 1.1);
+        }
+      }
+    };
+
+    const emitZArm = (z0: number, z1: number) => {
+      if (z1 - z0 <= 0.02) return;
+      emitSubBox(buf, wx, wy, wz, 0, cx - 0.03, 0.08, z0, cx + 0.03, 0.14, z1, ironFaces, false, 0.95);
+      emitSubBox(buf, wx, wy, wz, 0, cx - 0.028, 0.48, z0, cx + 0.028, 0.54, z1, ironFaces, false, 0.98);
+      emitSubBox(buf, wx, wy, wz, 0, cx - 0.032, 0.84, z0, cx + 0.032, 0.90, z1, ironFaces, false, 1.02);
+
+      for (const pz of [0.16, 0.36, 0.64, 0.84]) {
+        if (pz <= z0 + 0.04 || pz >= z1 - 0.04 || Math.abs(pz - cz) < 0.07) continue;
+        emitSubBox(buf, wx, wy, wz, 0, cx - 0.024, 0.0, pz - 0.024, cx + 0.024, topBarY, pz + 0.024, ironFaces, false, 1.0);
+        if (!hasAbove) {
+          emitSubBox(buf, wx, wy, wz, 0, cx - 0.014, 0.93, pz - 0.014, cx + 0.014, 0.99, pz + 0.014, ironFaces, false, 1.1);
+        }
+      }
+    };
+
+    if (!posX && !negX && !posZ && !negZ) {
+      emitXArm(0.0, cx);
+      emitXArm(cx, 1.0);
+    } else {
+      if (negX) emitXArm(0.0, cx);
+      if (posX) emitXArm(cx, 1.0);
+      if (negZ) emitZArm(0.0, cz);
+      if (posZ) emitZArm(cz, 1.0);
+    }
+  }
+
   private intersectRayAABB(
     ox: number,
     oy: number,
@@ -3003,22 +3835,22 @@ export class VoxelWorld {
     bz: number,
     shape: typeof BlockShape[keyof typeof BlockShape],
     rot: BlockRotation,
-    special?: 'door' | 'window' | 'ceramic'
+    special?: 'door' | 'window' | 'ceramic' | 'asphalt' | 'iron_bars'
   ): { t: number; nx: number; ny: number; nz: number } | null {
     const invSqrt2 = Math.SQRT1_2;
+    let facetBest: { t: number; nx: number; ny: number; nz: number } | null = null;
     if (!special && shape === BlockShape.RAMP) {
-      return this.intersectRayMeshFacets(ox, oy, oz, rx, ry, rz, bx, by, bz, rot, [
+      facetBest = this.intersectRayMeshFacets(ox, oy, oz, rx, ry, rz, bx, by, bz, rot, [
         { pts: [[0, 0, 0], [0, 1, 1], [1, 1, 1], [1, 0, 0]], normal: [0, invSqrt2, -invSqrt2] },
         { pts: [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]], normal: [0, -1, 0] },
         { pts: [[1, 0, 1], [1, 1, 1], [0, 1, 1], [0, 0, 1]], normal: [0, 0, 1] },
         { pts: [[1, 0, 0], [1, 1, 1], [1, 0, 1]], normal: [1, 0, 0] },
         { pts: [[0, 0, 1], [0, 1, 1], [0, 0, 0]], normal: [-1, 0, 0] },
       ]);
-    }
-    if (!special && shape === BlockShape.THIN_RAMP) {
+    } else if (!special && shape === BlockShape.THIN_RAMP) {
       const T = 0.22;
       const H = 0.78;
-      return this.intersectRayMeshFacets(ox, oy, oz, rx, ry, rz, bx, by, bz, rot, [
+      facetBest = this.intersectRayMeshFacets(ox, oy, oz, rx, ry, rz, bx, by, bz, rot, [
         { pts: [[0, 0, 0], [0, 1, 1], [1, 1, 1], [1, 0, 0]], normal: [0, invSqrt2, -invSqrt2] },
         { pts: [[1, 0, T], [1, H, 1], [0, H, 1], [0, 0, T]], normal: [0, -invSqrt2, invSqrt2] },
         { pts: [[0, 0, T], [0, 0, 0], [1, 0, 0], [1, 0, T]], normal: [0, -1, 0] },
@@ -3026,9 +3858,8 @@ export class VoxelWorld {
         { pts: [[1, 0, 0], [1, 1, 1], [1, H, 1], [1, 0, T]], normal: [1, 0, 0] },
         { pts: [[0, 0, T], [0, H, 1], [0, 1, 1], [0, 0, 0]], normal: [-1, 0, 0] },
       ]);
-    }
-    if (!special && shape === BlockShape.CORNER_RAMP) {
-      return this.intersectRayMeshFacets(ox, oy, oz, rx, ry, rz, bx, by, bz, rot, [
+    } else if (!special && shape === BlockShape.CORNER_RAMP) {
+      facetBest = this.intersectRayMeshFacets(ox, oy, oz, rx, ry, rz, bx, by, bz, rot, [
         { pts: [[0, 0, 0], [1, 1, 1], [1, 0, 0]], normal: [0, invSqrt2, -invSqrt2] },
         { pts: [[0, 0, 1], [1, 1, 1], [0, 0, 0]], normal: [-invSqrt2, invSqrt2, 0] },
         { pts: [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]], normal: [0, -1, 0] },
@@ -3037,12 +3868,40 @@ export class VoxelWorld {
       ]);
     }
 
+    if (!special && (shape === BlockShape.RAMP || shape === BlockShape.THIN_RAMP || shape === BlockShape.CORNER_RAMP)) {
+      const fills = this.fillPieces.get(this.blockKey(bx, by, bz));
+      if (!fills || fills.length === 0) return facetBest;
+      let best = facetBest;
+      for (const f of fills) {
+        const res = this.intersectRayAABB(ox, oy, oz, rx, ry, rz, {
+          minX: bx + f.minX,
+          minY: by + f.minY,
+          minZ: bz + f.minZ,
+          maxX: bx + f.maxX,
+          maxY: by + f.maxY,
+          maxZ: bz + f.maxZ,
+        });
+        if (res && (!best || res.t < best.t)) {
+          best = res;
+        }
+      }
+      return best;
+    }
+
     const boxes: AABB[] =
       !special && shape === BlockShape.PILLAR
         ? [
             { minX: bx + 0.22, minY: by, minZ: bz + 0.22, maxX: bx + 0.78, maxY: by + 0.12, maxZ: bz + 0.78 },
             { minX: bx + 0.30, minY: by + 0.12, minZ: bz + 0.30, maxX: bx + 0.70, maxY: by + 0.88, maxZ: bz + 0.70 },
             { minX: bx + 0.22, minY: by + 0.88, minZ: bz + 0.22, maxX: bx + 0.78, maxY: by + 1.0, maxZ: bz + 0.78 },
+            ...this.getFillPieces(bx, by, bz).map((f) => ({
+              minX: bx + f.minX,
+              minY: by + f.minY,
+              minZ: bz + f.minZ,
+              maxX: bx + f.maxX,
+              maxY: by + f.maxY,
+              maxZ: bz + f.maxZ,
+            })),
           ]
         : this.getBlockColliders(bx, by, bz);
 
@@ -3051,6 +3910,74 @@ export class VoxelWorld {
       const res = this.intersectRayAABB(ox, oy, oz, rx, ry, rz, box);
       if (res && (!best || res.t < best.t)) {
         best = res;
+      }
+    }
+    return best;
+  }
+
+  private intersectAdjacentStretchedDoor(
+    ox: number,
+    oy: number,
+    oz: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    bx: number,
+    by: number,
+    bz: number
+  ): {
+    t: number;
+    nx: number;
+    ny: number;
+    nz: number;
+    doorX: number;
+    doorY: number;
+    doorZ: number;
+    blockId: BlockIdType;
+  } | null {
+    const offsets: [number, number][] = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    let best: {
+      t: number;
+      nx: number;
+      ny: number;
+      nz: number;
+      doorX: number;
+      doorY: number;
+      doorZ: number;
+      blockId: BlockIdType;
+    } | null = null;
+
+    for (const [dx, dz] of offsets) {
+      const dnx = bx + dx;
+      const dnz = bz + dz;
+      const nId = this.getBlock(dnx, by, dnz);
+      if (nId === BlockId.AIR || BLOCKS[nId]?.specialShape !== 'door') continue;
+      const cols = this.getBaseColliders(dnx, by, dnz);
+      for (const c of cols) {
+        const clipped: AABB = {
+          minX: Math.max(bx, c.minX),
+          minY: Math.max(by, c.minY),
+          minZ: Math.max(bz, c.minZ),
+          maxX: Math.min(bx + 1, c.maxX),
+          maxY: Math.min(by + 1, c.maxY),
+          maxZ: Math.min(bz + 1, c.maxZ),
+        };
+        if (
+          clipped.maxX <= clipped.minX + 1e-4 ||
+          clipped.maxY <= clipped.minY + 1e-4 ||
+          clipped.maxZ <= clipped.minZ + 1e-4
+        ) {
+          continue;
+        }
+        const hit = this.intersectRayAABB(ox, oy, oz, rx, ry, rz, clipped);
+        if (hit && (!best || hit.t < best.t)) {
+          best = { ...hit, doorX: dnx, doorY: by, doorZ: dnz, blockId: nId };
+        }
       }
     }
     return best;
@@ -3097,32 +4024,84 @@ export class VoxelWorld {
     let nz = 0;
     let dist = 0;
 
+    const toCardinalNormal = (hnx: number, hny: number, hnz: number): [number, number, number] => {
+      const ax = Math.abs(hnx);
+      const ay = Math.abs(hny);
+      const az = Math.abs(hnz);
+      if (ay >= ax && ay >= az) return [0, hny >= 0 ? 1 : -1, 0];
+      if (az >= ax) return [0, 0, hnz >= 0 ? 1 : -1];
+      return [hnx >= 0 ? 1 : -1, 0, 0];
+    };
+
     for (let i = 0; i < 64; i++) {
       if (by >= 0 && by < WORLD_SIZE_Y) {
         const st = this.getBlockState(bx, by, bz);
-        if (st.id !== BlockId.AIR) {
+        if (st.id === BlockId.AIR) {
+          const adjDoorHit = this.intersectAdjacentStretchedDoor(ox, oy, oz, rx, ry, rz, bx, by, bz);
+          if (adjDoorHit && adjDoorHit.t <= maxDistance) {
+            const [cnx, cny, cnz] = toCardinalNormal(adjDoorHit.nx, adjDoorHit.ny, adjDoorHit.nz);
+            return {
+              hit: true,
+              bx: adjDoorHit.doorX,
+              by: adjDoorHit.doorY,
+              bz: adjDoorHit.doorZ,
+              nx: cnx,
+              ny: cny,
+              nz: cnz,
+              blockId: adjDoorHit.blockId,
+              distance: adjDoorHit.t,
+              hitX: ox + rx * adjDoorHit.t,
+              hitY: oy + ry * adjDoorHit.t,
+              hitZ: oz + rz * adjDoorHit.t,
+            };
+          }
+        } else {
           const def = BLOCKS[st.id];
           if (st.shape === BlockShape.FULL && !def.specialShape) {
-            return { hit: true, bx, by, bz, nx, ny, nz, blockId: st.id, distance: dist };
+            return {
+              hit: true,
+              bx,
+              by,
+              bz,
+              nx,
+              ny,
+              nz,
+              blockId: st.id,
+              distance: dist,
+              hitX: ox + rx * dist,
+              hitY: oy + ry * dist,
+              hitZ: oz + rz * dist,
+            };
           }
           const subHit = this.intersectRayNonFullBlock(
             ox, oy, oz, rx, ry, rz,
             bx, by, bz, st.shape, st.rot, def.specialShape
           );
+          const adjDoorHit =
+            def.specialShape !== 'door'
+              ? this.intersectAdjacentStretchedDoor(ox, oy, oz, rx, ry, rz, bx, by, bz)
+              : null;
+
+          if (adjDoorHit && adjDoorHit.t <= maxDistance && (!subHit || adjDoorHit.t < subHit.t)) {
+            const [cnx, cny, cnz] = toCardinalNormal(adjDoorHit.nx, adjDoorHit.ny, adjDoorHit.nz);
+            return {
+              hit: true,
+              bx: adjDoorHit.doorX,
+              by: adjDoorHit.doorY,
+              bz: adjDoorHit.doorZ,
+              nx: cnx,
+              ny: cny,
+              nz: cnz,
+              blockId: adjDoorHit.blockId,
+              distance: adjDoorHit.t,
+              hitX: ox + rx * adjDoorHit.t,
+              hitY: oy + ry * adjDoorHit.t,
+              hitZ: oz + rz * adjDoorHit.t,
+            };
+          }
+
           if (subHit && subHit.t <= maxDistance) {
-            const ax = Math.abs(subHit.nx);
-            const ay = Math.abs(subHit.ny);
-            const az = Math.abs(subHit.nz);
-            let cnx = 0;
-            let cny = 0;
-            let cnz = 0;
-            if (ay >= ax && ay >= az) {
-              cny = subHit.ny >= 0 ? 1 : -1;
-            } else if (az >= ax) {
-              cnz = subHit.nz >= 0 ? 1 : -1;
-            } else {
-              cnx = subHit.nx >= 0 ? 1 : -1;
-            }
+            const [cnx, cny, cnz] = toCardinalNormal(subHit.nx, subHit.ny, subHit.nz);
             return {
               hit: true,
               bx,
@@ -3133,6 +4112,9 @@ export class VoxelWorld {
               nz: cnz,
               blockId: st.id,
               distance: subHit.t,
+              hitX: ox + rx * subHit.t,
+              hitY: oy + ry * subHit.t,
+              hitZ: oz + rz * subHit.t,
             };
           }
         }
@@ -3180,6 +4162,32 @@ export class VoxelWorld {
     return { hit: false, bx: 0, by: 0, bz: 0, nx: 0, ny: 0, nz: 0, blockId: BlockId.AIR, distance: 0 };
   }
 
+  private emitFillPieces(
+    opBuf: MeshBuffers,
+    cuBuf: MeshBuffers,
+    trBuf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number
+  ): void {
+    const fills = this.fillPieces.get(this.blockKey(wx, wy, wz));
+    if (!fills || fills.length === 0) return;
+    for (const f of fills) {
+      const fDef = BLOCKS[f.blockId];
+      if (!fDef || f.blockId === BlockId.AIR) continue;
+      const isCutout = Boolean(fDef.alphaCutout);
+      const isTrans = fDef.transparent && !isCutout;
+      const buf = isCutout ? cuBuf : isTrans ? trBuf : opBuf;
+      const faces: BoxFaceUVs = {
+        top: getTileUVBounds(fDef.faces.top),
+        bottom: getTileUVBounds(fDef.faces.bottom),
+        front: getTileUVBounds(fDef.faces.front ?? fDef.faces.side),
+        side: getTileUVBounds(fDef.faces.side),
+      };
+      emitSubBox(buf, wx, wy, wz, 0, f.minX, f.minY, f.minZ, f.maxX, f.maxY, f.maxZ, faces, fDef.emissive, 1.0);
+    }
+  }
+
   public updatePlayerSaveState(state: SavedPlayerState): void {
     this.pendingPlayerState = state;
     this.scheduleSave();
@@ -3196,6 +4204,7 @@ export class VoxelWorld {
     this.deltas.clear();
     this.metaDeltas.clear();
     this.faceFinishes.clear();
+    this.fillPieces.clear();
     this.chunkDeltaIndex.clear();
     this.chunkMetaIndex.clear();
     this.modifiedCount = 0;
@@ -3236,11 +4245,16 @@ export class VoxelWorld {
       for (const [k, v] of this.faceFinishes) {
         finishEntries[k] = v;
       }
+      const fillEntries: Record<string, VoxelFillPiece[]> = {};
+      for (const [k, v] of this.fillPieces) {
+        if (v.length > 0) fillEntries[k] = v;
+      }
       const payload = JSON.stringify({
         seed: this.seed,
         deltas: deltaEntries,
         metaDeltas: metaEntries,
         faceFinishes: finishEntries,
+        fillPieces: fillEntries,
         player: this.pendingPlayerState ?? this.savedPlayer,
       });
       localStorage.setItem(STORAGE_KEY, payload);
@@ -3258,6 +4272,7 @@ export class VoxelWorld {
         deltas?: Record<string, number>;
         metaDeltas?: Record<string, number>;
         faceFinishes?: Record<string, BlockFaceFinishes>;
+        fillPieces?: Record<string, VoxelFillPiece[]>;
         player?: SavedPlayerState | null;
       };
       if (typeof parsed.seed === 'number') {
@@ -3296,7 +4311,14 @@ export class VoxelWorld {
           }
         }
       }
-      this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size;
+      if (parsed.fillPieces) {
+        for (const [bKey, val] of Object.entries(parsed.fillPieces)) {
+          if (Array.isArray(val) && val.length > 0) {
+            this.fillPieces.set(bKey, val);
+          }
+        }
+      }
+      this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
       if (parsed.player) {
         this.savedPlayer = parsed.player;
         this.pendingPlayerState = parsed.player;

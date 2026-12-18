@@ -17,13 +17,20 @@ import {
 } from '@babylonjs/core';
 import { BLOCKS, BlockId, BlockIdType, InteractiveType } from './blocks';
 import {
+  AABB,
   BlockRotation,
   BlockShape,
   BlockShapeType,
   FACE_DIR_LABELS,
+  getBonecaLocalBoxes,
   getClimbDirection,
+  getLocalColliders,
+  NIB_SIZE_OPTIONS,
+  NibSide,
+  NibSizeIndex,
   normalToFaceDir,
   packMeta,
+  rotateLocalDir,
   SHAPE_MAP,
   unpackMeta,
   yawToRotation,
@@ -35,6 +42,7 @@ import {
   createVoxelAtlasTexture,
   getTileUVBounds,
 } from './textures';
+import { TOWN_SPAWN } from './town';
 import {
   RaycastHit,
   VoxelWorld,
@@ -128,7 +136,10 @@ export class VoxelEngine {
   private activeSlot = 0;
   private sculptShape: BlockShapeType = BlockShape.FULL;
   private sculptRotationMode: 'auto' | BlockRotation = 'auto';
+  private nibSideMode: 'auto' | NibSide = 'auto';
+  private nibSize: NibSizeIndex = 2;
   private adjustMode = false;
+  private fillSpaceMode = false;
   private paintColor = '#f8fafc';
 
   // Input state
@@ -343,8 +354,9 @@ export class VoxelEngine {
       this.pitch = sp.pitch;
       this.flyMode = Boolean(sp.flyMode);
     } else {
-      const surf = this.world.getSurfaceHeightAt(0, 0);
-      this.pos.set(0.5, surf.height + 1.02, 0.5);
+      this.pos.set(TOWN_SPAWN.x, TOWN_SPAWN.y, TOWN_SPAWN.z);
+      this.yaw = TOWN_SPAWN.yaw;
+      this.pitch = TOWN_SPAWN.pitch;
     }
     this.camera.position.copyFrom(this.pos);
     this.world.ensureInitialChunksAround(this.pos.x, this.pos.z);
@@ -492,7 +504,7 @@ export class VoxelEngine {
     this.handMesh.setEnabled(this.started && !this.modalOpen);
     this.handMesh.material = def.alphaCutout
       ? this.cutoutMat
-      : def.transparent && def.specialShape !== 'door' && def.specialShape !== 'window'
+      : def.transparent && def.specialShape !== 'door' && def.specialShape !== 'window' && def.specialShape !== 'iron_bars'
         ? this.transparentMat
         : this.opaqueMat;
 
@@ -500,7 +512,9 @@ export class VoxelEngine {
       this.handMesh.scaling.set(0.85, 1.45, 0.22);
     } else if (def.specialShape === 'window') {
       this.handMesh.scaling.set(0.95, 0.95, 0.25);
-    } else if (def.specialShape === 'ceramic') {
+    } else if (def.specialShape === 'iron_bars') {
+      this.handMesh.scaling.set(0.95, 0.95, 0.20);
+    } else if (def.specialShape === 'ceramic' || def.specialShape === 'asphalt') {
       this.handMesh.scaling.set(1.0, 0.18, 1.0);
     } else if (def.isTool && def.alphaCutout) {
       this.handMesh.scaling.set(0.95, 0.95, 0.12);
@@ -514,6 +528,11 @@ export class VoxelEngine {
         case BlockShape.WALL_EDGE:
           this.handMesh.scaling.set(1, 1, 0.28);
           break;
+        case BlockShape.BONECA: {
+          const w = NIB_SIZE_OPTIONS[this.nibSize]?.width ?? 0.5;
+          this.handMesh.scaling.set(Math.max(0.24, w), 1, 0.28);
+          break;
+        }
         case BlockShape.PILLAR:
           this.handMesh.scaling.set(0.54, 1, 0.54);
           break;
@@ -578,8 +597,21 @@ export class VoxelEngine {
     this.sculptRotationMode = mode;
   }
 
+  public setNibSideMode(mode: 'auto' | NibSide): void {
+    this.nibSideMode = mode;
+  }
+
+  public setNibSize(size: NibSizeIndex): void {
+    this.nibSize = size;
+    this.updateHandBlockUVs(this.selectedBlock);
+  }
+
   public setAdjustMode(enabled: boolean): void {
     this.adjustMode = enabled;
+  }
+
+  public setFillSpaceMode(enabled: boolean): void {
+    this.fillSpaceMode = enabled;
   }
 
   public setPaintColor(hex: string): void {
@@ -745,16 +777,15 @@ export class VoxelEngine {
   public resetWorld(): void {
     this.clearActiveTnts();
     this.world.resetWorld();
-    const surf = this.world.getSurfaceHeightAt(0, 0);
-    this.pos.set(0.5, surf.height + 1.02, 0.5);
+    this.pos.set(TOWN_SPAWN.x, TOWN_SPAWN.y, TOWN_SPAWN.z);
     this.vel.set(0, 0, 0);
-    this.yaw = 0.55;
-    this.pitch = -0.18;
+    this.yaw = TOWN_SPAWN.yaw;
+    this.pitch = TOWN_SPAWN.pitch;
     this.flyMode = false;
     this.callbacks.onFlyModeChange?.(false);
     this.resetTouchHold();
     this.callbacks.onModifiedCountChange?.(0);
-    this.callbacks.onPositionChange?.(0, Math.floor(this.pos.y), 0);
+    this.callbacks.onPositionChange?.(Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z));
   }
 
   public saveWorld(): void {
@@ -890,7 +921,7 @@ export class VoxelEngine {
 
     if (!this.isDraggingLook) {
       const moved = Math.hypot(e.clientX - this.touchStartX, e.clientY - this.touchStartY);
-      if (moved > 6) {
+      if (moved > 8) {
         this.isDraggingLook = true;
         this.holdBreakTimer = 0;
         this.lastCrackStage = -1;
@@ -931,11 +962,11 @@ export class VoxelEngine {
         !this.isDraggingLook &&
         !this.holdDidBreak &&
         this.holdBreakTimer < 0.2 &&
-        elapsedMs < 220 &&
-        movedPx <= 6;
+        elapsedMs < 260 &&
+        movedPx <= 8;
 
       if (isCleanQuickTap) {
-        const hit = this.raycastFromScreen(e.clientX, e.clientY, 5.5);
+        const hit = this.raycastFromScreen(e.clientX, e.clientY, 6.5);
         if (hit.hit) {
           this.handleContextUseOrPlace(hit, false);
         }
@@ -987,7 +1018,26 @@ export class VoxelEngine {
       }
     }
 
-    if (!bypassInteract && this.interactWithBlockAtHit(hit)) {
+    // Clicking the outer side jamb of a closed door while holding a solid building block places next to the door
+    const hitDef = BLOCKS[hit.blockId];
+    const selDef = BLOCKS[this.selectedBlock];
+    let placeAgainstDoorJamb = false;
+    if (
+      hitDef?.interactive === 'door' &&
+      hit.ny === 0 &&
+      selDef &&
+      !selDef.isTool &&
+      selDef.solid &&
+      selDef.specialShape !== 'door' &&
+      selDef.specialShape !== 'ceramic'
+    ) {
+      const doorMeta = unpackMeta(this.world.getBlockMeta(hit.bx, hit.by, hit.bz));
+      if (!doorMeta.open) {
+        placeAgainstDoorJamb = doorMeta.rot % 2 === 0 ? Math.abs(hit.nx) > 0.5 : Math.abs(hit.nz) > 0.5;
+      }
+    }
+
+    if (!bypassInteract && !placeAgainstDoorJamb && this.interactWithBlockAtHit(hit)) {
       return;
     }
     this.placeBlockAtHit(hit);
@@ -1037,7 +1087,7 @@ export class VoxelEngine {
     if (!def) return false;
 
     const currentMeta = this.world.getBlockMeta(bx, by, bz);
-    const { shape: curShape, rot: curRot, open: curOpen, topHalf } = unpackMeta(currentMeta);
+    const { shape: curShape, rot: curRot, open: curOpen, topHalf, nibSide: curNibSide, nibSize: curNibSize } = unpackMeta(currentMeta);
 
     // Rotate 2-block-tall Door cleanly (both halves)
     if (def.specialShape === 'door') {
@@ -1084,20 +1134,42 @@ export class VoxelEngine {
 
     let nextRot: BlockRotation =
       this.sculptRotationMode !== 'auto' ? this.sculptRotationMode : yawToRotation(this.yaw);
-    if (!targetDef.rotatable) {
+    let nextNibSide: NibSide = this.nibSideMode !== 'auto' ? this.nibSideMode : curNibSide;
+    const nextNibSize: NibSizeIndex = targetShape === BlockShape.BONECA ? this.nibSize : curNibSize;
+
+    if (targetShape === BlockShape.BONECA && curShape === BlockShape.BONECA) {
+      if (this.nibSize !== curNibSize) {
+        nextRot = curRot;
+      } else if (curNibSide === 'left') {
+        nextRot = curRot;
+        nextNibSide = 'right';
+      } else if (curNibSide === 'right') {
+        nextRot = curRot;
+        nextNibSide = 'both';
+      } else {
+        nextRot = ((curRot + 1) % 4) as BlockRotation;
+        nextNibSide = 'left';
+      }
+    } else if (!targetDef.rotatable) {
       nextRot = 0;
     } else if (curShape === targetShape) {
       nextRot = ((curRot + 1) % 4) as BlockRotation;
     }
 
-    const nextMeta = packMeta(targetShape, nextRot, false, false);
+    const nextMeta = packMeta(targetShape, nextRot, false, false, nextNibSide, nextNibSize);
     if (this.world.setBlockMetaAndUpdate(bx, by, bz, nextMeta)) {
       this.swingTimer = 1.0;
       soundManager.playChisel();
       this.spawnBreakParticles(bx, by, bz, def.particleColor);
       this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
-      const rotLabel = targetDef.rotatable ? ` (${nextRot * 90}°)` : '';
-      this.callbacks.onToast?.(`${targetDef.name}${rotLabel}`);
+      if (targetShape === BlockShape.BONECA) {
+        const sideLabel = nextNibSide === 'both' ? 'Ambos' : nextNibSide === 'right' ? 'Dir' : 'Esq';
+        const sizeLabel = NIB_SIZE_OPTIONS[nextNibSize]?.label ?? '1/2';
+        this.callbacks.onToast?.(`Boneca (${sideLabel} · ${sizeLabel} · ${nextRot * 90}°)`);
+      } else {
+        const rotLabel = targetDef.rotatable ? ` (${nextRot * 90}°)` : '';
+        this.callbacks.onToast?.(`${targetDef.name}${rotLabel}`);
+      }
       return true;
     }
     return false;
@@ -1271,6 +1343,28 @@ export class VoxelEngine {
     const { bx, by, bz, blockId } = hit;
     if (!BLOCKS[blockId]?.breakable) return;
 
+    if (hit.hitX !== undefined && hit.hitY !== undefined && hit.hitZ !== undefined) {
+      const removedId = this.world.removeFillPieceAtPoint(
+        bx,
+        by,
+        bz,
+        hit.hitX,
+        hit.hitY,
+        hit.hitZ,
+        hit.nx,
+        hit.ny,
+        hit.nz
+      );
+      if (removedId !== null) {
+        this.swingTimer = 1.0;
+        soundManager.playBreak(removedId);
+        this.spawnBreakParticles(bx, by, bz, BLOCKS[removedId]?.particleColor ?? '#cbd5e1');
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+        this.callbacks.onToast?.('Preenchimento removido');
+        return;
+      }
+    }
+
     if (blockId === BlockId.TNT) {
       this.cancelTntAt(bx, by, bz);
     }
@@ -1304,6 +1398,45 @@ export class VoxelEngine {
     );
   }
 
+  private doesPlacedShapeOverlapPlayer(
+    tx: number,
+    ty: number,
+    tz: number,
+    shape: BlockShapeType,
+    rot: BlockRotation,
+    nibSide: NibSide,
+    nibSize: NibSizeIndex
+  ): boolean {
+    const pMinX = this.pos.x - PLAYER_HALF_W;
+    const pMaxX = this.pos.x + PLAYER_HALF_W;
+    const pMinY = this.pos.y + 0.02;
+    const pMaxY = this.pos.y + PLAYER_HEIGHT - 0.02;
+    const pMinZ = this.pos.z - PLAYER_HALF_W;
+    const pMaxZ = this.pos.z + PLAYER_HALF_W;
+
+    let boxes = [];
+    if (shape === BlockShape.BONECA) {
+      const align = this.world.getWallAlignmentForOpening(tx, ty, tz, rot, false, false);
+      boxes = getBonecaLocalBoxes(rot, align, nibSide, nibSize);
+    } else {
+      boxes = getLocalColliders(shape, rot);
+    }
+
+    for (const b of boxes) {
+      if (
+        tx + b.minX < pMaxX &&
+        tx + b.maxX > pMinX &&
+        ty + b.minY < pMaxY &&
+        ty + b.maxY > pMinY &&
+        tz + b.minZ < pMaxZ &&
+        tz + b.maxZ > pMinZ
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private inferWallOpeningRotation(wx: number, wy: number, wz: number, fallbackRot: BlockRotation): BlockRotation {
     if (this.sculptRotationMode !== 'auto') return this.sculptRotationMode;
 
@@ -1317,11 +1450,11 @@ export class VoxelEngine {
       return s === 'window' || s === 'door';
     };
 
-    // 1. Prefer snapping parallel to adjacent WALL_EDGE or existing aligned door/window
+    // 1. Prefer snapping parallel to adjacent WALL_EDGE, BONECA, or existing aligned door/window
     for (const st of [east, west]) {
       if (st.id === BlockId.AIR) continue;
       if (
-        (st.shape === BlockShape.WALL_EDGE || isOpening(st.id)) &&
+        (st.shape === BlockShape.WALL_EDGE || st.shape === BlockShape.BONECA || isOpening(st.id)) &&
         (st.rot === 0 || st.rot === 2)
       ) {
         return st.rot;
@@ -1330,23 +1463,26 @@ export class VoxelEngine {
     for (const st of [north, south]) {
       if (st.id === BlockId.AIR) continue;
       if (
-        (st.shape === BlockShape.WALL_EDGE || isOpening(st.id)) &&
+        (st.shape === BlockShape.WALL_EDGE || st.shape === BlockShape.BONECA || isOpening(st.id)) &&
         (st.rot === 1 || st.rot === 3)
       ) {
         return st.rot;
       }
     }
 
-    // 2. Check directly below / above (e.g. placing a window on top of a WALL_EDGE wall or stacked window)
-    for (const cy of [wy - 1, wy + 1, wy - 2]) {
+    // 2. Check directly below / above (e.g. placing a window/boneca on top of a WALL_EDGE wall or stacked)
+    for (const cy of [wy - 1, wy + 1, wy + 2, wy - 2]) {
       if (!this.world.inYBounds(cy)) continue;
       const vst = this.world.getBlockState(wx, cy, wz);
-      if (vst.id !== BlockId.AIR && (vst.shape === BlockShape.WALL_EDGE || isOpening(vst.id))) {
+      if (
+        vst.id !== BlockId.AIR &&
+        (vst.shape === BlockShape.WALL_EDGE || vst.shape === BlockShape.BONECA || isOpening(vst.id))
+      ) {
         return vst.rot;
       }
     }
 
-    // 3. Snap parallel to adjacent WALL_CENTER
+    // 3. Snap parallel to adjacent WALL_CENTER (or perpendicular divider off a broad wall face)
     const hasEWCenter =
       (east.id !== BlockId.AIR && east.shape === BlockShape.WALL_CENTER) ||
       (west.id !== BlockId.AIR && west.shape === BlockShape.WALL_CENTER);
@@ -1357,22 +1493,288 @@ export class VoxelEngine {
     if (hasEWCenter && !hasNSCenter) return 0;
     if (hasNSCenter && !hasEWCenter) return 1;
 
+    // Perpendicular room divider sticking out of a WALL_EDGE broad face
+    const hasEWPerpEdge =
+      (east.id !== BlockId.AIR && east.shape === BlockShape.WALL_EDGE && (east.rot === 1 || east.rot === 3)) ||
+      (west.id !== BlockId.AIR && west.shape === BlockShape.WALL_EDGE && (west.rot === 1 || west.rot === 3));
+    const hasNSPerpEdge =
+      (north.id !== BlockId.AIR && north.shape === BlockShape.WALL_EDGE && (north.rot === 0 || north.rot === 2)) ||
+      (south.id !== BlockId.AIR && south.shape === BlockShape.WALL_EDGE && (south.rot === 0 || south.rot === 2));
+
+    if (hasNSPerpEdge && east.id === BlockId.AIR && west.id === BlockId.AIR) return 1;
+    if (hasEWPerpEdge && north.id === BlockId.AIR && south.id === BlockId.AIR) return 0;
+
     // 4. Fallback: check flanking walls at wy - 1 or wy + 1
     for (const cy of [wy - 1, wy + 1]) {
       if (!this.world.inYBounds(cy)) continue;
       for (const st of [this.world.getBlockState(wx + 1, cy, wz), this.world.getBlockState(wx - 1, cy, wz)]) {
-        if (st.id !== BlockId.AIR && st.shape === BlockShape.WALL_EDGE && (st.rot === 0 || st.rot === 2)) {
+        if (
+          st.id !== BlockId.AIR &&
+          (st.shape === BlockShape.WALL_EDGE || st.shape === BlockShape.BONECA) &&
+          (st.rot === 0 || st.rot === 2)
+        ) {
           return st.rot;
         }
       }
       for (const st of [this.world.getBlockState(wx, cy, wz + 1), this.world.getBlockState(wx, cy, wz - 1)]) {
-        if (st.id !== BlockId.AIR && st.shape === BlockShape.WALL_EDGE && (st.rot === 1 || st.rot === 3)) {
+        if (
+          st.id !== BlockId.AIR &&
+          (st.shape === BlockShape.WALL_EDGE || st.shape === BlockShape.BONECA) &&
+          (st.rot === 1 || st.rot === 3)
+        ) {
           return st.rot;
         }
       }
     }
 
     return fallbackRot;
+  }
+
+  private inferBonecaSide(
+    tx: number,
+    ty: number,
+    tz: number,
+    rot: BlockRotation,
+    hit: RaycastHit
+  ): NibSide {
+    const [ldx, , ldz] = rotateLocalDir(-1, 0, 0, rot);
+    const leftX = Math.round(ldx);
+    const leftZ = Math.round(ldz);
+
+    if (hit.ny !== 0) {
+      const hitSt = this.world.getBlockState(hit.bx, hit.by, hit.bz);
+      if (hitSt.id !== BlockId.AIR && hitSt.shape === BlockShape.BONECA) {
+        if (hitSt.rot === rot) return hitSt.nibSide;
+        if (hitSt.rot === ((rot + 2) % 4)) {
+          if (hitSt.nibSide === 'left') return 'right';
+          if (hitSt.nibSide === 'right') return 'left';
+          return 'both';
+        }
+      }
+      if (hit.hitX !== undefined && hit.hitZ !== undefined) {
+        const offsetFromCenter = (hit.hitX - (tx + 0.5)) * leftX + (hit.hitZ - (tz + 0.5)) * leftZ;
+        if (offsetFromCenter > 0.08) return 'left';
+        if (offsetFromCenter < -0.08) return 'right';
+      }
+    } else {
+      const vx = -hit.nx;
+      const vz = -hit.nz;
+      const dot = vx * leftX + vz * leftZ;
+      if (dot > 0.5) return 'left';
+      if (dot < -0.5) return 'right';
+    }
+
+    const leftNeighbor = this.world.getBlock(tx + leftX, ty, tz + leftZ);
+    const rightNeighbor = this.world.getBlock(tx - leftX, ty, tz - leftZ);
+    const hasLeft = leftNeighbor !== BlockId.AIR && BLOCKS[leftNeighbor]?.solid;
+    const hasRight = rightNeighbor !== BlockId.AIR && BLOCKS[rightNeighbor]?.solid;
+    if (hasRight && !hasLeft) return 'right';
+    return 'left';
+  }
+
+  private findFreePocketAtPoint(
+    existingBoxes: AABB[],
+    px: number,
+    py: number,
+    pz: number
+  ): AABB | null {
+    const eps = 1e-4;
+    const initial: AABB = { minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 };
+    let best: AABB | null = null;
+    let bestVol = 0;
+    let visits = 0;
+
+    const search = (cur: AABB) => {
+      if (visits++ > 256) return;
+      const dx = cur.maxX - cur.minX;
+      const dy = cur.maxY - cur.minY;
+      const dz = cur.maxZ - cur.minZ;
+      if (dx < 0.03 || dy < 0.03 || dz < 0.03) return;
+      const vol = dx * dy * dz;
+      if (vol <= bestVol + 1e-6) return;
+
+      let firstOverlap: AABB | null = null;
+      for (const b of existingBoxes) {
+        if (
+          b.maxX > cur.minX + eps &&
+          b.minX < cur.maxX - eps &&
+          b.maxY > cur.minY + eps &&
+          b.minY < cur.maxY - eps &&
+          b.maxZ > cur.minZ + eps &&
+          b.minZ < cur.maxZ - eps
+        ) {
+          firstOverlap = b;
+          break;
+        }
+      }
+
+      if (!firstOverlap) {
+        best = cur;
+        bestVol = vol;
+        return;
+      }
+
+      const b = firstOverlap;
+      const candidates: AABB[] = [];
+      if (b.maxX <= px + eps && b.maxX > cur.minX + eps) {
+        candidates.push({ ...cur, minX: Math.max(cur.minX, b.maxX) });
+      }
+      if (b.minX >= px - eps && b.minX < cur.maxX - eps) {
+        candidates.push({ ...cur, maxX: Math.min(cur.maxX, b.minX) });
+      }
+      if (b.maxY <= py + eps && b.maxY > cur.minY + eps) {
+        candidates.push({ ...cur, minY: Math.max(cur.minY, b.maxY) });
+      }
+      if (b.minY >= py - eps && b.minY < cur.maxY - eps) {
+        candidates.push({ ...cur, maxY: Math.min(cur.maxY, b.minY) });
+      }
+      if (b.maxZ <= pz + eps && b.maxZ > cur.minZ + eps) {
+        candidates.push({ ...cur, minZ: Math.max(cur.minZ, b.maxZ) });
+      }
+      if (b.minZ >= pz - eps && b.minZ < cur.maxZ - eps) {
+        candidates.push({ ...cur, maxZ: Math.min(cur.maxZ, b.minZ) });
+      }
+
+      candidates.sort((a, c) => {
+        const va = (a.maxX - a.minX) * (a.maxY - a.minY) * (a.maxZ - a.minZ);
+        const vc = (c.maxX - c.minX) * (c.maxY - c.minY) * (c.maxZ - c.minZ);
+        return vc - va;
+      });
+
+      for (const next of candidates) {
+        search(next);
+      }
+    };
+
+    search(initial);
+    return best;
+  }
+
+  private fitIntervalAround(minBound: number, maxBound: number, center: number, desiredSize: number): [number, number] {
+    const avail = maxBound - minBound;
+    if (avail <= desiredSize + 1e-4) {
+      return [minBound, maxBound];
+    }
+    const half = desiredSize * 0.5;
+    let s0 = center - half;
+    let s1 = center + half;
+    if (s0 < minBound) {
+      s0 = minBound;
+      s1 = minBound + desiredSize;
+    } else if (s1 > maxBound) {
+      s1 = maxBound;
+      s0 = maxBound - desiredSize;
+    }
+    return [s0, s1];
+  }
+
+  private fitShapeInFreePocket(
+    free: AABB,
+    shape: BlockShapeType,
+    rot: BlockRotation,
+    nibSide: NibSide,
+    nibSize: NibSizeIndex,
+    px: number,
+    pz: number
+  ): AABB | null {
+    const fx = free.maxX - free.minX;
+    const fy = free.maxY - free.minY;
+    const fz = free.maxZ - free.minZ;
+    if (fx < 0.03 || fy < 0.03 || fz < 0.03) return null;
+
+    if (shape === BlockShape.FULL) {
+      return { ...free };
+    }
+
+    if (shape === BlockShape.SLAB_BOTTOM) {
+      const maxY = free.minY < 0.45 ? Math.min(free.maxY, 0.5) : free.minY + fy * 0.5;
+      return { ...free, maxY: maxY - free.minY >= 0.03 ? maxY : free.maxY };
+    }
+
+    if (shape === BlockShape.SLAB_TOP) {
+      const minY = free.maxY > 0.55 ? Math.max(free.minY, 0.5) : free.maxY - fy * 0.5;
+      return { ...free, minY: free.maxY - minY >= 0.03 ? minY : free.minY };
+    }
+
+    if (shape === BlockShape.PILLAR) {
+      const [minX, maxX] = this.fitIntervalAround(free.minX, free.maxX, px, 0.44);
+      const [minZ, maxZ] = this.fitIntervalAround(free.minZ, free.maxZ, pz, 0.44);
+      return { minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ };
+    }
+
+    if (shape === BlockShape.BEAM) {
+      const minY = free.maxY > 0.66 ? Math.max(free.minY, 0.62) : free.maxY - Math.min(fy, 0.38);
+      if (rot % 2 === 0) {
+        const [minX, maxX] = this.fitIntervalAround(free.minX, free.maxX, px, 0.40);
+        return { minX, minY, minZ: free.minZ, maxX, maxY: free.maxY, maxZ: free.maxZ };
+      }
+      const [minZ, maxZ] = this.fitIntervalAround(free.minZ, free.maxZ, pz, 0.40);
+      return { minX: free.minX, minY, minZ, maxX: free.maxX, maxY: free.maxY, maxZ };
+    }
+
+    if (shape === BlockShape.WALL_EDGE) {
+      const T = 0.24;
+      if (rot % 2 === 0) {
+        const useBack = pz - free.minZ > free.maxZ - pz;
+        const minZ = useBack ? Math.max(free.minZ, free.maxZ - T) : free.minZ;
+        const maxZ = useBack ? free.maxZ : Math.min(free.maxZ, free.minZ + T);
+        return { minX: free.minX, minY: free.minY, minZ, maxX: free.maxX, maxY: free.maxY, maxZ };
+      }
+      const useEast = px - free.minX > free.maxX - px;
+      const minX = useEast ? Math.max(free.minX, free.maxX - T) : free.minX;
+      const maxX = useEast ? free.maxX : Math.min(free.maxX, free.minX + T);
+      return { minX, minY: free.minY, minZ: free.minZ, maxX, maxY: free.maxY, maxZ: free.maxZ };
+    }
+
+    if (shape === BlockShape.WALL_CENTER) {
+      const T = 0.26;
+      if (rot % 2 === 0) {
+        const [minZ, maxZ] = this.fitIntervalAround(free.minZ, free.maxZ, pz, T);
+        return { minX: free.minX, minY: free.minY, minZ, maxX: free.maxX, maxY: free.maxY, maxZ };
+      }
+      const [minX, maxX] = this.fitIntervalAround(free.minX, free.maxX, px, T);
+      return { minX, minY: free.minY, minZ: free.minZ, maxX, maxY: free.maxY, maxZ: free.maxZ };
+    }
+
+    if (shape === BlockShape.BONECA) {
+      const opt = NIB_SIZE_OPTIONS[nibSize] ?? NIB_SIZE_OPTIONS[2];
+      const w = nibSide === 'both' ? opt.bothWidth : opt.width;
+      const T = 0.26;
+      if (rot % 2 === 0) {
+        const [minZ, maxZ] = this.fitIntervalAround(free.minZ, free.maxZ, pz, T);
+        const useRight = nibSide === 'right' || (nibSide !== 'left' && px - free.minX > free.maxX - px);
+        const minX = useRight ? Math.max(free.minX, free.maxX - w) : free.minX;
+        const maxX = useRight ? free.maxX : Math.min(free.maxX, free.minX + w);
+        return { minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ };
+      }
+      const [minX, maxX] = this.fitIntervalAround(free.minX, free.maxX, px, T);
+      const useRight = nibSide === 'right' || (nibSide !== 'left' && pz - free.minZ > free.maxZ - pz);
+      const minZ = useRight ? Math.max(free.minZ, free.maxZ - w) : free.minZ;
+      const maxZ = useRight ? free.maxZ : Math.min(free.maxZ, free.minZ + w);
+      return { minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ };
+    }
+
+    const locals = getLocalColliders(shape, rot, undefined, false, 'center', nibSide, nibSize);
+    if (locals.length > 0) {
+      const b = locals[0];
+      const clipped: AABB = {
+        minX: Math.max(free.minX, b.minX),
+        minY: Math.max(free.minY, b.minY),
+        minZ: Math.max(free.minZ, b.minZ),
+        maxX: Math.min(free.maxX, b.maxX),
+        maxY: Math.min(free.maxY, b.maxY),
+        maxZ: Math.min(free.maxZ, b.maxZ),
+      };
+      if (
+        clipped.maxX - clipped.minX >= 0.04 &&
+        clipped.maxY - clipped.minY >= 0.04 &&
+        clipped.maxZ - clipped.minZ >= 0.04
+      ) {
+        return clipped;
+      }
+    }
+
+    return { ...free };
   }
 
   private placeBlockAtHit(hit: RaycastHit): void {
@@ -1387,13 +1789,16 @@ export class VoxelEngine {
 
     const def = BLOCKS[this.selectedBlock];
     const hitDef = BLOCKS[hit.blockId];
-    const clickingCeramicTop = hit.ny === 1 && hitDef?.specialShape === 'ceramic';
+    const clickingCarpetTop =
+      hit.ny === 1 && (hitDef?.specialShape === 'ceramic' || hitDef?.specialShape === 'asphalt');
     const placeShape: BlockShapeType = def.sculptable ? this.sculptShape : BlockShape.FULL;
     const shouldGroundOnCeramic =
-      clickingCeramicTop &&
+      clickingCarpetTop &&
       (def.specialShape === 'door' ||
+        def.specialShape === 'iron_bars' ||
         placeShape === BlockShape.WALL_EDGE ||
         placeShape === BlockShape.WALL_CENTER ||
+        placeShape === BlockShape.BONECA ||
         placeShape === BlockShape.PILLAR ||
         (placeShape === BlockShape.FULL && def.solid && !def.interactive && !def.specialShape));
 
@@ -1435,9 +1840,10 @@ export class VoxelEngine {
       return;
     }
 
-    // Special Thin Ceramic Floor Tile placement (allows tiling right around player's feet without double-stacking)
-    if (def.specialShape === 'ceramic') {
-      if (BLOCKS[hit.blockId]?.specialShape === 'ceramic' && hit.ny === 1) return;
+    // Special Thin Floor Carpet placement (ceramic tiles or asphalt road carpet without double-stacking)
+    if (def.specialShape === 'ceramic' || def.specialShape === 'asphalt') {
+      const hitSpecial = BLOCKS[hit.blockId]?.specialShape;
+      if ((hitSpecial === 'ceramic' || hitSpecial === 'asphalt') && hit.ny === 1) return;
       const pMinX = this.pos.x - PLAYER_HALF_W;
       const pMaxX = this.pos.x + PLAYER_HALF_W;
       const pMinZ = this.pos.z - PLAYER_HALF_W;
@@ -1467,6 +1873,46 @@ export class VoxelEngine {
     const targetShape: BlockShapeType = placeShape;
     const shapeDef = SHAPE_MAP[targetShape];
     const hitState = this.world.getBlockState(hit.bx, hit.by, hit.bz);
+
+    // If fillSpaceMode is active and clicking an inner recessed face of a non-full voxel,
+    // redirect target into the leftover empty pocket inside (hit.bx, hit.by, hit.bz).
+    if (
+      this.fillSpaceMode &&
+      !shouldGroundOnCeramic &&
+      !def.specialShape &&
+      !def.interactive &&
+      hit.hitX !== undefined &&
+      hit.hitY !== undefined &&
+      hit.hitZ !== undefined
+    ) {
+      const fracAlongNormal =
+        Math.abs(hit.nx) > 0.5
+          ? hit.hitX - hit.bx
+          : Math.abs(hit.ny) > 0.5
+            ? hit.hitY - hit.by
+            : hit.hitZ - hit.bz;
+      if (fracAlongNormal > 0.03 && fracAlongNormal < 0.97) {
+        tx = hit.bx;
+        ty = hit.by;
+        tz = hit.bz;
+      }
+    }
+
+    // If clicking the inner cut face of a partial Boneca and the neighbor voxel is already occupied,
+    // redirect placement into the remaining empty space inside the Boneca's own voxel
+    if (!shouldGroundOnCeramic && hit.ny === 0 && hitState.id !== BlockId.AIR && hitState.shape === BlockShape.BONECA && hitState.nibSide !== 'both') {
+      const nextId = this.world.getBlock(tx, ty, tz);
+      const nextOccupied = nextId !== BlockId.AIR && BLOCKS[nextId]?.specialShape !== 'ceramic';
+      if (nextOccupied && hit.hitX !== undefined && hit.hitZ !== undefined) {
+        const fracAlongHit =
+          Math.abs(hit.nx) > 0.5 ? hit.hitX - hit.bx : Math.abs(hit.nz) > 0.5 ? hit.hitZ - hit.bz : 0;
+        if (fracAlongHit > 0.05 && fracAlongHit < 0.95) {
+          tx = hit.bx;
+          ty = hit.by;
+          tz = hit.bz;
+        }
+      }
+    }
 
     // Half-slab stacking: clicking top of a matching bottom slab combines into a FULL block
     if (
@@ -1507,13 +1953,17 @@ export class VoxelEngine {
       }
     }
 
-    if (this.isOverlappingPlayer(tx, ty, tz, 1)) return;
-
     let finalRot: BlockRotation = yawToRotation(this.yaw);
     if (this.sculptRotationMode !== 'auto') {
       finalRot = this.sculptRotationMode;
     } else if (forcedRot !== null) {
       finalRot = forcedRot;
+    } else if (targetShape === BlockShape.BONECA) {
+      if (hit.ny !== 0 && hitState.shape === BlockShape.BONECA) {
+        finalRot = hitState.rot;
+      } else {
+        finalRot = this.inferWallOpeningRotation(tx, ty, tz, yawToRotation(this.yaw));
+      }
     } else if (!shapeDef.rotatable) {
       finalRot = 0;
     } else if (
@@ -1525,7 +1975,163 @@ export class VoxelEngine {
       finalRot = hitState.rot;
     }
 
-    const metaVal = targetShape === BlockShape.FULL ? 0 : packMeta(targetShape, finalRot, false, false);
+    const curAtTarget = this.world.getBlockState(tx, ty, tz);
+    let resolvedNibSide: NibSide =
+      targetShape === BlockShape.BONECA
+        ? this.nibSideMode !== 'auto'
+          ? this.nibSideMode
+          : this.inferBonecaSide(tx, ty, tz, finalRot, hit)
+        : 'left';
+
+    if (
+      this.fillSpaceMode &&
+      curAtTarget.id !== BlockId.AIR &&
+      !def.specialShape &&
+      !def.interactive
+    ) {
+      const existingLocal: AABB[] = this.world.getBlockColliders(tx, ty, tz).map((b) => ({
+        minX: b.minX - tx,
+        minY: b.minY - ty,
+        minZ: b.minZ - tz,
+        maxX: b.maxX - tx,
+        maxY: b.maxY - ty,
+        maxZ: b.maxZ - tz,
+      }));
+
+      const rawHx = (hit.hitX ?? tx + 0.5) - tx;
+      const rawHy = (hit.hitY ?? ty + 0.5) - ty;
+      const rawHz = (hit.hitZ ?? tz + 0.5) - tz;
+
+      let px = Math.max(0.02, Math.min(0.98, rawHx + hit.nx * 0.03));
+      let py = Math.max(0.02, Math.min(0.98, rawHy + hit.ny * 0.03));
+      let pz = Math.max(0.02, Math.min(0.98, rawHz + hit.nz * 0.03));
+
+      const isInsideExisting = (x: number, y: number, z: number) =>
+        existingLocal.some(
+          (b) => x > b.minX + 1e-4 && x < b.maxX - 1e-4 && y > b.minY + 1e-4 && y < b.maxY - 1e-4 && z > b.minZ + 1e-4 && z < b.maxZ - 1e-4
+        );
+
+      if (isInsideExisting(px, py, pz)) {
+        for (const step of [0.06, 0.12, 0.2]) {
+          const cx = Math.max(0.02, Math.min(0.98, rawHx + hit.nx * step));
+          const cy = Math.max(0.02, Math.min(0.98, rawHy + hit.ny * step));
+          const cz = Math.max(0.02, Math.min(0.98, rawHz + hit.nz * step));
+          if (!isInsideExisting(cx, cy, cz)) {
+            px = cx;
+            py = cy;
+            pz = cz;
+            break;
+          }
+        }
+      }
+
+      if (isInsideExisting(px, py, pz)) {
+        this.callbacks.onToast?.('Não há espaço livre nesse ponto');
+        return;
+      }
+
+      const free = this.findFreePocketAtPoint(existingLocal, px, py, pz);
+      if (!free) {
+        this.callbacks.onToast?.('Espaço já está totalmente preenchido');
+        return;
+      }
+
+      const pieceBox = this.fitShapeInFreePocket(
+        free,
+        targetShape,
+        finalRot,
+        resolvedNibSide,
+        this.nibSize,
+        px,
+        pz
+      );
+      if (!pieceBox) {
+        this.callbacks.onToast?.('Espaço muito pequeno para esse formato');
+        return;
+      }
+
+      const pMinX = this.pos.x - PLAYER_HALF_W;
+      const pMaxX = this.pos.x + PLAYER_HALF_W;
+      const pMinY = this.pos.y + 0.02;
+      const pMaxY = this.pos.y + PLAYER_HEIGHT - 0.02;
+      const pMinZ = this.pos.z - PLAYER_HALF_W;
+      const pMaxZ = this.pos.z + PLAYER_HALF_W;
+      if (
+        tx + pieceBox.minX < pMaxX &&
+        tx + pieceBox.maxX > pMinX &&
+        ty + pieceBox.minY < pMaxY &&
+        ty + pieceBox.maxY > pMinY &&
+        tz + pieceBox.minZ < pMaxZ &&
+        tz + pieceBox.maxZ > pMinZ
+      ) {
+        this.callbacks.onToast?.('Afaste-se um pouco para colocar aqui');
+        return;
+      }
+
+      if (
+        this.world.addFillPiece(tx, ty, tz, {
+          blockId: this.selectedBlock,
+          minX: pieceBox.minX,
+          minY: pieceBox.minY,
+          minZ: pieceBox.minZ,
+          maxX: pieceBox.maxX,
+          maxY: pieceBox.maxY,
+          maxZ: pieceBox.maxZ,
+        })
+      ) {
+        this.swingTimer = 1.0;
+        soundManager.playPlace(this.selectedBlock);
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      }
+      return;
+    }
+
+    if (curAtTarget.id !== BlockId.AIR && BLOCKS[curAtTarget.id]?.specialShape !== 'ceramic') {
+      if (curAtTarget.shape === BlockShape.BONECA) {
+        if (targetShape === BlockShape.BONECA) {
+          finalRot = curAtTarget.rot;
+          if (curAtTarget.nibSide !== 'both') {
+            const desiredSide =
+              this.nibSideMode !== 'auto'
+                ? this.nibSideMode
+                : this.inferBonecaSide(tx, ty, tz, finalRot, hit);
+            if (desiredSide === 'both' || desiredSide !== curAtTarget.nibSide || this.nibSideMode === 'auto') {
+              resolvedNibSide = 'both';
+            } else {
+              resolvedNibSide = desiredSide;
+            }
+          } else {
+            resolvedNibSide = 'both';
+          }
+        } else if (
+          targetShape === BlockShape.WALL_EDGE ||
+          targetShape === BlockShape.WALL_CENTER ||
+          targetShape === BlockShape.FULL
+        ) {
+          if (this.sculptRotationMode === 'auto' && targetShape === BlockShape.WALL_EDGE) {
+            finalRot = curAtTarget.rot;
+          }
+        } else {
+          this.callbacks.onToast?.('Já existe um bloco nesse espaço');
+          return;
+        }
+      } else {
+        this.callbacks.onToast?.('Já existe um bloco nesse espaço');
+        return;
+      }
+    }
+
+    if (this.doesPlacedShapeOverlapPlayer(tx, ty, tz, targetShape, finalRot, resolvedNibSide, this.nibSize)) {
+      this.callbacks.onToast?.('Afaste-se um pouco para colocar aqui');
+      return;
+    }
+
+    let metaVal = 0;
+    if (targetShape === BlockShape.BONECA) {
+      metaVal = packMeta(BlockShape.BONECA, finalRot, false, false, resolvedNibSide, this.nibSize);
+    } else if (targetShape !== BlockShape.FULL) {
+      metaVal = packMeta(targetShape, finalRot, false, false);
+    }
 
     if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, metaVal)) {
       this.swingTimer = 1.0;
@@ -1603,12 +2209,12 @@ export class VoxelEngine {
     const pMinZ = z - PLAYER_HALF_W;
     const pMaxZ = z + PLAYER_HALF_W;
 
-    const minX = Math.floor(pMinX - 0.3);
-    const maxX = Math.floor(pMaxX + 0.3);
+    const minX = Math.floor(pMinX - 1);
+    const maxX = Math.floor(pMaxX + 1);
     const minY = Math.floor(pMinY);
     const maxY = Math.floor(pMaxY);
-    const minZ = Math.floor(pMinZ - 0.3);
-    const maxZ = Math.floor(pMaxZ + 0.3);
+    const minZ = Math.floor(pMinZ - 1);
+    const maxZ = Math.floor(pMaxZ + 1);
 
     let hitAny = false;
     let highestMaxY = -Infinity;
@@ -1841,7 +2447,8 @@ export class VoxelEngine {
         const stage = Math.min(4, Math.floor(progress * 5));
 
         this.crackBox.setEnabled(true);
-        if (BLOCKS[hit.blockId]?.specialShape === 'ceramic') {
+        const hitSpecial = BLOCKS[hit.blockId]?.specialShape;
+        if (hitSpecial === 'ceramic' || hitSpecial === 'asphalt') {
           this.crackBox.scaling.set(1, 0.085, 1);
           this.crackBox.position.set(hit.bx + 0.5, hit.by + 0.0425, hit.bz + 0.5);
         } else {

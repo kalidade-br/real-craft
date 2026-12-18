@@ -1,8 +1,18 @@
-import { RotateCw, Wrench } from 'lucide-react';
-import { BlockRotation, BlockShape, BlockShapeType, SHAPE_LIST, SHAPE_MAP } from '../game/shapes';
+import { RotateCw, SquarePlus, Wrench } from 'lucide-react';
+import {
+  BlockRotation,
+  BlockShape,
+  BlockShapeType,
+  NIB_SIZE_OPTIONS,
+  NibSide,
+  NibSizeIndex,
+  SHAPE_LIST,
+  SHAPE_MAP,
+} from '../game/shapes';
 import { soundManager } from '../game/sound';
 
 export type RotationMode = 'auto' | BlockRotation;
+export type NibSideMode = 'auto' | NibSide;
 
 interface ShapeBarProps {
   selectedShape: BlockShapeType;
@@ -11,6 +21,12 @@ interface ShapeBarProps {
   onCycleRotation: () => void;
   adjustMode: boolean;
   onToggleAdjustMode: () => void;
+  fillSpaceMode: boolean;
+  onToggleFillSpaceMode: () => void;
+  nibSideMode: NibSideMode;
+  onSelectNibSideMode: (mode: NibSideMode) => void;
+  nibSize: NibSizeIndex;
+  onSelectNibSize: (size: NibSizeIndex) => void;
   orientationOnly?: boolean;
 }
 
@@ -84,6 +100,24 @@ function ShapeSilhouette({ shape, active }: { shape: BlockShapeType; active: boo
           <rect x="4" y="18" width="16" height="2" fill={fillShade} opacity="0.45" />
         </svg>
       );
+    case BlockShape.BONECA:
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+          <rect x="3" y="4" width="9" height="16" rx="1" fill={fillPrimary} />
+          <rect
+            x="13"
+            y="4"
+            width="8"
+            height="16"
+            rx="1"
+            fill="none"
+            stroke={fillShade}
+            strokeWidth="1.4"
+            strokeDasharray="2 2"
+          />
+          <rect x="3" y="18" width="18" height="2" fill={fillShade} opacity="0.45" />
+        </svg>
+      );
     case BlockShape.SLAB_BOTTOM:
       return (
         <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
@@ -123,6 +157,12 @@ export function ShapeBar({
   onCycleRotation,
   adjustMode,
   onToggleAdjustMode,
+  fillSpaceMode,
+  onToggleFillSpaceMode,
+  nibSideMode,
+  onSelectNibSideMode,
+  nibSize,
+  onSelectNibSize,
   orientationOnly = false,
 }: ShapeBarProps) {
   const activeDef = SHAPE_MAP[selectedShape];
@@ -134,8 +174,8 @@ export function ShapeBar({
       onPointerUp={(e) => e.stopPropagation()}
       className="pointer-events-auto fixed top-14 left-1/2 -translate-x-1/2 z-20 sm:static sm:translate-x-0 flex flex-col items-center gap-1 max-w-[95vw]"
     >
-      {/* Top Info & Orientation / Adjust Controls */}
-      <div className="flex items-center gap-1.5 bg-slate-950/80 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow">
+      {/* Top Info & Orientation / Adjust / Fill Controls */}
+      <div className="flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/80 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow max-w-[95vw]">
         {!orientationOnly && (
           <span className="text-emerald-300 font-semibold truncate max-w-[130px] sm:max-w-none">
             {activeDef.name}
@@ -180,6 +220,25 @@ export function ShapeBar({
           <Wrench className="w-3 h-3" />
           <span>{adjustMode ? 'Girando Blocos' : 'Girar Bloco'}</span>
         </button>
+
+        {!orientationOnly && (
+          <button
+            type="button"
+            onClick={() => {
+              soundManager.playSelect();
+              onToggleFillSpaceMode();
+            }}
+            title="Ativar modo Preencher Espaço para encaixar blocos nos vãos pequenos de outro bloco"
+            className={`flex items-center gap-1 px-2 py-0.5 rounded border transition-colors whitespace-nowrap ${
+              fillSpaceMode
+                ? 'bg-teal-400 text-slate-950 border-teal-300 font-semibold'
+                : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            <SquarePlus className="w-3 h-3" />
+            <span>{fillSpaceMode ? 'Preenchendo Espaço' : 'Preencher Espaço'}</span>
+          </button>
+        )}
       </div>
 
       {/* Format Strip when holding any sculptable block */}
@@ -207,6 +266,68 @@ export function ShapeBar({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {/* Boneca de Alvenaria options: Side (Lado) & Width Size (Tam) */}
+      {!orientationOnly && selectedShape === BlockShape.BONECA && (
+        <div className="flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/85 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow max-w-[95vw]">
+          <div className="flex items-center gap-1">
+            <span className="text-slate-400 font-medium">Lado:</span>
+            {(
+              [
+                { id: 'auto', label: 'Auto' },
+                { id: 'left', label: 'Esq' },
+                { id: 'right', label: 'Dir' },
+                { id: 'both', label: 'Ambos' },
+              ] as { id: NibSideMode; label: string }[]
+            ).map((opt) => {
+              const isSelected = nibSideMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    onSelectNibSideMode(opt.id);
+                  }}
+                  className={`px-1.5 py-0.5 rounded border transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-semibold'
+                      : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <span className="text-slate-600 hidden sm:inline" aria-hidden="true">|</span>
+
+          <div className="flex items-center gap-1">
+            <span className="text-slate-400 font-medium">Tam:</span>
+            {NIB_SIZE_OPTIONS.map((opt) => {
+              const isSelected = nibSize === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    onSelectNibSize(opt.id);
+                  }}
+                  className={`px-1.5 py-0.5 rounded border transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-sky-400 text-slate-950 border-sky-300 font-semibold'
+                      : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

@@ -33,6 +33,8 @@ export const BlockId = {
   PAINT_ROLLER: 31,
   WHITE_CERAMIC: 32,
   DIAGONAL_CERAMIC: 33,
+  ASPHALT: 34,
+  IRON_BARS: 35,
 } as const;
 
 export type BlockIdType = (typeof BlockId)[keyof typeof BlockId];
@@ -84,6 +86,10 @@ export const TileIndex = {
   CERAMIC_GROUT: 43,
   CERAMIC_MARBLE: 44,
   CERAMIC_GROUT_DARK: 45,
+  ASPHALT: 46,
+  ROAD_LINE_WHITE: 47,
+  ROAD_LINE_YELLOW: 48,
+  IRON_METAL: 49,
 } as const;
 
 export type SoundMaterial = 'grass' | 'dirt' | 'stone' | 'wood' | 'glass' | 'leaves';
@@ -101,7 +107,7 @@ export interface BlockDefinition {
   emissive: boolean;
   interactive?: InteractiveType;
   isTool?: boolean;
-  specialShape?: 'door' | 'window' | 'ceramic';
+  specialShape?: 'door' | 'window' | 'ceramic' | 'asphalt' | 'iron_bars';
   sculptable?: boolean;
   soundMaterial: SoundMaterial;
   particleColor: string;
@@ -635,6 +641,42 @@ export const BLOCKS: Record<BlockIdType, BlockDefinition> = {
       front: TileIndex.CERAMIC_MARBLE,
     },
   },
+  [BlockId.ASPHALT]: {
+    id: BlockId.ASPHALT,
+    name: 'Tapete de Asfalto',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: false,
+    emissive: false,
+    specialShape: 'asphalt',
+    soundMaterial: 'stone',
+    particleColor: '#374151',
+    faces: {
+      top: TileIndex.ASPHALT,
+      side: TileIndex.ASPHALT,
+      bottom: TileIndex.ASPHALT,
+      front: TileIndex.ASPHALT,
+    },
+  },
+  [BlockId.IRON_BARS]: {
+    id: BlockId.IRON_BARS,
+    name: 'Grade de Ferro',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    specialShape: 'iron_bars',
+    soundMaterial: 'stone',
+    particleColor: '#475569',
+    faces: {
+      top: TileIndex.IRON_METAL,
+      side: TileIndex.IRON_METAL,
+      bottom: TileIndex.IRON_METAL,
+      front: TileIndex.IRON_METAL,
+    },
+  },
 };
 
 export const DEFAULT_HOTBAR: BlockIdType[] = [
@@ -650,6 +692,8 @@ export const DEFAULT_HOTBAR: BlockIdType[] = [
 ];
 
 export const PLACEABLE_BLOCKS: BlockIdType[] = [
+  BlockId.ASPHALT,
+  BlockId.IRON_BARS,
   BlockId.DIAGONAL_CERAMIC,
   BlockId.WHITE_CERAMIC,
   BlockId.TROWEL,

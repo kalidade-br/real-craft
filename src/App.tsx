@@ -24,7 +24,7 @@ import {
 import { ActiveStation, InteractiveBlockModal } from './components/InteractiveBlockModal';
 import { MobileHudControls } from './components/MobileHudControls';
 import { PAINT_PRESETS, PaintBar } from './components/PaintBar';
-import { RotationMode, ShapeBar } from './components/ShapeBar';
+import { NibSideMode, RotationMode, ShapeBar } from './components/ShapeBar';
 import {
   BLOCKS,
   BlockId,
@@ -46,7 +46,7 @@ import {
   PersistedEntities,
   savePersistedEntities,
 } from './game/interactions';
-import { BlockRotation, BlockShape, BlockShapeType } from './game/shapes';
+import { BlockRotation, BlockShape, BlockShapeType, NIB_SIZE_OPTIONS, NibSizeIndex } from './game/shapes';
 import { soundManager } from './game/sound';
 import { getBlockPreviewUrl } from './game/textures';
 import { ControlMode, TimeOfDay, VoxelEngine } from './game/VoxelEngine';
@@ -63,8 +63,11 @@ interface SavedPrefs {
   muted: boolean;
   sculptShape: BlockShapeType;
   sculptRotationMode: RotationMode;
+  nibSideMode?: NibSideMode;
+  nibSize?: NibSizeIndex;
   paintColor: string;
   hudHidden?: boolean;
+  fillSpaceMode?: boolean;
   toolsMigratedV2?: boolean;
   ceramicMigratedV3?: boolean;
   diagonalCeramicMigratedV4?: boolean;
@@ -79,8 +82,11 @@ function loadPrefs(): SavedPrefs {
     muted: false,
     sculptShape: BlockShape.FULL,
     sculptRotationMode: 'auto',
+    nibSideMode: 'auto',
+    nibSize: 2,
     paintColor: '#f8fafc',
     hudHidden: false,
+    fillSpaceMode: false,
     toolsMigratedV2: true,
     ceramicMigratedV3: true,
     diagonalCeramicMigratedV4: true,
@@ -153,7 +159,7 @@ function loadPrefs(): SavedPrefs {
     const validTime: TimeOfDay =
       parsed.timeOfDay === 'sunset' || parsed.timeOfDay === 'night' ? parsed.timeOfDay : 'day';
     const validShape: BlockShapeType =
-      typeof parsed.sculptShape === 'number' && parsed.sculptShape >= 0 && parsed.sculptShape <= BlockShape.THIN_RAMP
+      typeof parsed.sculptShape === 'number' && parsed.sculptShape >= 0 && parsed.sculptShape <= BlockShape.BONECA
         ? (parsed.sculptShape as BlockShapeType)
         : defaults.sculptShape;
     const validRotMode: RotationMode =
@@ -163,6 +169,14 @@ function loadPrefs(): SavedPrefs {
       parsed.sculptRotationMode === 3
         ? parsed.sculptRotationMode
         : 'auto';
+    const validNibSideMode: NibSideMode =
+      parsed.nibSideMode === 'left' || parsed.nibSideMode === 'right' || parsed.nibSideMode === 'both'
+        ? parsed.nibSideMode
+        : 'auto';
+    const validNibSize: NibSizeIndex =
+      parsed.nibSize === 0 || parsed.nibSize === 1 || parsed.nibSize === 2 || parsed.nibSize === 3
+        ? parsed.nibSize
+        : 2;
     const validPaintColor =
       typeof parsed.paintColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.paintColor)
         ? parsed.paintColor
@@ -175,8 +189,11 @@ function loadPrefs(): SavedPrefs {
       muted: Boolean(parsed.muted),
       sculptShape: validShape,
       sculptRotationMode: validRotMode,
+      nibSideMode: validNibSideMode,
+      nibSize: validNibSize,
       paintColor: validPaintColor,
       hudHidden: Boolean(parsed.hudHidden),
+      fillSpaceMode: Boolean(parsed.fillSpaceMode),
       toolsMigratedV2: true,
       ceramicMigratedV3: true,
       diagonalCeramicMigratedV4: true,
@@ -214,7 +231,10 @@ export default function App() {
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [sculptShape, setSculptShape] = useState<BlockShapeType>(initialPrefs.sculptShape);
   const [sculptRotationMode, setSculptRotationMode] = useState<RotationMode>(initialPrefs.sculptRotationMode);
+  const [nibSideMode, setNibSideMode] = useState<NibSideMode>(initialPrefs.nibSideMode ?? 'auto');
+  const [nibSize, setNibSize] = useState<NibSizeIndex>(initialPrefs.nibSize ?? 2);
   const [adjustMode, setAdjustMode] = useState(false);
+  const [fillSpaceMode, setFillSpaceMode] = useState<boolean>(Boolean(initialPrefs.fillSpaceMode));
   const [paintColor, setPaintColor] = useState<string>(initialPrefs.paintColor);
   const [hudHidden, setHudHidden] = useState<boolean>(Boolean(initialPrefs.hudHidden));
   const toastTimerRef = useRef<number | null>(null);
@@ -246,8 +266,11 @@ export default function App() {
         muted,
         sculptShape,
         sculptRotationMode,
+        nibSideMode,
+        nibSize,
         paintColor,
         hudHidden,
+        fillSpaceMode,
         toolsMigratedV2: true,
         ceramicMigratedV3: true,
         diagonalCeramicMigratedV4: true,
@@ -256,7 +279,7 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-  }, [controlMode, hotbar, activeSlot, timeOfDay, muted, sculptShape, sculptRotationMode, paintColor, hudHidden]);
+  }, [controlMode, hotbar, activeSlot, timeOfDay, muted, sculptShape, sculptRotationMode, nibSideMode, nibSize, paintColor, hudHidden, fillSpaceMode]);
 
   const selectHotbarSlot = useCallback((slot: number) => {
     const clamped = ((slot % 9) + 9) % 9;
@@ -435,6 +458,9 @@ export default function App() {
     engine.setTimeOfDay(initialPrefs.timeOfDay);
     engine.setSculptShape(initialPrefs.sculptShape);
     engine.setSculptRotationMode(initialPrefs.sculptRotationMode);
+    engine.setNibSideMode(initialPrefs.nibSideMode ?? 'auto');
+    engine.setNibSize(initialPrefs.nibSize ?? 2);
+    engine.setFillSpaceMode(Boolean(initialPrefs.fillSpaceMode));
     engine.setPaintColor(initialPrefs.paintColor);
     engine.setSelectedBlock(initialPrefs.hotbar[initialPrefs.activeSlot], initialPrefs.activeSlot);
     soundManager.setMuted(initialPrefs.muted);
@@ -580,7 +606,41 @@ export default function App() {
     const next = !adjustMode;
     setAdjustMode(next);
     engineRef.current?.setAdjustMode(next);
+    if (next && fillSpaceMode) {
+      setFillSpaceMode(false);
+      engineRef.current?.setFillSpaceMode(false);
+    }
     showActionToast(next ? 'Modo Girar Bloco ativo' : 'Modo Construir ativo');
+  };
+
+  const handleToggleFillSpaceMode = () => {
+    const next = !fillSpaceMode;
+    setFillSpaceMode(next);
+    engineRef.current?.setFillSpaceMode(next);
+    if (next && adjustMode) {
+      setAdjustMode(false);
+      engineRef.current?.setAdjustMode(false);
+    }
+    showActionToast(next ? 'Preencher Espaço ativo — toque nos vãos para preencher' : 'Preencher Espaço desativado');
+  };
+
+  const handleSelectNibSideMode = (mode: NibSideMode) => {
+    setNibSideMode(mode);
+    engineRef.current?.setNibSideMode(mode);
+    const labelMap: Record<NibSideMode, string> = {
+      auto: 'Automático',
+      left: 'Esquerda',
+      right: 'Direita',
+      both: 'Dois lados (vão central)',
+    };
+    showActionToast(`Lado da boneca: ${labelMap[mode]}`);
+  };
+
+  const handleSelectNibSize = (size: NibSizeIndex) => {
+    setNibSize(size);
+    engineRef.current?.setNibSize(size);
+    const opt = NIB_SIZE_OPTIONS.find((o) => o.id === size);
+    showActionToast(`Largura da boneca: ${opt?.label ?? '1/2'}`);
   };
 
   const handleSelectPaintColor = useCallback((hex: string) => {
@@ -855,6 +915,12 @@ export default function App() {
                   onCycleRotation={handleCycleRotation}
                   adjustMode={adjustMode}
                   onToggleAdjustMode={handleToggleAdjustMode}
+                  fillSpaceMode={fillSpaceMode}
+                  onToggleFillSpaceMode={handleToggleFillSpaceMode}
+                  nibSideMode={nibSideMode}
+                  onSelectNibSideMode={handleSelectNibSideMode}
+                  nibSize={nibSize}
+                  onSelectNibSize={handleSelectNibSize}
                   orientationOnly={!activeBlockDef?.sculptable}
                 />
               )}
