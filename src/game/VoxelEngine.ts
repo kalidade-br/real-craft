@@ -1295,7 +1295,11 @@ export class VoxelEngine {
 
   private useTrowelAtHit(hit: RaycastHit): void {
     const faceDir = normalToFaceDir(hit.nx, hit.ny, hit.nz);
-    const res = this.world.plasterBlockFace(hit.bx, hit.by, hit.bz, faceDir);
+    const hitPoint =
+      hit.hitX !== undefined && hit.hitY !== undefined && hit.hitZ !== undefined
+        ? { hitX: hit.hitX, hitY: hit.hitY, hitZ: hit.hitZ, nx: hit.nx, ny: hit.ny, nz: hit.nz }
+        : undefined;
+    const res = this.world.plasterBlockFace(hit.bx, hit.by, hit.bz, faceDir, hitPoint);
     if (res === 'plastered' || res === 'replastered') {
       this.swingTimer = 1.0;
       soundManager.playPlaster();
@@ -1315,7 +1319,11 @@ export class VoxelEngine {
 
   private usePaintRollerAtHit(hit: RaycastHit): void {
     const faceDir = normalToFaceDir(hit.nx, hit.ny, hit.nz);
-    const res = this.world.paintBlockFace(hit.bx, hit.by, hit.bz, faceDir, this.paintColor);
+    const hitPoint =
+      hit.hitX !== undefined && hit.hitY !== undefined && hit.hitZ !== undefined
+        ? { hitX: hit.hitX, hitY: hit.hitY, hitZ: hit.hitZ, nx: hit.nx, ny: hit.ny, nz: hit.nz }
+        : undefined;
+    const res = this.world.paintBlockFace(hit.bx, hit.by, hit.bz, faceDir, this.paintColor, hitPoint);
     if (res === 'painted') {
       this.swingTimer = 1.0;
       soundManager.playPaint();
@@ -2081,20 +2089,92 @@ export class VoxelEngine {
       ty = hit.by;
     }
 
-    // Special 2-block realistic Door placement (auto-aligned to adjacent thin or full walls)
+    // Special 2-block realistic Door placement (auto-aligned to walls & fits between two Bonecas)
     if (def.specialShape === 'door') {
+      const hitStateForDoor = this.world.getBlockState(hit.bx, hit.by, hit.bz);
+      if (
+        !shouldGroundOnCeramic &&
+        hit.ny === 0 &&
+        hitStateForDoor.id !== BlockId.AIR &&
+        hitStateForDoor.shape === BlockShape.BONECA &&
+        hit.hitX !== undefined &&
+        hit.hitZ !== undefined
+      ) {
+        const fracAlongHit =
+          Math.abs(hit.nx) > 0.5 ? hit.hitX - hit.bx : Math.abs(hit.nz) > 0.5 ? hit.hitZ - hit.bz : 0;
+        const targetCur = this.world.getBlock(tx, ty, tz);
+        const neighborOccupied = targetCur !== BlockId.AIR && BLOCKS[targetCur]?.specialShape !== 'ceramic';
+        if (fracAlongHit > 0.05 && fracAlongHit < 0.95 && (hitStateForDoor.nibSide === 'both' || neighborOccupied)) {
+          tx = hit.bx;
+          ty = hit.by;
+          tz = hit.bz;
+          const belowSt = ty > 0 ? this.world.getBlockState(tx, ty - 1, tz) : null;
+          const aboveSt = this.world.inYBounds(ty + 1) ? this.world.getBlockState(tx, ty + 1, tz) : null;
+          if (
+            belowSt &&
+            belowSt.shape === BlockShape.BONECA &&
+            belowSt.rot === hitStateForDoor.rot &&
+            (!aboveSt || aboveSt.shape !== BlockShape.BONECA)
+          ) {
+            ty = hit.by - 1;
+          }
+        }
+      }
+
       if (!this.world.inYBounds(ty + 1)) return;
-      if (this.world.getBlock(tx, ty + 1, tz) !== BlockId.AIR) {
+      const bottomSt = this.world.getBlockState(tx, ty, tz);
+      const topSt = this.world.getBlockState(tx, ty + 1, tz);
+      const bottomIsBoneca = bottomSt.id !== BlockId.AIR && bottomSt.shape === BlockShape.BONECA;
+      const topIsBoneca = topSt.id !== BlockId.AIR && topSt.shape === BlockShape.BONECA;
+      const bottomIsFree = bottomSt.id === BlockId.AIR || BLOCKS[bottomSt.id]?.specialShape === 'ceramic';
+      const topIsFree = topSt.id === BlockId.AIR;
+
+      if (!bottomIsFree && !bottomIsBoneca) {
+        this.callbacks.onToast?.('Já existe um bloco nesse espaço');
+        return;
+      }
+      if (!topIsFree && !topIsBoneca) {
         this.callbacks.onToast?.('Precisa de 2 blocos livres de altura para a porta');
         return;
       }
       if (this.isOverlappingPlayer(tx, ty, tz, 2)) return;
 
-      const rot = this.inferWallOpeningRotation(tx, ty, tz, yawToRotation(this.yaw));
+      const extractBonecaPieces = (bx: number, by: number, bz: number, st: typeof bottomSt) => {
+        const align = this.world.getWallAlignmentForOpening(bx, by, bz, st.rot, false, false);
+        const boxes = getBonecaLocalBoxes(st.rot, align, st.nibSide, st.nibSize);
+        const finishes = this.world.getEffectiveFaceFinishes(bx, by, bz);
+        return boxes.map((b) => ({
+          blockId: st.id,
+          minX: b.minX,
+          minY: b.minY,
+          minZ: b.minZ,
+          maxX: b.maxX,
+          maxY: b.maxY,
+          maxZ: b.maxZ,
+          ...(finishes ? { faceFinishes: { ...finishes } } : {}),
+        }));
+      };
+
+      const bottomFills = bottomIsBoneca ? extractBonecaPieces(tx, ty, tz, bottomSt) : [];
+      const topFills = topIsBoneca ? extractBonecaPieces(tx, ty + 1, tz, topSt) : [];
+      const finalBottomFills = bottomFills.length > 0 ? bottomFills : topFills;
+      const finalTopFills = topFills.length > 0 ? topFills : bottomFills;
+
+      const rot = bottomIsBoneca
+        ? bottomSt.rot
+        : topIsBoneca
+          ? topSt.rot
+          : this.inferWallOpeningRotation(tx, ty, tz, yawToRotation(this.yaw));
       const bottomMeta = packMeta(BlockShape.FULL, rot, false, false);
       const topMeta = packMeta(BlockShape.FULL, rot, false, true);
       if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, bottomMeta)) {
         this.world.setBlockAndUpdate(tx, ty + 1, tz, this.selectedBlock, topMeta);
+        for (const p of finalBottomFills) {
+          this.world.addFillPiece(tx, ty, tz, p);
+        }
+        for (const p of finalTopFills) {
+          this.world.addFillPiece(tx, ty + 1, tz, p);
+        }
         this.swingTimer = 1.0;
         soundManager.playPlace(this.selectedBlock);
         this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);

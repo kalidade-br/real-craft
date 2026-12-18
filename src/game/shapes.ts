@@ -261,14 +261,14 @@ export function getLocalColliders(
   wallAlignment: WallAlignment = 'center',
   nibSide: NibSide = 'left',
   nibSize: NibSizeIndex = 2,
-  doorExt?: { extLeft: number; extRight: number }
+  doorExt?: { extLeft: number; extRight: number; xStart?: number; xEnd?: number }
 ): AABB[] {
   if (special === 'door') {
     const { z0, z1, flipSwing } = getDoorBoundsForAlignment(wallAlignment);
     const extLeft = doorExt?.extLeft ?? 0;
     const extRight = doorExt?.extRight ?? 0;
-    const xStart = -extLeft;
-    const xEnd = 1 + extRight;
+    const xStart = doorExt?.xStart ?? -extLeft;
+    const xEnd = doorExt?.xEnd ?? 1 + extRight;
     if (open) {
       const leafSpan = Math.max(0.2, xEnd - xStart - 0.18);
       const swingZ = Math.min(0.84, leafSpan);

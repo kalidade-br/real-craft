@@ -56,6 +56,7 @@ export interface VoxelFillPiece {
   maxX: number;
   maxY: number;
   maxZ: number;
+  faceFinishes?: BlockFaceFinishes;
 }
 
 export interface RaycastHit {
@@ -1179,6 +1180,52 @@ export class VoxelWorld {
     };
   }
 
+  private getDoorSpanBounds(
+    wx: number,
+    wy: number,
+    wz: number,
+    rot: BlockRotation,
+    topHalf: boolean,
+    alignment: WallAlignment
+  ): { extLeft: number; extRight: number; xStart: number; xEnd: number } {
+    const { z0, z1 } = getDoorBoundsForAlignment(alignment);
+    const bottomY = topHalf && wy > 0 ? wy - 1 : wy;
+    const topY = bottomY + 1;
+    let insetLeft = 0;
+    let insetRight = 0;
+
+    for (const cy of [bottomY, topY]) {
+      if (!this.inYBounds(cy)) continue;
+      const fills = this.getFillPieces(wx, cy, wz);
+      for (const f of fills) {
+        const [lx1, , lz1] = inverseRotateLocalPoint(f.minX, 0, f.minZ, rot);
+        const [lx2, , lz2] = inverseRotateLocalPoint(f.maxX, 0, f.maxZ, rot);
+        const bx0 = Math.min(lx1, lx2);
+        const bx1 = Math.max(lx1, lx2);
+        const bz0 = Math.min(lz1, lz2);
+        const bz1 = Math.max(lz1, lz2);
+        if (bz1 < z0 - 0.05 || bz0 > z1 + 0.05) continue;
+        if (bx0 <= 0.01 && bx1 <= 0.49) {
+          insetLeft = Math.max(insetLeft, bx1);
+        } else if (bx1 >= 0.99 && bx0 >= 0.51) {
+          insetRight = Math.max(insetRight, 1 - bx0);
+        }
+      }
+    }
+
+    const rawExt = this.getDoorExtensionForBonecas(wx, wy, wz, rot, topHalf, alignment);
+    const extLeft = insetLeft > 0.01 ? 0 : rawExt.extLeft;
+    const extRight = insetRight > 0.01 ? 0 : rawExt.extRight;
+    let xStart = insetLeft > 0.01 ? insetLeft : -extLeft;
+    let xEnd = insetRight > 0.01 ? 1 - insetRight : 1 + extRight;
+    if (xEnd - xStart < 0.14) {
+      const mid = (xStart + xEnd) * 0.5;
+      xStart = mid - 0.07;
+      xEnd = mid + 0.07;
+    }
+    return { extLeft, extRight, xStart, xEnd };
+  }
+
   public getBaseColliders(wx: number, wy: number, wz: number): AABB[] {
     if (wy < 0 || wy >= WORLD_SIZE_Y) return [];
     const cx = Math.floor(wx / CHUNK_SIZE);
@@ -1230,7 +1277,7 @@ export class VoxelWorld {
       );
       const doorExt =
         def.specialShape === 'door'
-          ? this.getDoorExtensionForBonecas(wx, wy, wz, rot, topHalf, wallAlignment)
+          ? this.getDoorSpanBounds(wx, wy, wz, rot, topHalf, wallAlignment)
           : undefined;
       const locals = getLocalColliders(shape, rot, def.specialShape, open, wallAlignment, 'left', 2, doorExt);
       return locals.map((b) => ({
@@ -1332,12 +1379,57 @@ export class VoxelWorld {
     if (chunk.blocks[this.localIdx(lx, wy, lz)] === BlockId.AIR) return false;
 
     const bKey = this.blockKey(wx, wy, wz);
-    const list = [...(this.fillPieces.get(bKey) ?? []), { blockId: piece.blockId, minX, minY, minZ, maxX, maxY, maxZ }];
+    const entry: VoxelFillPiece = {
+      blockId: piece.blockId,
+      minX,
+      minY,
+      minZ,
+      maxX,
+      maxY,
+      maxZ,
+      ...(piece.faceFinishes ? { faceFinishes: { ...piece.faceFinishes } } : {}),
+    };
+    const list = [...(this.fillPieces.get(bKey) ?? []), entry];
     this.fillPieces.set(bKey, list);
     this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
     return true;
+  }
+
+  private findFillPieceIndexAtPoint(
+    wx: number,
+    wy: number,
+    wz: number,
+    hitX: number,
+    hitY: number,
+    hitZ: number,
+    nx: number,
+    ny: number,
+    nz: number
+  ): number {
+    const fills = this.fillPieces.get(this.blockKey(wx, wy, wz));
+    if (!fills || fills.length === 0) return -1;
+
+    const px = hitX - nx * 0.015 - wx;
+    const py = hitY - ny * 0.015 - wy;
+    const pz = hitZ - nz * 0.015 - wz;
+    const eps = 0.005;
+
+    for (let i = fills.length - 1; i >= 0; i--) {
+      const f = fills[i];
+      if (
+        px >= f.minX - eps &&
+        px <= f.maxX + eps &&
+        py >= f.minY - eps &&
+        py <= f.maxY + eps &&
+        pz >= f.minZ - eps &&
+        pz <= f.maxZ + eps
+      ) {
+        return i;
+      }
+    }
+    return -1;
   }
 
   public removeFillPieceAtPoint(
@@ -1355,26 +1447,7 @@ export class VoxelWorld {
     const fills = this.fillPieces.get(bKey);
     if (!fills || fills.length === 0) return null;
 
-    const px = hitX - nx * 0.015 - wx;
-    const py = hitY - ny * 0.015 - wy;
-    const pz = hitZ - nz * 0.015 - wz;
-    const eps = 0.005;
-
-    let hitIdx = -1;
-    for (let i = fills.length - 1; i >= 0; i--) {
-      const f = fills[i];
-      if (
-        px >= f.minX - eps &&
-        px <= f.maxX + eps &&
-        py >= f.minY - eps &&
-        py <= f.maxY + eps &&
-        pz >= f.minZ - eps &&
-        pz <= f.maxZ + eps
-      ) {
-        hitIdx = i;
-        break;
-      }
-    }
+    const hitIdx = this.findFillPieceIndexAtPoint(wx, wy, wz, hitX, hitY, hitZ, nx, ny, nz);
     if (hitIdx === -1) return null;
 
     const removed = fills[hitIdx];
@@ -1494,13 +1567,13 @@ export class VoxelWorld {
   }
 
   public canPlasterBlock(id: BlockIdType): boolean {
-    if (id === BlockId.AIR || id === BlockId.BEDROCK) return false;
+    if (id === BlockId.AIR) return false;
     const def = BLOCKS[id];
     if (!def) return false;
-    return def.solid && !def.transparent && !def.specialShape && !def.interactive;
+    return def.solid && !def.isTool && !def.specialShape;
   }
 
-  private getEffectiveFaceFinishes(wx: number, wy: number, wz: number): BlockFaceFinishes | undefined {
+  public getEffectiveFaceFinishes(wx: number, wy: number, wz: number): BlockFaceFinishes | undefined {
     const bKey = this.blockKey(wx, wy, wz);
     const base = !this.deltas.has(bKey) ? getTownFaceFinishes(wx, wy, wz) : undefined;
     const custom = this.faceFinishes.get(bKey);
@@ -1514,8 +1587,7 @@ export class VoxelWorld {
     return this.getEffectiveFaceFinishes(wx, wy, wz)?.[face];
   }
 
-  public getBlockFaceOverrides(wx: number, wy: number, wz: number): BlockFaceOverrides | undefined {
-    const finishes = this.getEffectiveFaceFinishes(wx, wy, wz);
+  private buildFaceOverrides(finishes?: BlockFaceFinishes): BlockFaceOverrides | undefined {
     if (!finishes) return undefined;
     const overrides: BlockFaceOverrides = {};
     let hasAny = false;
@@ -1542,17 +1614,66 @@ export class VoxelWorld {
     return hasAny ? overrides : undefined;
   }
 
+  public getBlockFaceOverrides(wx: number, wy: number, wz: number): BlockFaceOverrides | undefined {
+    return this.buildFaceOverrides(this.getEffectiveFaceFinishes(wx, wy, wz));
+  }
+
   public plasterBlockFace(
     wx: number,
     wy: number,
     wz: number,
-    face: FaceDirection
+    face: FaceDirection,
+    hitPoint?: { hitX: number; hitY: number; hitZ: number; nx: number; ny: number; nz: number }
   ): 'plastered' | 'replastered' | 'already' | 'invalid' {
     if (wy < 0 || wy >= WORLD_SIZE_Y) return 'invalid';
+
+    const bKey = this.blockKey(wx, wy, wz);
+    if (hitPoint) {
+      const fillIdx = this.findFillPieceIndexAtPoint(
+        wx,
+        wy,
+        wz,
+        hitPoint.hitX,
+        hitPoint.hitY,
+        hitPoint.hitZ,
+        hitPoint.nx,
+        hitPoint.ny,
+        hitPoint.nz
+      );
+      if (fillIdx !== -1) {
+        const fills = this.fillPieces.get(bKey);
+        const piece = fills?.[fillIdx];
+        if (!fills || !piece || !this.canPlasterBlock(piece.blockId)) return 'invalid';
+        const existing = piece.faceFinishes ?? {};
+        const curFace = existing[face];
+        if (curFace?.plastered && !curFace.paintColor) {
+          return 'already';
+        }
+        const wasPainted = Boolean(curFace?.paintColor);
+        const nextFills = fills.slice();
+        nextFills[fillIdx] = {
+          ...piece,
+          faceFinishes: {
+            ...existing,
+            [face]: { plastered: true },
+          },
+        };
+        this.fillPieces.set(bKey, nextFills);
+        this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+        const cx = Math.floor(wx / CHUNK_SIZE);
+        const cz = Math.floor(wz / CHUNK_SIZE);
+        const chunk = this.getOrCreateChunk(cx, cz);
+        const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+        const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+        this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
+        this.scheduleSave();
+        return wasPainted ? 'replastered' : 'plastered';
+      }
+    }
+
     const id = this.getBlock(wx, wy, wz);
     if (!this.canPlasterBlock(id)) return 'invalid';
 
-    const bKey = this.blockKey(wx, wy, wz);
     const existing = this.getEffectiveFaceFinishes(wx, wy, wz) ?? {};
     const curFace = existing[face];
 
@@ -1582,13 +1703,57 @@ export class VoxelWorld {
     wy: number,
     wz: number,
     face: FaceDirection,
-    colorHex: string
+    colorHex: string,
+    hitPoint?: { hitX: number; hitY: number; hitZ: number; nx: number; ny: number; nz: number }
   ): 'painted' | 'needs_plaster' | 'invalid' {
     if (wy < 0 || wy >= WORLD_SIZE_Y) return 'invalid';
+
+    const bKey = this.blockKey(wx, wy, wz);
+    if (hitPoint) {
+      const fillIdx = this.findFillPieceIndexAtPoint(
+        wx,
+        wy,
+        wz,
+        hitPoint.hitX,
+        hitPoint.hitY,
+        hitPoint.hitZ,
+        hitPoint.nx,
+        hitPoint.ny,
+        hitPoint.nz
+      );
+      if (fillIdx !== -1) {
+        const fills = this.fillPieces.get(bKey);
+        const piece = fills?.[fillIdx];
+        if (!fills || !piece || !this.canPlasterBlock(piece.blockId)) return 'invalid';
+        const existing = piece.faceFinishes;
+        const curFace = existing?.[face];
+        if (!curFace?.plastered) {
+          return 'needs_plaster';
+        }
+        const nextFills = fills.slice();
+        nextFills[fillIdx] = {
+          ...piece,
+          faceFinishes: {
+            ...existing,
+            [face]: { plastered: true, paintColor: colorHex },
+          },
+        };
+        this.fillPieces.set(bKey, nextFills);
+        this.modifiedCount = this.deltas.size + this.metaDeltas.size + this.faceFinishes.size + this.fillPieces.size;
+        const cx = Math.floor(wx / CHUNK_SIZE);
+        const cz = Math.floor(wz / CHUNK_SIZE);
+        const chunk = this.getOrCreateChunk(cx, cz);
+        const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+        const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+        this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
+        this.scheduleSave();
+        return 'painted';
+      }
+    }
+
     const id = this.getBlock(wx, wy, wz);
     if (!this.canPlasterBlock(id)) return 'invalid';
 
-    const bKey = this.blockKey(wx, wy, wz);
     const existing = this.getEffectiveFaceFinishes(wx, wy, wz);
     const curFace = existing?.[face];
     if (!curFace?.plastered) {
@@ -1895,21 +2060,27 @@ export class VoxelWorld {
                     ? (def.faces.front ?? def.faces.side)
                     : def.faces.side;
             const ov = faceOverrides?.[normalToFaceDir(face.dir[0], face.dir[1], face.dir[2])];
+            const fBuf = ov ? opBuf : targetBuf;
+            const fPos = fBuf.pos;
+            const fNorm = fBuf.norm;
+            const fUv = fBuf.uv;
+            const fCol = fBuf.col;
+            const fIdx = fBuf.idx;
             const [u0, v0, u1, v1] = ov ? ov.tileBounds : getTileUVBounds(tileIdx);
             const ovR = ov ? ov.rgb[0] : 1;
             const ovG = ov ? ov.rgb[1] : 1;
             const ovB = ov ? ov.rgb[2] : 1;
 
-            const baseVertex = pos.length / 3;
+            const baseVertex = fPos.length / 3;
             const aoVals: number[] = [1, 1, 1, 1];
 
             for (let c = 0; c < 4; c++) {
               const corner = face.corners[c];
-              pos.push(wx + corner[0], y + corner[1], wz + corner[2]);
-              norm.push(face.dir[0], face.dir[1], face.dir[2]);
+              fPos.push(wx + corner[0], y + corner[1], wz + corner[2]);
+              fNorm.push(face.dir[0], face.dir[1], face.dir[2]);
 
               let ao = 1.0;
-              if (!def.emissive && !isTrans) {
+              if (!def.emissive && (!isTrans || ov)) {
                 const [sx, sy] = face.aoSigns[c];
                 const uAx = face.aoAxes[0];
                 const vAx = face.aoAxes[1];
@@ -1925,14 +2096,14 @@ export class VoxelWorld {
               aoVals[c] = ao;
 
               const light = def.emissive ? 1.15 : face.shade * ao;
-              col.push(light * ovR, light * ovG, light * ovB, 1.0);
+              fCol.push(light * ovR, light * ovG, light * ovB, 1.0);
             }
 
-            uv.push(u0, v0, u0, v1, u1, v1, u1, v0);
+            fUv.push(u0, v0, u0, v1, u1, v1, u1, v0);
 
             // CCW winding matching Babylon.js front-face convention
             if (aoVals[0] + aoVals[2] > aoVals[1] + aoVals[3]) {
-              idx.push(
+              fIdx.push(
                 baseVertex,
                 baseVertex + 3,
                 baseVertex + 2,
@@ -1941,7 +2112,7 @@ export class VoxelWorld {
                 baseVertex + 1
               );
             } else {
-              idx.push(
+              fIdx.push(
                 baseVertex + 1,
                 baseVertex,
                 baseVertex + 3,
@@ -2219,14 +2390,14 @@ export class VoxelWorld {
     const { z0, z1, flipSwing } = getDoorBoundsForAlignment(alignment);
     const frameZ0 = Math.max(0.0, z0 - 0.03);
     const frameZ1 = Math.min(1.0, z1 + 0.03);
-    const { extLeft, extRight } = this.getDoorExtensionForBonecas(wx, wy, wz, rot, topHalf, alignment);
-    const xStart = -extLeft;
-    const xEnd = 1.0 + extRight;
-    const leafStart = xStart + 0.09;
-    const leafEnd = xEnd - 0.09;
-    const leafW = Math.max(0.2, leafEnd - leafStart);
+    const { xStart, xEnd } = this.getDoorSpanBounds(wx, wy, wz, rot, topHalf, alignment);
+    const spanW = Math.max(0.14, xEnd - xStart);
+    const jambT = Math.min(0.09, spanW * 0.14);
+    const leafStart = xStart + jambT;
+    const leafEnd = xEnd - jambT;
+    const leafW = Math.max(0.08, leafEnd - leafStart);
 
-    // Outer door jambs (batente) aligned with wall plane and stretched to meet Bonecas flush
+    // Outer door jambs (batente) aligned with wall plane and fitted flush between adjacent/embedded Bonecas
     emitSubBox(opBuf, wx, wy, wz, rot, xStart, 0.0, frameZ0, leafStart, 1.0, frameZ1, frameFaces, false, 0.85);
     emitSubBox(opBuf, wx, wy, wz, rot, leafEnd, 0.0, frameZ0, xEnd, 1.0, frameZ1, frameFaces, false, 0.85);
     if (topHalf) {
@@ -2272,29 +2443,60 @@ export class VoxelWorld {
     if (!topHalf) {
       // Bottom half: sturdy solid door body + raised inset + 3D handle
       const insetPad = leafW * 0.13;
+      const handleInset = Math.min(0.19, leafW * 0.45);
+      const handleEdge = Math.min(0.05, leafW * 0.12);
+      const handlePost = Math.min(0.12, leafW * 0.30);
       leafBox(leafStart, 0.0, z0, leafEnd, 1.0, z1, panelFaces);
+      if (leafEnd - insetPad > leafStart + insetPad + 0.02) {
+        leafBox(
+          leafStart + insetPad,
+          0.12,
+          Math.max(0.01, z0 - 0.015),
+          leafEnd - insetPad,
+          0.78,
+          Math.min(0.99, z1 + 0.015),
+          panelFaces,
+          opBuf,
+          0.92
+        );
+      }
       leafBox(
-        leafStart + insetPad,
-        0.12,
-        Math.max(0.01, z0 - 0.015),
-        leafEnd - insetPad,
-        0.78,
-        Math.min(0.99, z1 + 0.015),
-        panelFaces,
+        leafEnd - handleInset,
+        0.84,
+        Math.max(0.0, z0 - 0.05),
+        leafEnd - handleEdge,
+        0.91,
+        Math.min(1.0, z1 + 0.05),
+        handleFaces,
         opBuf,
-        0.92
+        1.05
       );
-      leafBox(leafEnd - 0.19, 0.84, Math.max(0.0, z0 - 0.05), leafEnd - 0.05, 0.91, Math.min(1.0, z1 + 0.05), handleFaces, opBuf, 1.05);
-      leafBox(leafEnd - 0.12, 0.82, Math.max(0.0, z0 - 0.04), leafEnd - 0.06, 0.93, Math.min(1.0, z1 + 0.04), handleFaces, opBuf, 0.95);
+      leafBox(
+        leafEnd - handlePost,
+        0.82,
+        Math.max(0.0, z0 - 0.04),
+        leafEnd - Math.min(0.06, handleEdge),
+        0.93,
+        Math.min(1.0, z1 + 0.04),
+        handleFaces,
+        opBuf,
+        0.95
+      );
     } else {
       // Top half: stiles, rails, mullion & glass
       const xMid = (leafStart + leafEnd) * 0.5;
-      leafBox(leafStart, 0.0, z0, leafStart + 0.14, 0.91, z1, panelFaces);
-      leafBox(leafEnd - 0.14, 0.0, z0, leafEnd, 0.91, z1, panelFaces);
-      leafBox(leafStart + 0.14, 0.0, z0, leafEnd - 0.14, 0.14, z1, panelFaces);
-      leafBox(leafStart + 0.14, 0.77, z0, leafEnd - 0.14, 0.91, z1, panelFaces);
-      leafBox(xMid - 0.02, 0.14, zMid - 0.03, xMid + 0.02, 0.77, zMid + 0.03, frameFaces, opBuf, 0.88);
-      leafBox(leafStart + 0.14, 0.14, zMid - 0.02, leafEnd - 0.14, 0.77, zMid + 0.02, glassFaces, trBuf, 1.0);
+      const stileW = Math.min(0.14, leafW * 0.22);
+      const mulHalf = Math.min(0.02, leafW * 0.05);
+      leafBox(leafStart, 0.0, z0, leafStart + stileW, 0.91, z1, panelFaces);
+      leafBox(leafEnd - stileW, 0.0, z0, leafEnd, 0.91, z1, panelFaces);
+      leafBox(leafStart + stileW, 0.0, z0, leafEnd - stileW, 0.14, z1, panelFaces);
+      leafBox(leafStart + stileW, 0.77, z0, leafEnd - stileW, 0.91, z1, panelFaces);
+      if (leafEnd - stileW > leafStart + stileW + mulHalf * 2 + 0.01) {
+        leafBox(xMid - mulHalf, 0.14, zMid - 0.03, xMid + mulHalf, 0.77, zMid + 0.03, frameFaces, opBuf, 0.88);
+      }
+      if (leafEnd - stileW > leafStart + stileW + 0.01) {
+        leafBox(leafStart + stileW, 0.14, zMid - 0.02, leafEnd - stileW, 0.77, zMid + 0.02, glassFaces, trBuf, 1.0);
+      }
     }
   }
 
@@ -2451,7 +2653,7 @@ export class VoxelWorld {
       );
       const doorExt =
         def.specialShape === 'door'
-          ? this.getDoorExtensionForBonecas(cx, wy, cz, st.rot, st.topHalf, alignment)
+          ? this.getDoorSpanBounds(cx, wy, cz, st.rot, st.topHalf, alignment)
           : undefined;
       const locals = getLocalColliders(st.shape, st.rot, def.specialShape, false, alignment, 'left', 2, doorExt);
       return {
@@ -4312,14 +4514,15 @@ export class VoxelWorld {
       if (!fDef || f.blockId === BlockId.AIR) continue;
       const isCutout = Boolean(fDef.alphaCutout);
       const isTrans = fDef.transparent && !isCutout;
-      const buf = isCutout ? cuBuf : isTrans ? trBuf : opBuf;
+      const fOverrides = this.buildFaceOverrides(f.faceFinishes);
+      const buf = fOverrides ? opBuf : isCutout ? cuBuf : isTrans ? trBuf : opBuf;
       const faces: BoxFaceUVs = {
         top: getTileUVBounds(fDef.faces.top),
         bottom: getTileUVBounds(fDef.faces.bottom),
         front: getTileUVBounds(fDef.faces.front ?? fDef.faces.side),
         side: getTileUVBounds(fDef.faces.side),
       };
-      emitSubBox(buf, wx, wy, wz, 0, f.minX, f.minY, f.minZ, f.maxX, f.maxY, f.maxZ, faces, fDef.emissive, 1.0);
+      emitSubBox(buf, wx, wy, wz, 0, f.minX, f.minY, f.minZ, f.maxX, f.maxY, f.maxZ, faces, fDef.emissive, 1.0, fOverrides);
     }
   }
 
