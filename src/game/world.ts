@@ -2366,6 +2366,24 @@ export class VoxelWorld {
     emitSculptedShapeMesh(buf, wx, wy, wz, shape, rot, faces, woodFaces, emissive, faceOverrides);
   }
 
+  private isCeramicAt(wx: number, wy: number, wz: number): boolean {
+    if (!this.inYBounds(wy)) return false;
+    return BLOCKS[this.getBlock(wx, wy, wz)]?.specialShape === 'ceramic';
+  }
+
+  private hasCeramicForDoor(wx: number, bottomY: number, wz: number): boolean {
+    if (this.isCeramicAt(wx, bottomY, wz) || this.isCeramicAt(wx, bottomY - 1, wz)) {
+      return true;
+    }
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (dx === 0 && dz === 0) continue;
+        if (this.isCeramicAt(wx + dx, bottomY, wz + dz)) return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Builds a multi-part realistic 3D hinged door aligned seamlessly to thick or thin walls.
    */
@@ -2396,10 +2414,14 @@ export class VoxelWorld {
     const leafStart = xStart + jambT;
     const leafEnd = xEnd - jambT;
     const leafW = Math.max(0.08, leafEnd - leafStart);
+    const bottomY = topHalf && wy > 0 ? wy - 1 : wy;
+    const overCeramic = !topHalf && this.hasCeramicForDoor(wx, bottomY, wz);
+    const jambY0 = overCeramic ? 0.082 : 0.0;
+    const leafY0 = overCeramic ? 0.088 : 0.0;
 
-    // Outer door jambs (batente) aligned with wall plane and fitted flush between adjacent/embedded Bonecas
-    emitSubBox(opBuf, wx, wy, wz, rot, xStart, 0.0, frameZ0, leafStart, 1.0, frameZ1, frameFaces, false, 0.85);
-    emitSubBox(opBuf, wx, wy, wz, rot, leafEnd, 0.0, frameZ0, xEnd, 1.0, frameZ1, frameFaces, false, 0.85);
+    // Outer door jambs (batente) aligned with wall plane and resting cleanly above ceramic floors
+    emitSubBox(opBuf, wx, wy, wz, rot, xStart, jambY0, frameZ0, leafStart, 1.0, frameZ1, frameFaces, false, 0.85);
+    emitSubBox(opBuf, wx, wy, wz, rot, leafEnd, jambY0, frameZ0, xEnd, 1.0, frameZ1, frameFaces, false, 0.85);
     if (topHalf) {
       emitSubBox(opBuf, wx, wy, wz, rot, leafStart, 0.91, frameZ0, leafEnd, 1.0, frameZ1, frameFaces, false, 0.85);
     }
@@ -2446,11 +2468,11 @@ export class VoxelWorld {
       const handleInset = Math.min(0.19, leafW * 0.45);
       const handleEdge = Math.min(0.05, leafW * 0.12);
       const handlePost = Math.min(0.12, leafW * 0.30);
-      leafBox(leafStart, 0.0, z0, leafEnd, 1.0, z1, panelFaces);
+      leafBox(leafStart, leafY0, z0, leafEnd, 1.0, z1, panelFaces);
       if (leafEnd - insetPad > leafStart + insetPad + 0.02) {
         leafBox(
           leafStart + insetPad,
-          0.12,
+          overCeramic ? 0.17 : 0.12,
           Math.max(0.01, z0 - 0.015),
           leafEnd - insetPad,
           0.78,
@@ -2780,6 +2802,10 @@ export class VoxelWorld {
     const nz = wz + dz;
     const info = this.getWallCollidersForCeramic(nx, wy, nz);
     if (!info.isWall || info.colliders.length === 0) return empty;
+    const neighborBlock = this.getBlock(nx, wy, nz);
+    const isDoorNeighbor = BLOCKS[neighborBlock]?.specialShape === 'door';
+    const ceramicAcrossDoor = isDoorNeighbor && this.isCeramicAt(nx + dx, wy, nz + dz);
+    const doorThresholdDepth = ceramicAcrossDoor ? 0.50 : 1.0;
 
     // Convert floor-touching colliders to local (wx, wy, wz) coords & measure facing span
     type LocalBox = { perp0: number; perp1: number; depthNear: number; depthFar: number; isOpening: boolean };
@@ -2802,12 +2828,19 @@ export class VoxelWorld {
 
     const hasMixedDoorWithJambs = info.isOpening && boxes.some((b) => !b.isOpening);
 
-    const toLocalFloorRect = (perp0: number, perp1: number, depth: number): [number, number, number, number] => {
-      if (dz === -1) return [perp0, -depth, perp1, 0];
-      if (dz === 1) return [perp0, 1, perp1, 1 + depth];
-      if (dx === -1) return [-depth, perp0, 0, perp1];
-      return [1, perp0, 1 + depth, perp1];
+    const toLocalFloorRectBetween = (
+      perp0: number,
+      perp1: number,
+      d0: number,
+      d1: number
+    ): [number, number, number, number] => {
+      if (dz === -1) return [perp0, -d1, perp1, -d0];
+      if (dz === 1) return [perp0, 1 + d0, perp1, 1 + d1];
+      if (dx === -1) return [-d1, perp0, -d0, perp1];
+      return [1 + d0, perp0, 1 + d1, perp1];
     };
+    const toLocalFloorRect = (perp0: number, perp1: number, depth: number): [number, number, number, number] =>
+      toLocalFloorRectBetween(perp0, perp1, 0, depth);
 
     const neighborHasDoorCovering = (sideSign: -1 | 1, depthNear: number): boolean => {
       const px = dx === 0 ? sideSign : 0;
@@ -2934,6 +2967,11 @@ export class VoxelWorld {
         }
       }
 
+      // Always complete ceramic floor completely under door openings (never leaving a gap under the door)
+      if (isDoorNeighbor && doorThresholdDepth > extGap + 0.01) {
+        extraFloorRects.push(toLocalFloorRectBetween(extSpanMin, extSpanMax, extGap, doorThresholdDepth));
+      }
+
       return { extGap, extSpanMin, extSpanMax, isOpening: info.isOpening, extraFloorRects, wallSegs, sideWalls };
     }
 
@@ -2975,6 +3013,22 @@ export class VoxelWorld {
         }
         for (const seg of mergedSolid) {
           wallSegs.push({ pos: wallPos, min: seg.s0, max: seg.s1, isOpening: false });
+        }
+
+        // Complete ceramic underneath the doorway opening span between embedded Boneca jambs
+        if (isDoorNeighbor) {
+          const fromD = extGap <= 0.015 ? 0 : extGap;
+          if (doorThresholdDepth > fromD + 0.01) {
+            for (const b of frontBoxes) {
+              if (b.isOpening && b.s1 - b.s0 >= 0.06) {
+                extraFloorRects.push(toLocalFloorRectBetween(b.s0, b.s1, fromD, doorThresholdDepth));
+              }
+            }
+          }
+          // If flush jambs were present, still emit the doorway threshold extension!
+          if (extGap <= 0.015) {
+            return { ...empty, isOpening: info.isOpening, extraFloorRects, wallSegs };
+          }
         }
 
         if (extGap <= 0.015) {
@@ -3058,7 +3112,9 @@ export class VoxelWorld {
     extZ: number
   ): {
     openPocket: boolean;
+    isAir: boolean;
     isOpening: boolean;
+    partialFillRect: [number, number, number, number] | null;
     blockedXFaceSeg: [number, number] | null;
     blockedZFaceSeg: [number, number] | null;
   } {
@@ -3066,7 +3122,14 @@ export class VoxelWorld {
     const cz = wz + sz;
     const info = this.getWallCollidersForCeramic(cx, wy, cz);
     if (!info.isWall || info.colliders.length === 0) {
-      return { openPocket: false, isOpening: false, blockedXFaceSeg: null, blockedZFaceSeg: null };
+      return {
+        openPocket: true,
+        isAir: true,
+        isOpening: false,
+        partialFillRect: null,
+        blockedXFaceSeg: null,
+        blockedZFaceSeg: null,
+      };
     }
 
     const px0 = sx < 0 ? wx - extX : wx + 1;
@@ -3077,6 +3140,11 @@ export class VoxelWorld {
     let overlapsPocket = false;
     let blockedXFaceSeg: [number, number] | null = null;
     let blockedZFaceSeg: [number, number] | null = null;
+    let maxAllowedX = sx < 0 ? px0 : px1;
+    let maxAllowedZ = sz < 0 ? pz0 : pz1;
+    let anchorBlocked = false;
+    const anchorX = sx < 0 ? wx - 0.02 : wx + 1.02;
+    const anchorZ = sz < 0 ? wz - 0.02 : wz + 1.02;
 
     for (let i = 0; i < info.colliders.length; i++) {
       const c = info.colliders[i];
@@ -3084,6 +3152,21 @@ export class VoxelWorld {
       const boxOpen = info.boxIsOpening[i] ?? info.isOpening;
       if (c.maxX > px0 + 0.02 && c.minX < px1 - 0.02 && c.maxZ > pz0 + 0.02 && c.minZ < pz1 - 0.02) {
         overlapsPocket = true;
+        if (!boxOpen) {
+          if (anchorX >= c.minX - 0.01 && anchorX <= c.maxX + 0.01 && anchorZ >= c.minZ - 0.01 && anchorZ <= c.maxZ + 0.01) {
+            anchorBlocked = true;
+          } else {
+            const xDist = sx < 0 ? wx - c.maxX : c.minX - (wx + 1);
+            const zDist = sz < 0 ? wz - c.maxZ : c.minZ - (wz + 1);
+            if (xDist >= zDist) {
+              if (sx < 0) maxAllowedX = Math.max(maxAllowedX, c.maxX);
+              else maxAllowedX = Math.min(maxAllowedX, c.minX);
+            } else {
+              if (sz < 0) maxAllowedZ = Math.max(maxAllowedZ, c.maxZ);
+              else maxAllowedZ = Math.min(maxAllowedZ, c.minZ);
+            }
+          }
+        }
       }
       const xBoundary = sx < 0 ? wx : wx + 1;
       const zBoundary = sz < 0 ? wz : wz + 1;
@@ -3113,9 +3196,22 @@ export class VoxelWorld {
       }
     }
 
+    let partialFillRect: [number, number, number, number] | null = null;
+    if (overlapsPocket && !anchorBlocked) {
+      const rx0 = sx < 0 ? maxAllowedX - wx : 1;
+      const rx1 = sx < 0 ? 0 : maxAllowedX - wx;
+      const rz0 = sz < 0 ? maxAllowedZ - wz : 1;
+      const rz1 = sz < 0 ? 0 : maxAllowedZ - wz;
+      if (rx1 - rx0 >= 0.04 && rz1 - rz0 >= 0.04) {
+        partialFillRect = [rx0, rz0, rx1, rz1];
+      }
+    }
+
     return {
       openPocket: !overlapsPocket,
+      isAir: false,
       isOpening: info.isOpening,
+      partialFillRect,
       blockedXFaceSeg: overlapsPocket ? blockedXFaceSeg : null,
       blockedZFaceSeg: overlapsPocket ? blockedZFaceSeg : null,
     };
@@ -3241,7 +3337,7 @@ export class VoxelWorld {
         const cs = this.getCornerCeramicState(wx, wy, wz, cn.sx, cn.sz, extX, extZ);
         if (cs.openPocket) {
           floorRects.push([x0, z0, x1, z1]);
-          if (!cs.isOpening) {
+          if (!cs.isOpening && !cs.isAir) {
             hBaseboards.push({
               zWall: cn.sz < 0 ? z0 : z1,
               inwardDir: cn.sz < 0 ? 1 : -1,
@@ -3256,6 +3352,9 @@ export class VoxelWorld {
             });
           }
         } else {
+          if (cs.partialFillRect) {
+            floorRects.push(cs.partialFillRect);
+          }
           if (cs.blockedZFaceSeg) {
             hBaseboards.push({
               zWall: cn.sz < 0 ? 0 : 1,
