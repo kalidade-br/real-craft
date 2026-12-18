@@ -37,6 +37,15 @@ export const BlockId = {
   IRON_BARS: 35,
   DOOR_WHITE: 36,
   DOOR_VENEZIANA: 37,
+  ROOF_SLOPE: 38,
+  ROOF_HALF_LOW: 39,
+  ROOF_HALF_HIGH: 40,
+  ROOF_RIDGE_TILE: 41,
+  ROOF_GABLE_HALF: 42,
+  ROOF_STRUCTURE: 43,
+  WALL_RAMP_LOW: 44,
+  WALL_RAMP_HIGH: 45,
+  WALL_RAMP_FULL: 46,
 } as const;
 
 export type BlockIdType = (typeof BlockId)[keyof typeof BlockId];
@@ -97,6 +106,11 @@ export const TileIndex = {
   DOOR_VENEZIANA_WHITE: 52,
   DOOR_VENEZIANA_LOUVER: 53,
   DOOR_VENEZIANA_METAL: 54,
+  ROOF_TIMBER_DARK: 55,
+  ROOF_TIMBER_END: 56,
+  ROOF_TILE_UNDER: 57,
+  ROOF_TILE_TOP: 58,
+  ROOF_RIDGE_CAP: 59,
 } as const;
 
 export type SoundMaterial = 'grass' | 'dirt' | 'stone' | 'wood' | 'glass' | 'leaves';
@@ -114,7 +128,21 @@ export interface BlockDefinition {
   emissive: boolean;
   interactive?: InteractiveType;
   isTool?: boolean;
-  specialShape?: 'door' | 'window' | 'ceramic' | 'asphalt' | 'iron_bars';
+  specialShape?:
+    | 'door'
+    | 'window'
+    | 'ceramic'
+    | 'asphalt'
+    | 'iron_bars'
+    | 'roof_slope'
+    | 'roof_half_low'
+    | 'roof_half_high'
+    | 'roof_ridge_tile'
+    | 'roof_gable_half'
+    | 'roof_structure'
+    | 'wall_ramp_low'
+    | 'wall_ramp_high'
+    | 'wall_ramp_full';
   sculptable?: boolean;
   soundMaterial: SoundMaterial;
   particleColor: string;
@@ -722,6 +750,168 @@ export const BLOCKS: Record<BlockIdType, BlockDefinition> = {
       front: TileIndex.IRON_METAL,
     },
   },
+  [BlockId.ROOF_SLOPE]: {
+    id: BlockId.ROOF_SLOPE,
+    name: 'Telha Colonial (45°)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    specialShape: 'roof_slope',
+    soundMaterial: 'wood',
+    particleColor: '#a65038',
+    faces: {
+      top: TileIndex.ROOF_TILE_TOP,
+      side: TileIndex.ROOF_TIMBER_DARK,
+      bottom: TileIndex.ROOF_TILE_UNDER,
+      front: TileIndex.ROOF_TILE_TOP,
+    },
+  },
+  [BlockId.ROOF_HALF_LOW]: {
+    id: BlockId.ROOF_HALF_LOW,
+    name: 'Telha Colonial (Baixa)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    specialShape: 'roof_half_low',
+    soundMaterial: 'wood',
+    particleColor: '#a65038',
+    faces: {
+      top: TileIndex.ROOF_TILE_TOP,
+      side: TileIndex.ROOF_TIMBER_DARK,
+      bottom: TileIndex.ROOF_TILE_UNDER,
+      front: TileIndex.ROOF_TILE_TOP,
+    },
+  },
+  [BlockId.ROOF_HALF_HIGH]: {
+    id: BlockId.ROOF_HALF_HIGH,
+    name: 'Telha Colonial (Alta)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    specialShape: 'roof_half_high',
+    soundMaterial: 'wood',
+    particleColor: '#a65038',
+    faces: {
+      top: TileIndex.ROOF_TILE_TOP,
+      side: TileIndex.ROOF_TIMBER_DARK,
+      bottom: TileIndex.ROOF_TILE_UNDER,
+      front: TileIndex.ROOF_TILE_TOP,
+    },
+  },
+  [BlockId.ROOF_RIDGE_TILE]: {
+    id: BlockId.ROOF_RIDGE_TILE,
+    name: 'Cumeeira Colonial',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    specialShape: 'roof_ridge_tile',
+    soundMaterial: 'stone',
+    particleColor: '#b5563b',
+    faces: {
+      top: TileIndex.ROOF_RIDGE_CAP,
+      side: TileIndex.ROOF_RIDGE_CAP,
+      bottom: TileIndex.ROOF_TIMBER_DARK,
+      front: TileIndex.ROOF_RIDGE_CAP,
+    },
+  },
+  [BlockId.ROOF_GABLE_HALF]: {
+    id: BlockId.ROOF_GABLE_HALF,
+    name: 'Oitão (Fechamento)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: false,
+    emissive: false,
+    specialShape: 'roof_gable_half',
+    soundMaterial: 'stone',
+    particleColor: '#e2e8f0',
+    faces: {
+      top: TileIndex.PLASTER,
+      side: TileIndex.PLASTER,
+      bottom: TileIndex.PLASTER,
+      front: TileIndex.PLASTER,
+    },
+  },
+  [BlockId.ROOF_STRUCTURE]: {
+    id: BlockId.ROOF_STRUCTURE,
+    name: 'Madeiramento (Viga)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    specialShape: 'roof_structure',
+    soundMaterial: 'wood',
+    particleColor: '#5c4b3c',
+    faces: {
+      top: TileIndex.ROOF_TIMBER_DARK,
+      side: TileIndex.ROOF_TIMBER_DARK,
+      bottom: TileIndex.ROOF_TIMBER_DARK,
+      front: TileIndex.ROOF_TIMBER_END,
+    },
+  },
+  [BlockId.WALL_RAMP_LOW]: {
+    id: BlockId.WALL_RAMP_LOW,
+    name: 'Rampa Parede (0→½)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: false,
+    emissive: false,
+    specialShape: 'wall_ramp_low',
+    soundMaterial: 'stone',
+    particleColor: '#e2e8f0',
+    faces: {
+      top: TileIndex.PLASTER,
+      side: TileIndex.PLASTER,
+      bottom: TileIndex.PLASTER,
+      front: TileIndex.PLASTER,
+    },
+  },
+  [BlockId.WALL_RAMP_HIGH]: {
+    id: BlockId.WALL_RAMP_HIGH,
+    name: 'Rampa Parede (½→1)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: false,
+    emissive: false,
+    specialShape: 'wall_ramp_high',
+    soundMaterial: 'stone',
+    particleColor: '#e2e8f0',
+    faces: {
+      top: TileIndex.PLASTER,
+      side: TileIndex.PLASTER,
+      bottom: TileIndex.PLASTER,
+      front: TileIndex.PLASTER,
+    },
+  },
+  [BlockId.WALL_RAMP_FULL]: {
+    id: BlockId.WALL_RAMP_FULL,
+    name: 'Rampa Parede (45°)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: false,
+    emissive: false,
+    specialShape: 'wall_ramp_full',
+    soundMaterial: 'stone',
+    particleColor: '#e2e8f0',
+    faces: {
+      top: TileIndex.PLASTER,
+      side: TileIndex.PLASTER,
+      bottom: TileIndex.PLASTER,
+      front: TileIndex.PLASTER,
+    },
+  },
 };
 
 export const DEFAULT_HOTBAR: BlockIdType[] = [
@@ -749,6 +939,15 @@ export const PLACEABLE_BLOCKS: BlockIdType[] = [
   BlockId.DOOR_VENEZIANA,
   BlockId.WINDOW_FRAME,
   BlockId.CONCRETE_WHITE,
+  BlockId.ROOF_SLOPE,
+  BlockId.ROOF_HALF_LOW,
+  BlockId.ROOF_HALF_HIGH,
+  BlockId.ROOF_RIDGE_TILE,
+  BlockId.ROOF_GABLE_HALF,
+  BlockId.ROOF_STRUCTURE,
+  BlockId.WALL_RAMP_LOW,
+  BlockId.WALL_RAMP_HIGH,
+  BlockId.WALL_RAMP_FULL,
   BlockId.ROOF_TILES,
   BlockId.GRASS,
   BlockId.DIRT,

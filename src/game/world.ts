@@ -1,5 +1,5 @@
 import { Mesh, Scene, ShaderMaterial, StandardMaterial, VertexData } from '@babylonjs/core';
-import { BLOCKS, BlockId, BlockIdType, TileIndex } from './blocks';
+import { BlockDefinition, BLOCKS, BlockId, BlockIdType, TileIndex } from './blocks';
 import {
   AABB,
   BlockFaceOverrides,
@@ -30,8 +30,18 @@ import {
   unpackMeta,
   WallAlignment,
 } from './shapes';
+import {
+  ColonialRoofNeighbors,
+  emitColonialRoofSlope,
+  emitGableWedgeBlock,
+  emitRidgeTileBlock,
+  emitRoofStructureBlock,
+  emitSlopedWallWedge,
+  RoofMaterialUVs,
+} from './roofGeometry';
 import { getTileUVBounds } from './textures';
 import { getTownCell, getTownFaceFinishes, getTownGroundBlend, isInTownArea } from './town';
+import userHouseSave from '../data/userHouseSave.json';
 
 export const CHUNK_SIZE = 16;
 export const WORLD_SIZE_Y = 48;
@@ -40,7 +50,7 @@ export const UNLOAD_RADIUS = 6; // dispose meshes beyond this chunk radius
 export const MAX_GEN_PER_FRAME = 2; // throttle terrain generation per frame
 export const MAX_MESH_PER_FRAME = 2; // throttle mesh building per frame
 
-const STORAGE_KEY = 'blococraft_city_v2';
+const STORAGE_KEY = 'blococraft_city_v4';
 
 export interface FaceFinish {
   plastered: boolean;
@@ -1354,6 +1364,62 @@ export class VoxelWorld {
       return boxes;
     }
 
+    if (
+      def.specialShape === 'roof_slope' ||
+      def.specialShape === 'roof_half_low' ||
+      def.specialShape === 'roof_half_high' ||
+      def.specialShape === 'roof_gable_half' ||
+      def.specialShape === 'wall_ramp_low' ||
+      def.specialShape === 'wall_ramp_high' ||
+      def.specialShape === 'wall_ramp_full'
+    ) {
+      const isLowHalf = def.specialShape === 'roof_half_low' || def.specialShape === 'wall_ramp_low';
+      const isHighHalf = def.specialShape === 'roof_half_high' || def.specialShape === 'wall_ramp_high';
+      const isWallSolid =
+        def.specialShape === 'roof_gable_half' ||
+        def.specialShape === 'wall_ramp_low' ||
+        def.specialShape === 'wall_ramp_high' ||
+        def.specialShape === 'wall_ramp_full';
+      const y0 = isHighHalf ? 0.5 : 0.0;
+      const y1 = isLowHalf ? 0.5 : 1.0;
+      const steps = 4;
+      const boxes: AABB[] = [];
+      for (let i = 0; i < steps; i++) {
+        const z0 = i / steps;
+        const z1 = (i + 1) / steps;
+        const topY = y0 + (y1 - y0) * z1;
+        const botY = Math.max(0, (y0 + (y1 - y0) * z0) - 0.16);
+        const [rx1, , rz1] = rotateLocalPoint(0, 0, z0, rot);
+        const [rx2, , rz2] = rotateLocalPoint(1, 0, z1, rot);
+        boxes.push({
+          minX: wx + Math.min(rx1, rx2),
+          minY: wy + (isWallSolid ? 0 : botY),
+          minZ: wz + Math.min(rz1, rz2),
+          maxX: wx + Math.max(rx1, rx2),
+          maxY: wy + topY,
+          maxZ: wz + Math.max(rz1, rz2),
+        });
+      }
+      return boxes;
+    }
+
+    if (def.specialShape === 'roof_ridge_tile') {
+      const [rx1, , rz1] = rotateLocalPoint(0, 0, 0.25, rot);
+      const [rx2, , rz2] = rotateLocalPoint(1, 0, 0.75, rot);
+      return [{
+        minX: wx + Math.min(rx1, rx2),
+        minY: wy,
+        minZ: wz + Math.min(rz1, rz2),
+        maxX: wx + Math.max(rx1, rx2),
+        maxY: wy + 0.4,
+        maxZ: wz + Math.max(rz1, rz2),
+      }];
+    }
+
+    if (def.specialShape === 'roof_structure') {
+      return [{ minX: wx, minY: wy + 0.56, minZ: wz, maxX: wx + 1, maxY: wy + 0.96, maxZ: wz + 1 }];
+    }
+
     if (def.specialShape === 'door' || def.specialShape === 'window') {
       const wallAlignment = this.getWallAlignmentForOpening(
         wx,
@@ -2296,6 +2362,22 @@ export class VoxelWorld {
           // Special Wrought-Iron Grilles / Fences (Grades de Ferro)
           if (def.specialShape === 'iron_bars') {
             this.emitIronBars(opBuf, wx, y, wz);
+            continue;
+          }
+
+          // Special Interlocking Colonial Clay Roof & Thin Wall Ramp Blocks
+          if (
+            def.specialShape === 'roof_slope' ||
+            def.specialShape === 'roof_half_low' ||
+            def.specialShape === 'roof_half_high' ||
+            def.specialShape === 'roof_ridge_tile' ||
+            def.specialShape === 'roof_gable_half' ||
+            def.specialShape === 'roof_structure' ||
+            def.specialShape === 'wall_ramp_low' ||
+            def.specialShape === 'wall_ramp_high' ||
+            def.specialShape === 'wall_ramp_full'
+          ) {
+            this.emitColonialRoofBlock(opBuf, wx, y, wz, def.specialShape, rot, open, topHalf);
             continue;
           }
 
@@ -5109,6 +5191,192 @@ export class VoxelWorld {
     return { cx, cz, posX, negX, posZ, negZ };
   }
 
+  private getRoofMaterials(): RoofMaterialUVs {
+    return {
+      tileTop: this.makeUniformFaces(TileIndex.ROOF_TILE_TOP),
+      tileUnder: this.makeUniformFaces(TileIndex.ROOF_TILE_UNDER),
+      ridgeCap: this.makeUniformFaces(TileIndex.ROOF_RIDGE_CAP),
+      timber: this.makeUniformFaces(TileIndex.ROOF_TIMBER_DARK),
+      timberEnd: this.makeUniformFaces(TileIndex.ROOF_TIMBER_END),
+      plaster: this.makeUniformFaces(TileIndex.PLASTER),
+    };
+  }
+
+  private isColonialRoofSlopeAt(wx: number, wy: number, wz: number): boolean {
+    if (!this.inYBounds(wy)) return false;
+    const sp = BLOCKS[this.getBlock(wx, wy, wz)]?.specialShape;
+    return sp === 'roof_slope' || sp === 'roof_half_low' || sp === 'roof_half_high';
+  }
+
+  private emitColonialRoofBlock(
+    buf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number,
+    specialShape:
+      | 'roof_slope'
+      | 'roof_half_low'
+      | 'roof_half_high'
+      | 'roof_ridge_tile'
+      | 'roof_gable_half'
+      | 'roof_structure'
+      | 'wall_ramp_low'
+      | 'wall_ramp_high'
+      | 'wall_ramp_full',
+    rot: BlockRotation,
+    open: boolean,
+    topHalf: boolean
+  ): void {
+    const mats = this.getRoofMaterials();
+    const faceOverrides = this.getBlockFaceOverrides(wx, wy, wz);
+    const belowOv = wy > 0 ? this.getBlockFaceOverrides(wx, wy - 1, wz) : undefined;
+
+    if (specialShape === 'roof_ridge_tile') {
+      emitRidgeTileBlock(buf, wx, wy, wz, rot, mats);
+      return;
+    }
+
+    if (specialShape === 'roof_structure') {
+      const hasN = this.getBlock(wx, wy, wz + 1) === BlockId.ROOF_STRUCTURE;
+      const hasS = this.getBlock(wx, wy, wz - 1) === BlockId.ROOF_STRUCTURE;
+      const hasE = this.getBlock(wx + 1, wy, wz) === BlockId.ROOF_STRUCTURE;
+      const hasW = this.getBlock(wx - 1, wy, wz) === BlockId.ROOF_STRUCTURE;
+      const hasCross = rot % 2 === 0 ? (hasN || hasS) : (hasE || hasW);
+      emitRoofStructureBlock(buf, wx, wy, wz, rot, mats, hasCross);
+      return;
+    }
+
+    if (
+      specialShape === 'roof_gable_half' ||
+      specialShape === 'wall_ramp_low' ||
+      specialShape === 'wall_ramp_high' ||
+      specialShape === 'wall_ramp_full'
+    ) {
+      const y0 =
+        specialShape === 'wall_ramp_high'
+          ? 0.5
+          : specialShape === 'wall_ramp_low' || specialShape === 'wall_ramp_full'
+            ? 0.0
+            : open
+              ? 0.0
+              : topHalf
+                ? 0.5
+                : 0.0;
+      const y1 =
+        specialShape === 'wall_ramp_low'
+          ? 0.5
+          : specialShape === 'wall_ramp_high' || specialShape === 'wall_ramp_full'
+            ? 1.0
+            : open
+              ? 1.0
+              : topHalf
+                ? 1.0
+                : 0.5;
+      const below = wy > 0 ? this.getBlockState(wx, wy - 1, wz) : null;
+      let wallMode: 'full' | 'thin' | 'thin_cross' = 'thin';
+      if (below && below.id !== BlockId.AIR) {
+        if (below.shape === BlockShape.WALL_CENTER) {
+          const isParallel = (below.rot % 2) !== (rot % 2);
+          wallMode = isParallel ? 'thin' : 'thin_cross';
+        } else if (below.shape === BlockShape.FULL && !BLOCKS[below.id]?.specialShape) {
+          wallMode = 'full';
+        }
+      }
+      emitGableWedgeBlock(buf, wx, wy, wz, rot, y0, y1, wallMode, mats, faceOverrides ?? belowOv);
+      return;
+    }
+
+    const y0 = specialShape === 'roof_half_high' ? 0.5 : 0.0;
+    const y1 = specialShape === 'roof_half_low' ? 0.5 : 1.0;
+
+    // Direction vectors in world space for this roof's local axes
+    const [fx, , fz] = rotateLocalDir(0, 0, 1, rot); // upslope (+Z local)
+    const [rx, , rz] = rotateLocalDir(1, 0, 0, rot); // right (+X local)
+
+    // Neighbor checks (same level OR stepped up/down for continuous slopes)
+    const hasLowerNeighbor =
+      this.isColonialRoofSlopeAt(wx - fx, wy, wz - fz) ||
+      this.isColonialRoofSlopeAt(wx - fx, wy - 1, wz - fz);
+
+    const upperSame = this.getBlockState(wx + fx, wy, wz + fz);
+    const upperSameSp = BLOCKS[upperSame.id]?.specialShape;
+    const upperUp = this.getBlockState(wx + fx, wy + 1, wz + fz);
+    const upperUpSp = BLOCKS[upperUp.id]?.specialShape;
+    const oppositeRot = ((rot + 2) & 3) as BlockRotation;
+
+    const hasUpperNeighbor =
+      (this.isColonialRoofSlopeAt(wx + fx, wy, wz + fz) && upperSame.rot === rot) ||
+      (this.isColonialRoofSlopeAt(wx + fx, wy + 1, wz + fz) && upperUp.rot === rot);
+
+    const hasRidgeAtHighEdge =
+      (upperSameSp === 'roof_slope' || upperSameSp === 'roof_half_low' || upperSameSp === 'roof_half_high') &&
+      upperSame.rot === oppositeRot;
+
+    const hasLeft =
+      this.isColonialRoofSlopeAt(wx - rx, wy, wz - rz);
+    const hasRight =
+      this.isColonialRoofSlopeAt(wx + rx, wy, wz + rz);
+
+    // Emit heavy main purlin beam (terça/viga) cleanly every 4 blocks (e.g. z=9 and z=13)
+    const slopeCoord = Math.abs(fz) > 0 ? wz : wx;
+    const isHighEave = !hasUpperNeighbor && !hasRidgeAtHighEdge && !upperUpSp?.startsWith('roof_');
+    const hasPurlin = !hasRidgeAtHighEdge && hasLowerNeighbor && hasUpperNeighbor && (Math.abs(slopeCoord) % 4 === 1);
+
+    // Auto exact diagonal thin/full wall seal underneath rafters when resting on a wall!
+    // Uses REAL neighbor connections (not stored placement rot) so corners & long walls never rotate wrongly.
+    let wallSealMode: ColonialRoofNeighbors['wallSealMode'] = 'none';
+    let sealBothCorner = false;
+    if (wy > 0) {
+      const below = this.getBlockState(wx, wy - 1, wz);
+      const belowDef = BLOCKS[below.id];
+      const belowIsSolidWall =
+        below.id !== BlockId.AIR &&
+        ((belowDef?.solid && !belowDef.specialShape && !belowDef.transparent) ||
+          belowDef?.specialShape === 'wall_ramp_low' ||
+          belowDef?.specialShape === 'wall_ramp_high' ||
+          belowDef?.specialShape === 'wall_ramp_full' ||
+          belowDef?.specialShape === 'roof_gable_half');
+      if (belowIsSolidWall) {
+        if (below.shape === BlockShape.WALL_CENTER) {
+          const conn = this.getWallCenterConnections(wx, wy - 1, wz, below.rot);
+          const runsZ = conn.negZ || conn.posZ;
+          const runsX = conn.negX || conn.posX;
+          const isParallel = rot % 2 === 0 ? runsZ : runsX;
+          const isCross = rot % 2 === 0 ? runsX : runsZ;
+          if (isParallel && isCross) {
+            wallSealMode = 'thin_parallel';
+            sealBothCorner = true;
+          } else if (isCross) {
+            wallSealMode = 'thin_cross_high';
+          } else {
+            wallSealMode = 'thin_parallel';
+          }
+        } else if (below.shape === BlockShape.FULL) {
+          wallSealMode = 'full';
+        }
+      }
+    }
+
+    const neighbors: ColonialRoofNeighbors = {
+      hasLowerNeighbor,
+      hasUpperNeighbor,
+      hasRidgeAtHighEdge,
+      openLeft: !hasLeft,
+      openRight: !hasRight,
+      hasPurlin,
+      wallSealMode,
+      wallFaceOverrides: faceOverrides ?? belowOv,
+      isEave: !hasLowerNeighbor,
+      isHighEave,
+      timberShade: 0.96 + ((Math.abs(wx * 5 + wz * 3) % 3) * 0.03),
+    };
+
+    emitColonialRoofSlope(buf, wx, wy, wz, rot, y0, y1, mats, neighbors, faceOverrides);
+    if (sealBothCorner) {
+      emitSlopedWallWedge(buf, wx, wy, wz, rot, y0, y1, 0.0, 1.0, 0.37, 0.63, mats.plaster, faceOverrides ?? belowOv);
+    }
+  }
+
   private emitIronBars(
     buf: MeshBuffers,
     wx: number,
@@ -5352,7 +5620,7 @@ export class VoxelWorld {
     bz: number,
     shape: typeof BlockShape[keyof typeof BlockShape],
     rot: BlockRotation,
-    special?: 'door' | 'window' | 'ceramic' | 'asphalt' | 'iron_bars'
+    special?: BlockDefinition['specialShape']
   ): { t: number; nx: number; ny: number; nz: number } | null {
     const invSqrt2 = Math.SQRT1_2;
     let facetBest: { t: number; nx: number; ny: number; nz: number } | null = null;
@@ -5905,11 +6173,16 @@ export class VoxelWorld {
   private loadFromStorage(): void {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as WorldSaveData;
-      this.applySaveData(parsed);
+      if (raw) {
+        const parsed = JSON.parse(raw) as WorldSaveData;
+        this.applySaveData(parsed);
+        return;
+      }
+      // First load: restore the user's house complete with the new interlocking colonial clay roof
+      this.applySaveData(userHouseSave as unknown as WorldSaveData);
     } catch {
-      // ignore corrupted storage
+      // fallback to roofed house blueprint if storage is corrupted
+      this.applySaveData(userHouseSave as unknown as WorldSaveData);
     }
   }
 

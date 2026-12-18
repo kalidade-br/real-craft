@@ -785,6 +785,56 @@ function generateTilePixels(tileIndex: number): PixelGrid {
       break;
     }
 
+    case TileIndex.ROOF_TIMBER_DARK: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const streak = (y * 3 + x) % 5 === 0 ? '#5c4d41' : '#6c5c4e';
+          g[y][x] = rand() > 0.72 ? '#4d4036' : streak;
+        }
+      }
+      break;
+    }
+
+    case TileIndex.ROOF_TIMBER_END: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const d = Math.hypot(x - 7.5, y - 7.5);
+          g[y][x] = Math.floor(d) % 2 === 0 ? '#544438' : '#40342b';
+        }
+      }
+      break;
+    }
+
+    case TileIndex.ROOF_TILE_UNDER: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const wave = Math.sin((x / 16) * Math.PI * 4);
+          g[y][x] = wave > 0.35 ? '#96776c' : wave < -0.35 ? '#5e433c' : '#7c5d53';
+        }
+      }
+      break;
+    }
+
+    case TileIndex.ROOF_TILE_TOP: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const wave = Math.sin((x / 16) * Math.PI * 4);
+          if (y % 8 === 7) g[y][x] = '#6e2e1d';
+          else g[y][x] = wave > 0.3 ? '#d2734e' : wave < -0.3 ? '#8e3d28' : '#b75839';
+        }
+      }
+      break;
+    }
+
+    case TileIndex.ROOF_RIDGE_CAP: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          g[y][x] = y === 0 || y === 15 ? '#a8a29e' : rand() > 0.4 ? '#c46242' : '#ad5033';
+        }
+      }
+      break;
+    }
+
     case TileIndex.BRASS_METAL: {
       // Polished brushed brass / steel hardware for handles and hinges
       for (let y = 0; y < 16; y++) {
@@ -990,6 +1040,11 @@ let realisticDoorWhiteFrameCanvas: HTMLCanvasElement | null = null;
 let realisticDoorVenezianaWhiteCanvas: HTMLCanvasElement | null = null;
 let realisticDoorVenezianaLouverCanvas: HTMLCanvasElement | null = null;
 let realisticDoorVenezianaMetalCanvas: HTMLCanvasElement | null = null;
+let realisticRoofTimberDarkCanvas: HTMLCanvasElement | null = null;
+let realisticRoofTimberEndCanvas: HTMLCanvasElement | null = null;
+let realisticRoofTileUnderCanvas: HTMLCanvasElement | null = null;
+let realisticRoofTileTopCanvas: HTMLCanvasElement | null = null;
+let realisticRoofRidgeCapCanvas: HTMLCanvasElement | null = null;
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
@@ -2830,6 +2885,251 @@ function getRealisticDoorVenezianaMetalCanvas(): HTMLCanvasElement | null {
   return canvas;
 }
 
+/**
+ * Weathered seasoned dark grayish-brown hardwood for exposed roof framing
+ * (terças, caibros e ripas) matching classic Brazilian colonial madeiramento.
+ */
+function getRealisticRoofTimberDarkCanvas(): HTMLCanvasElement | null {
+  if (realisticRoofTimberDarkCanvas) return realisticRoofTimberDarkCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const fiber = pFbm(x * 0.45, y * 3.8, 12, 32, size, 3, 1801);
+      const streak = Math.sin((y * 0.42 + fiber * 5.2)) * 0.5 + 0.5;
+      const grain = (pFbm(x * 1.1, y * 6.0, 20, 48, size, 2, 1811) - 0.5) * 20;
+      const dust = (pFbm(x * 0.5, y * 0.5, 6, 6, size, 2, 1823) - 0.5) * 14;
+      // Subtle sawn edge bevel highlight/shadow
+      const edgeY = y < 6 ? 12 - y * 2 : y > size - 7 ? -(6 - (size - 1 - y)) * 2.5 : 0;
+
+      // Muted warm dark umber-taupe matching natural indoor seasoned hardwood
+      const r = 104 + (streak - 0.5) * 26 + grain * 0.9 + dust + edgeY;
+      const g = 90 + (streak - 0.5) * 22 + grain * 0.8 + dust * 0.95 + edgeY;
+      const b = 78 + (streak - 0.5) * 18 + grain * 0.7 + dust * 0.9 + edgeY;
+      d[idx] = clampByte(r);
+      d[idx + 1] = clampByte(g);
+      d[idx + 2] = clampByte(b);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticRoofTimberDarkCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Cut hardwood end-grain for rafter/beam ends.
+ */
+function getRealisticRoofTimberEndCanvas(): HTMLCanvasElement | null {
+  if (realisticRoofTimberEndCanvas) return realisticRoofTimberEndCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  const c = size * 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const dist = Math.hypot(x - c, y - c);
+      const warp = (pFbm(x, y, 8, 8, size, 2, 1847) - 0.5) * 8;
+      const ring = Math.sin((dist + warp) * 0.42) * 0.5 + 0.5;
+      const rough = (pHash(x, y, size, size, 1861) - 0.5) * 14;
+      d[idx] = clampByte(78 + ring * 24 + rough);
+      d[idx + 1] = clampByte(66 + ring * 20 + rough * 0.9);
+      d[idx + 2] = clampByte(56 + ring * 16 + rough * 0.8);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticRoofTimberEndCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Dusty terracotta underside of curved Brazilian colonial clay tiles,
+ * featuring soft concave barrel relief and weathered taupe-clay patina.
+ */
+function getRealisticRoofTileUnderCanvas(): HTMLCanvasElement | null {
+  if (realisticRoofTileUnderCanvas) return realisticRoofTileUnderCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const cols = 4;
+  const rows = 3;
+  const colW = size / cols;
+  const rowH = size / rows;
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+
+  for (let y = 0; y < size; y++) {
+    const row = Math.floor(y / rowH);
+    const inY = (y - row * rowH) / rowH;
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const col = Math.floor(x / colW);
+      const inX = (x - col * colW) / colW;
+
+      // Strong concave/convex curved clay channel profile
+      const curve = Math.sin(inX * Math.PI);
+      const lipShadow = inY < 0.14 ? 0.62 + (inY / 0.14) * 0.38 : 1.0;
+      const seamShadow = inX < 0.08 || inX > 0.92 ? 0.72 : 1.0;
+      const shade = (0.70 + curve * 0.44) * lipShadow * seamShadow;
+
+      const tileVar = (pHash(col, row, cols, rows, 1877) - 0.5) * 24;
+      const dust = (pFbm(x, y, 10, 10, size, 3, 1889) - 0.5) * 26;
+      const dustStreak = Math.max(0, pFbm(x * 1.4, y * 0.5, 14, 6, size, 2, 1901) - 0.48) * 58;
+
+      // Warm dusty terracotta blended with subtle gray-taupe underside patina
+      const r = (138 + tileVar + dust * 0.7 + dustStreak * 0.85) * shade;
+      const g = (98 + tileVar * 0.65 + dust * 0.65 + dustStreak * 0.92) * shade;
+      const b = (86 + tileVar * 0.55 + dust * 0.62 + dustStreak * 1.0) * shade;
+
+      d[idx] = clampByte(r);
+      d[idx + 1] = clampByte(g);
+      d[idx + 2] = clampByte(b);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticRoofTileUnderCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Rich sun-baked Brazilian colonial terracotta clay barrel tiles (top exterior).
+ */
+function getRealisticRoofTileTopCanvas(): HTMLCanvasElement | null {
+  if (realisticRoofTileTopCanvas) return realisticRoofTileTopCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const cols = 4;
+  const rows = 3;
+  const colW = size / cols;
+  const rowH = size / rows;
+  const hArr = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    const row = Math.floor(y / rowH);
+    const inY = (y - row * rowH) / rowH;
+    for (let x = 0; x < size; x++) {
+      const col = Math.floor(x / colW);
+      const inX = (x - col * colW) / colW;
+      const barrel = Math.pow(Math.sin(inX * Math.PI), 0.75) * 0.65;
+      const overlap = (1 - inY) * 0.24 + (inY > 0.88 ? -0.45 : 0);
+      const grit = (pFbm(x, y, 22, 22, size, 2, 1913) - 0.5) * 0.08;
+      hArr[y * size + x] = barrel + overlap + grit;
+    }
+  }
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    const row = Math.floor(y / rowH);
+    const inY = (y - row * rowH) / rowH;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const col = Math.floor(x / colW);
+      const inX = (x - col * colW) / colW;
+      const idx = (y * size + x) * 4;
+
+      const nx = (hArr[y * size + xm] - hArr[y * size + xp]) * 2.1;
+      const ny = (hArr[ym * size + x] - hArr[yp * size + x]) * 2.1;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const ndotl = (nx * -0.42 + ny * -0.58 + 0.69) * invLen;
+      const relief = Math.max(0.56, Math.min(1.26, ndotl / 0.69));
+
+      const varClay = (pHash(col, row, cols, rows, 1931) - 0.5) * 32;
+      const weather = (pFbm(x, y, 10, 10, size, 3, 1949) - 0.5) * 18;
+      const groove = inX < 0.06 || inX > 0.94 ? 0.72 : inY > 0.9 ? 0.68 : 1.0;
+
+      d[idx] = clampByte((198 + varClay + weather * 0.7) * relief * groove);
+      d[idx + 1] = clampByte((94 + varClay * 0.55 + weather * 0.45) * relief * groove);
+      d[idx + 2] = clampByte((60 + varClay * 0.35 + weather * 0.3) * relief * groove);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticRoofTileTopCanvas = canvas;
+  return canvas;
+}
+
+/**
+ * Curved ceramic ridge cap (cumeeira) with weathered cement mortar rim.
+ */
+function getRealisticRoofRidgeCapCanvas(): HTMLCanvasElement | null {
+  if (realisticRoofRidgeCapCanvas) return realisticRoofRidgeCapCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1);
+    const seg = (y % (size / 2)) / (size / 2);
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const u = x / (size - 1);
+      const isMortar = u < 0.1 || u > 0.9;
+      const arch = Math.sin(u * Math.PI) * 0.34 + 0.74;
+      const joint = seg > 0.91 ? 0.72 : 1.0;
+      const noise = (pFbm(x, y, 16, 16, size, 2, 1973) - 0.5) * 18;
+      if (isMortar) {
+        const m = (176 + noise * 0.8) * (0.85 + Math.sin(v * Math.PI) * 0.08) * joint;
+        d[idx] = clampByte(m);
+        d[idx + 1] = clampByte(m - 2);
+        d[idx + 2] = clampByte(m - 6);
+      } else {
+        d[idx] = clampByte((196 + noise) * arch * joint);
+        d[idx + 1] = clampByte((92 + noise * 0.5) * arch * joint);
+        d[idx + 2] = clampByte((58 + noise * 0.35) * arch * joint);
+      }
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  realisticRoofRidgeCapCanvas = canvas;
+  return canvas;
+}
+
 function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
   switch (tileIdx) {
     case TileIndex.BRICKS:
@@ -2884,6 +3184,16 @@ function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
       return getRealisticDoorVenezianaLouverCanvas();
     case TileIndex.DOOR_VENEZIANA_METAL:
       return getRealisticDoorVenezianaMetalCanvas();
+    case TileIndex.ROOF_TIMBER_DARK:
+      return getRealisticRoofTimberDarkCanvas();
+    case TileIndex.ROOF_TIMBER_END:
+      return getRealisticRoofTimberEndCanvas();
+    case TileIndex.ROOF_TILE_UNDER:
+      return getRealisticRoofTileUnderCanvas();
+    case TileIndex.ROOF_TILE_TOP:
+      return getRealisticRoofTileTopCanvas();
+    case TileIndex.ROOF_RIDGE_CAP:
+      return getRealisticRoofRidgeCapCanvas();
     default:
       return null;
   }

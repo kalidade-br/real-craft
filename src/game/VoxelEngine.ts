@@ -556,7 +556,15 @@ export class VoxelEngine {
     this.handMesh.setEnabled(this.started && !this.modalOpen);
     this.handMesh.material = def.alphaCutout
       ? this.cutoutMat
-      : def.transparent && def.specialShape !== 'door' && def.specialShape !== 'window' && def.specialShape !== 'iron_bars'
+      : def.transparent &&
+          def.specialShape !== 'door' &&
+          def.specialShape !== 'window' &&
+          def.specialShape !== 'iron_bars' &&
+          def.specialShape !== 'roof_slope' &&
+          def.specialShape !== 'roof_half_low' &&
+          def.specialShape !== 'roof_half_high' &&
+          def.specialShape !== 'roof_ridge_tile' &&
+          def.specialShape !== 'roof_structure'
         ? this.transparentMat
         : this.opaqueMat;
 
@@ -566,6 +574,22 @@ export class VoxelEngine {
       this.handMesh.scaling.set(0.95, 0.95, 0.25);
     } else if (def.specialShape === 'iron_bars') {
       this.handMesh.scaling.set(0.95, 0.95, 0.20);
+    } else if (
+      def.specialShape === 'roof_half_low' ||
+      def.specialShape === 'roof_half_high' ||
+      def.specialShape === 'roof_ridge_tile' ||
+      def.specialShape === 'roof_structure'
+    ) {
+      this.handMesh.scaling.set(1.0, 0.45, 1.0);
+    } else if (
+      def.specialShape === 'roof_slope' ||
+      def.specialShape === 'roof_gable_half' ||
+      def.specialShape === 'wall_ramp_full' ||
+      def.specialShape === 'wall_ramp_high'
+    ) {
+      this.handMesh.scaling.set(1.0, 0.72, 1.0);
+    } else if (def.specialShape === 'wall_ramp_low') {
+      this.handMesh.scaling.set(1.0, 0.45, 1.0);
     } else if (def.specialShape === 'ceramic' || def.specialShape === 'asphalt') {
       this.handMesh.scaling.set(1.0, 0.18, 1.0);
     } else if (def.isTool && def.alphaCutout) {
@@ -2660,6 +2684,36 @@ export class VoxelEngine {
       (hitState.rot % 2 === 0 ? hit.nx !== 0 : hit.nz !== 0)
     ) {
       finalRot = hitState.rot;
+    }
+
+    // Smart auto-snap rotation for interlocking colonial roof & thin wall ramp blocks
+    const isColonialRoof =
+      def.specialShape === 'roof_slope' ||
+      def.specialShape === 'roof_half_low' ||
+      def.specialShape === 'roof_half_high' ||
+      def.specialShape === 'roof_ridge_tile' ||
+      def.specialShape === 'roof_gable_half' ||
+      def.specialShape === 'roof_structure' ||
+      def.specialShape === 'wall_ramp_low' ||
+      def.specialShape === 'wall_ramp_high' ||
+      def.specialShape === 'wall_ramp_full';
+    if (isColonialRoof && this.sculptRotationMode === 'auto') {
+      const hitSp = hitDef?.specialShape;
+      if (
+        hitSp === 'roof_slope' ||
+        hitSp === 'roof_half_low' ||
+        hitSp === 'roof_half_high' ||
+        hitSp === 'roof_ridge_tile' ||
+        hitSp === 'roof_gable_half' ||
+        hitSp === 'roof_structure' ||
+        hitSp === 'wall_ramp_low' ||
+        hitSp === 'wall_ramp_high' ||
+        hitSp === 'wall_ramp_full'
+      ) {
+        finalRot = hitState.rot;
+      } else {
+        finalRot = yawToRotation(this.yaw);
+      }
     }
 
     const curAtTarget = this.world.getBlockState(tx, ty, tz);
