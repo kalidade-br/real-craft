@@ -273,6 +273,18 @@ class SoundManager {
   public playLedToggle(): void {
     this.playTone(880, 1320, 0.06, 'sine', 0.05);
   }
+
+  public playRemoteClick(): void {
+    this.playTone(1040, 820, 0.032, 'triangle', 0.045);
+  }
+
+  public playRemoteOk(): void {
+    this.playTone(760, 1120, 0.055, 'sine', 0.06);
+  }
+
+  public playRemoteBack(): void {
+    this.playTone(620, 420, 0.045, 'triangle', 0.05);
+  }
 }
 
 export const soundManager = new SoundManager();

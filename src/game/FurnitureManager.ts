@@ -739,6 +739,17 @@ export class FurnitureManager {
     return { ...st };
   }
 
+  public clearTvYouTube(uid: string): MediaInstanceState | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const st = this.getOrInitMediaState(uid, inst.data.furnitureId);
+    delete st.youtubeId;
+    delete st.youtubeTitle;
+    saveMediaStates(this.mediaStates);
+    this.applyMediaVisuals(inst);
+    return { ...st };
+  }
+
   public cyclePanelLed(uid: string): { mode: TvLedMode; label: string } | null {
     const inst = this.instances.get(uid);
     if (!inst) return null;
@@ -792,6 +803,49 @@ export class FurnitureManager {
     return { tl, tr, br, bl, center, normal };
   }
 
+  public getActiveOnScreenTv(preferredUid: string | null): {
+    uid: string;
+    name: string;
+    tvOn: boolean;
+    channel: number;
+    volume: number;
+    hasLed: boolean;
+    ledMode: TvLedMode;
+    videoId?: string;
+    title?: string;
+  } | null {
+    const check = (uid: string) => {
+      const inst = this.instances.get(uid);
+      if (!inst) return null;
+      const def = FURNITURE_BY_ID[inst.data.furnitureId];
+      if (!def?.hasScreen) return null;
+      const st = this.mediaStates[uid];
+      if (!st?.tvOn) return null;
+      return {
+        uid,
+        name: def.name,
+        tvOn: true,
+        channel: st.channel,
+        volume: st.volume,
+        hasLed: Boolean(def.hasLed),
+        ledMode: st.ledMode,
+        videoId: st.youtubeId,
+        title: st.youtubeTitle,
+      };
+    };
+
+    if (preferredUid) {
+      const pref = check(preferredUid);
+      if (pref) return pref;
+    }
+
+    for (const uid of this.instances.keys()) {
+      const found = check(uid);
+      if (found) return found;
+    }
+    return null;
+  }
+
   public getActiveYouTubeTv(preferredUid: string | null): {
     uid: string;
     name: string;
@@ -825,12 +879,18 @@ export class FurnitureManager {
     return null;
   }
 
-  public getSeatPose(uid: string): {
+  public getSeatPose(
+    uid: string,
+    hitX?: number,
+    _hitY?: number,
+    hitZ?: number
+  ): {
     uid: string;
     furnitureId: string;
     name: string;
     kind: 'sit' | 'toilet' | 'lie' | 'bath';
     label: string;
+    seatKey: string;
     eyeX: number;
     eyeY: number;
     eyeZ: number;
@@ -844,11 +904,56 @@ export class FurnitureManager {
     const def = FURNITURE_BY_ID[inst.data.furnitureId];
     if (!def?.seat) return null;
 
-    const frontX = Math.sin(inst.data.yaw);
-    const frontZ = Math.cos(inst.data.yaw);
-    const eyeX = inst.data.x + frontX * def.seat.forwardOffset;
+    const yaw = inst.data.yaw;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const frontX = sin;
+    const frontZ = cos;
+
+    let localX = 0;
+    let localZ = def.seat.forwardOffset;
+    let yawOffset = 0;
+    let seatKey = `${uid}:0`;
+
+    // Convert world hit into furniture local frame (+Z front, +X right-hand side)
+    const hasHit = typeof hitX === 'number' && typeof hitZ === 'number';
+    if (hasHit) {
+      const dx = hitX - inst.data.x;
+      const dz = hitZ - inst.data.z;
+      const hitLX = dx * cos - dz * sin;
+      const hitLZ = dx * sin + dz * cos;
+
+      if (def.seat.spots && def.seat.spots.length > 0) {
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < def.seat.spots.length; i++) {
+          const sp = def.seat.spots[i];
+          const d = Math.hypot(hitLX - sp.x, hitLZ - sp.z);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        const chosen = def.seat.spots[bestIdx];
+        localX = chosen.x;
+        localZ = chosen.z;
+        yawOffset = chosen.yawOffset ?? 0;
+        seatKey = `${uid}:${bestIdx}`;
+      } else if (def.seat.freeSeat) {
+        const tpl = this.templates.get(def.id);
+        const minX = (tpl?.localMin.x ?? -1.2) + 0.36;
+        const maxX = (tpl?.localMax.x ?? 1.2) - 0.36;
+        const minZ = (tpl?.localMin.z ?? -0.9) + 0.36;
+        const maxZ = (tpl?.localMax.z ?? 0.9) - 0.36;
+        localX = Math.max(minX, Math.min(maxX, hitLX));
+        localZ = Math.max(minZ, Math.min(maxZ, hitLZ));
+        seatKey = `${uid}:${Math.round(localX * 2)}:${Math.round(localZ * 2)}`;
+      }
+    }
+
+    const eyeX = inst.data.x + localX * cos + localZ * sin;
     const eyeY = inst.data.y + def.seat.eyeOffsetY;
-    const eyeZ = inst.data.z + frontZ * def.seat.forwardOffset;
+    const eyeZ = inst.data.z - localX * sin + localZ * cos;
 
     const box = inst.worldBox;
     const frontExtent =
@@ -862,13 +967,14 @@ export class FurnitureManager {
       name: def.name,
       kind: def.seat.kind,
       label: def.seat.label,
+      seatKey,
       eyeX,
       eyeY,
       eyeZ,
-      standX: inst.data.x + frontX * standDist,
+      standX: inst.data.x + localX * cos + frontX * standDist,
       standY: inst.data.y + 0.02,
-      standZ: inst.data.z + frontZ * standDist,
-      facingYaw: inst.data.yaw,
+      standZ: inst.data.z - localX * sin + frontZ * standDist,
+      facingYaw: yaw + yawOffset,
     };
   }
 

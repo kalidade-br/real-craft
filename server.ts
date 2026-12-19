@@ -1,6 +1,8 @@
 import 'dotenv/config';
+import dns from 'dns';
 import express from 'express';
 import fs from 'fs';
+import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -198,6 +200,112 @@ function parseYouTubeInitialData(html: string, seen: Set<string>): ParsedYouTube
 
 const searchCache = new Map<string, { ts: number; page: ParsedYouTubePage }>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_PROXY_BYTES = 2 * 1024 * 1024;
+const MAX_PROXY_REDIRECTS = 4;
+
+function isPrivateIp(ip: string): boolean {
+  const clean = ip.trim().toLowerCase();
+  if (clean.startsWith('::ffff:')) {
+    return isPrivateIp(clean.slice(7));
+  }
+  const version = net.isIP(clean);
+  if (version === 4) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd')) return true;
+    if (clean.startsWith('fe8') || clean.startsWith('fe9') || clean.startsWith('fea') || clean.startsWith('feb')) {
+      return true;
+    }
+    if (clean.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function validateExternalUrl(rawUrl: string): Promise<URL | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return null;
+  }
+  if (net.isIP(host)) {
+    return isPrivateIp(host) ? null : parsed;
+  }
+  try {
+    const records = await dns.promises.lookup(host, { all: true });
+    if (!records.length) return null;
+    for (const rec of records) {
+      if (isPrivateIp(rec.address)) return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function readBodyLimited(response: Response, limit: number): Promise<Buffer | null> {
+  if (!response.body) {
+    const buf = Buffer.from(await response.arrayBuffer());
+    return buf.byteLength <= limit ? buf : null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  return Buffer.concat(chunks);
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function injectProxyHtml(html: string, baseUrl: string): string {
+  // Strip meta CSP/X-Frame directives so sandboxed frame can render cleanly
+  const cleaned = html
+    .replace(/<meta[^>]*http-equiv\s*=\s*["']?(?:content-security-policy|x-frame-options|refresh)["']?[^>]*>/gi, '');
+
+  const safeBase = escapeHtmlAttr(baseUrl);
+  const navScript = `<base href="${safeBase}"><script>(function(){document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var h=a.getAttribute('href')||'';if(!h||h.charAt(0)==='#'||/^javascript:/i.test(h))return;try{var u=new URL(h,document.baseURI).href;if(/^https?:/i.test(u)){e.preventDefault();window.parent.postMessage({source:'blococraft-safari',type:'navigate',url:u},'*');}}catch(_){}},true);document.addEventListener('submit',function(e){var f=e.target;if(!f||!f.action)return;try{var method=(f.method||'get').toLowerCase();if(method!=='get')return;var u=new URL(f.action,document.baseURI);var fd=new FormData(f);fd.forEach(function(v,k){if(typeof v==='string')u.searchParams.set(k,v);});e.preventDefault();window.parent.postMessage({source:'blococraft-safari',type:'navigate',url:u.href},'*');}catch(_){}},true);})();</script>`;
+
+  if (/<head[^>]*>/i.test(cleaned)) {
+    return cleaned.replace(/<head[^>]*>/i, (m) => `${m}${navScript}`);
+  }
+  return `${navScript}${cleaned}`;
+}
 
 async function startServer(): Promise<void> {
   const app = express();
@@ -281,6 +389,88 @@ async function startServer(): Promise<void> {
       res.json({ items: filtered, continuation: nextCursor });
     } catch {
       res.status(502).json({ error: 'Não foi possível buscar vídeos agora.', items: [], continuation: null });
+    }
+  });
+
+  app.get('/api/web-proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 2048) {
+      res.status(400).type('text/plain').send('URL inválida.');
+      return;
+    }
+
+    let currentUrl = await validateExternalUrl(rawUrl);
+    if (!currentUrl) {
+      res.status(400).type('text/plain').send('Endereço bloqueado ou inválido.');
+      return;
+    }
+
+    try {
+      let response: Response | null = null;
+      for (let hop = 0; hop <= MAX_PROXY_REDIRECTS; hop++) {
+        const resp = await fetch(currentUrl.href, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7',
+            'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.7',
+          },
+          signal: AbortSignal.timeout(9000),
+        });
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc || hop === MAX_PROXY_REDIRECTS) {
+            res.status(502).type('text/plain').send('Muitos redirecionamentos.');
+            return;
+          }
+          const nextCandidate = new URL(loc, currentUrl.href).href;
+          const nextValid = await validateExternalUrl(nextCandidate);
+          if (!nextValid) {
+            res.status(400).type('text/plain').send('Redirecionamento bloqueado.');
+            return;
+          }
+          currentUrl = nextValid;
+          continue;
+        }
+        response = resp;
+        break;
+      }
+
+      if (!response) {
+        res.status(502).type('text/plain').send('Sem resposta do site.');
+        return;
+      }
+
+      const contentType = (response.headers.get('content-type') || 'text/plain').toLowerCase();
+      const body = await readBodyLimited(response, MAX_PROXY_BYTES);
+      if (!body) {
+        res.status(413).type('text/plain').send('Página muito grande para carregar no proxy local.');
+        return;
+      }
+
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('Cache-Control', 'no-store');
+      // Opaque-origin sandbox: external site scripts can never read app origin/cookies/storage
+      res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups');
+
+      if (contentType.includes('text/html') || contentType.includes('application/xhtml')) {
+        const html = injectProxyHtml(body.toString('utf8'), currentUrl.href);
+        res.status(response.status).type('text/html; charset=utf-8').send(html);
+        return;
+      }
+
+      if (contentType.startsWith('text/plain') || contentType.startsWith('application/json')) {
+        res.status(response.status).type('text/plain; charset=utf-8').send(body.toString('utf8'));
+        return;
+      }
+
+      res.status(415).type('text/plain').send('Tipo de conteúdo não suportado no proxy local.');
+    } catch {
+      res.status(502).type('text/plain').send('Não foi possível abrir este site pelo proxy local.');
     }
   });
 

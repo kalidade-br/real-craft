@@ -94,8 +94,12 @@ export interface TvRemoteInfo {
 export interface ScreenYouTubeInfo {
   uid: string;
   name: string;
-  videoId: string;
-  title: string;
+  videoId?: string;
+  title?: string;
+  channel: number;
+  volume: number;
+  hasLed: boolean;
+  ledMode: TvLedMode;
 }
 
 export interface EngineCallbacks {
@@ -121,6 +125,8 @@ export interface EngineCallbacks {
   onSeatChange?: (seat: SeatedFurnitureInfo | null) => void;
   onTvRemoteChange?: (remote: TvRemoteInfo | null) => void;
   onScreenYouTubeChange?: (info: ScreenYouTubeInfo | null) => void;
+  onScreenAudioChange?: (effectiveVolume: number, occluded: boolean) => void;
+  onTvZoomChange?: (zoomLevel: 0 | 1 | 2) => void;
 }
 
 type CombinedTarget =
@@ -248,6 +254,7 @@ export class VoxelEngine {
   private furnitureYaw = 0;
   private furnitureNoteIdx = 0;
   private seated: (SeatedFurnitureInfo & {
+    seatKey: string;
     eyeX: number;
     eyeY: number;
     eyeZ: number;
@@ -260,6 +267,9 @@ export class VoxelEngine {
   private activeTvUid: string | null = null;
   private tvOverlayEl: HTMLDivElement | null = null;
   private lastScreenYtKey: string | null = null;
+  private lastEffectiveAudioVol = -1;
+  private lastAudioOccluded = false;
+  private tvZoomLevel: 0 | 1 | 2 = 0;
 
   // Virtual Mobile HUD & Touch Mechanics
   private virtualFwd = 0;
@@ -1385,6 +1395,10 @@ export class VoxelEngine {
       this.toggleFlyMode();
     }
 
+    if (e.code === 'KeyZ' && (this.activeTvUid || this.seated || this.tvZoomLevel > 0)) {
+      this.cycleTvZoom();
+    }
+
     // Trackpad-friendly break / interact-or-place / pick keys
     if (this.pointerLocked || this.controlMode === 'mobile') {
       if ((e.code === 'KeyE' || e.code === 'KeyF') && this.lastTarget.kind !== 'none') {
@@ -1403,7 +1417,8 @@ export class VoxelEngine {
 
   private handleMouseMove(e: MouseEvent): void {
     if (!this.pointerLocked || this.modalOpen) return;
-    const sens = 0.0022;
+    const zoomScale = this.tvZoomLevel === 2 ? 0.45 : this.tvZoomLevel === 1 ? 0.68 : 1;
+    const sens = 0.0022 * zoomScale;
     this.yaw += e.movementX * sens;
     this.pitch -= e.movementY * sens;
     const maxPitch = 1.52;
@@ -1730,16 +1745,18 @@ export class VoxelEngine {
     this.callbacks.onSeatChange?.(null);
   }
 
-  private sitOnFurniture(uid: string): void {
-    if (this.seated && this.seated.uid === uid) {
+  private sitOnFurniture(uid: string, hitX?: number, hitY?: number, hitZ?: number): void {
+    const pose = this.furnitureManager.getSeatPose(uid, hitX, hitY, hitZ);
+    if (!pose) return;
+    // Clicking the exact same seat stands up; clicking another cushion on the same sofa moves there!
+    if (this.seated && this.seated.seatKey === pose.seatKey) {
       this.standUpFromFurniture();
       return;
     }
-    const pose = this.furnitureManager.getSeatPose(uid);
-    if (!pose) return;
 
     this.seated = {
       uid: pose.uid,
+      seatKey: pose.seatKey,
       furnitureId: pose.furnitureId,
       name: pose.name,
       kind: pose.kind,
@@ -1840,26 +1857,75 @@ export class VoxelEngine {
     this.tvOverlayEl = el;
   }
 
+  public setTvZoomLevel(level: 0 | 1 | 2): void {
+    if (this.tvZoomLevel === level) return;
+    this.tvZoomLevel = level;
+    this.callbacks.onTvZoomChange?.(level);
+  }
+
+  public cycleTvZoom(): void {
+    const next = ((this.tvZoomLevel + 1) % 3) as 0 | 1 | 2;
+    this.tvZoomLevel = next;
+    soundManager.playRemoteClick();
+    this.callbacks.onTvZoomChange?.(next);
+    const label = next === 0 ? 'Zoom: Normal' : next === 1 ? 'Zoom: Médio (1.6x)' : 'Zoom: Próximo (2.4x)';
+    this.callbacks.onToast?.(label);
+  }
+
+  private getTargetZoomFov(): number {
+    if (this.tvZoomLevel === 2) return 0.42;
+    if (this.tvZoomLevel === 1) return 0.64;
+    return BASE_FOV;
+  }
+
+  private isScreenPointOccluded(camPos: Vector3, target: Vector3): boolean {
+    const dx = target.x - camPos.x;
+    const dy = target.y - camPos.y;
+    const dz = target.z - camPos.z;
+    const d = Math.hypot(dx, dy, dz);
+    if (d < 0.25) return false;
+    return this.world.raycast(camPos.x, camPos.y, camPos.z, dx, dy, dz, d - 0.14, true).hit;
+  }
+
   private hideTvOverlay(): void {
     if (this.tvOverlayEl) {
       this.tvOverlayEl.style.opacity = '0';
       this.tvOverlayEl.style.visibility = 'hidden';
+      this.tvOverlayEl.style.clipPath = '';
     }
   }
 
   private updateTvScreenProjection(): void {
-    const active = this.furnitureManager.getActiveYouTubeTv(this.activeTvUid);
-    const nextKey = active ? `${active.uid}:${active.videoId}` : null;
+    const active = this.furnitureManager.getActiveOnScreenTv(this.activeTvUid);
+    const nextKey = active
+      ? `${active.uid}:${active.videoId ?? ''}:${active.channel}:${active.volume}:${active.ledMode}`
+      : null;
     if (nextKey !== this.lastScreenYtKey) {
       this.lastScreenYtKey = nextKey;
-      this.callbacks.onScreenYouTubeChange?.(active);
+      this.callbacks.onScreenYouTubeChange?.(
+        active
+          ? {
+              uid: active.uid,
+              name: active.name,
+              videoId: active.videoId,
+              title: active.title,
+              channel: active.channel,
+              volume: active.volume,
+              hasLed: active.hasLed,
+              ledMode: active.ledMode,
+            }
+          : null
+      );
     }
 
     const el = this.tvOverlayEl;
-    if (!el) return;
-
     if (!active || !this.started || this.modalOpen) {
       this.hideTvOverlay();
+      if (this.lastEffectiveAudioVol !== 0 || this.lastAudioOccluded !== false) {
+        this.lastEffectiveAudioVol = 0;
+        this.lastAudioOccluded = false;
+        this.callbacks.onScreenAudioChange?.(0, false);
+      }
       return;
     }
 
@@ -1875,8 +1941,26 @@ export class VoxelEngine {
     const toCamZ = camPos.z - quad.center.z;
     const dist = Math.hypot(toCamX, toCamY, toCamZ);
     const dotFront = toCamX * quad.normal.x + toCamY * quad.normal.y + toCamZ * quad.normal.z;
+    const centerOccluded = this.isScreenPointOccluded(camPos, quad.center);
 
-    if (dist > 16 || dotFront <= 0.08) {
+    // Realistic spatial distance + direction + wall muffling audio curve
+    let effVol = 0;
+    if (!soundManager.isMuted() && dist < 24) {
+      const distNorm = Math.max(0, Math.min(1, (dist - 2.4) / 21.6));
+      const distFactor = dist <= 2.4 ? 1 : Math.pow(1 - distNorm, 1.85);
+      const facingCos = dist > 0.01 ? dotFront / dist : 1;
+      const dirFactor = facingCos >= 0.15 ? 1 : facingCos >= -0.25 ? 0.78 : 0.48;
+      const wallFactor = centerOccluded ? 0.28 : 1;
+      effVol = Math.max(0, Math.min(100, Math.round(active.volume * distFactor * dirFactor * wallFactor)));
+    }
+    if (effVol !== this.lastEffectiveAudioVol || centerOccluded !== this.lastAudioOccluded) {
+      this.lastEffectiveAudioVol = effVol;
+      this.lastAudioOccluded = centerOccluded;
+      this.callbacks.onScreenAudioChange?.(effVol, centerOccluded);
+    }
+
+    // Visual screen culling: behind TV or too far
+    if (dist > 18 || dotFront <= 0.06) {
       this.hideTvOverlay();
       return;
     }
@@ -1917,6 +2001,70 @@ export class VoxelEngine {
       return;
     }
 
+    // Bilinear screen point helper (u: 0 left -> 1 right, v: 0 top -> 1 bottom)
+    const sampleScreen = (u: number, v: number): Vector3 => {
+      const topX = quad.tl.x + (quad.tr.x - quad.tl.x) * u;
+      const topY = quad.tl.y + (quad.tr.y - quad.tl.y) * u;
+      const topZ = quad.tl.z + (quad.tr.z - quad.tl.z) * u;
+      const botX = quad.bl.x + (quad.br.x - quad.bl.x) * u;
+      const botY = quad.bl.y + (quad.br.y - quad.bl.y) * u;
+      const botZ = quad.bl.z + (quad.br.z - quad.bl.z) * u;
+      return new Vector3(
+        topX + (botX - topX) * v,
+        topY + (botY - topY) * v,
+        topZ + (botZ - topZ) * v
+      );
+    };
+
+    // Fast 5-point occlusion check + accurate edge clip when partially behind a wall
+    const visTL = !this.isScreenPointOccluded(camPos, sampleScreen(0.06, 0.08));
+    const visTR = !this.isScreenPointOccluded(camPos, sampleScreen(0.94, 0.08));
+    const visBR = !this.isScreenPointOccluded(camPos, sampleScreen(0.94, 0.92));
+    const visBL = !this.isScreenPointOccluded(camPos, sampleScreen(0.06, 0.92));
+    const visC = !centerOccluded;
+
+    if (!visTL && !visTR && !visBR && !visBL && !visC) {
+      this.hideTvOverlay();
+      return;
+    }
+
+    let clipCss = '';
+    if (!(visTL && visTR && visBR && visBL && visC)) {
+      // Sample 9 columns x 5 rows to compute tight visible bounding inset (prevents bleeding through walls!)
+      const cols = 9;
+      const rows = 5;
+      let minU = 1;
+      let maxU = 0;
+      let minV = 1;
+      let maxV = 0;
+      let anyVisible = false;
+      for (let r = 0; r < rows; r++) {
+        const v = (r + 0.5) / rows;
+        for (let c = 0; c < cols; c++) {
+          const u = (c + 0.5) / cols;
+          if (!this.isScreenPointOccluded(camPos, sampleScreen(u, v))) {
+            anyVisible = true;
+            if (u < minU) minU = u;
+            if (u > maxU) maxU = u;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+          }
+        }
+      }
+      if (!anyVisible) {
+        this.hideTvOverlay();
+        return;
+      }
+      // Refine left/right/top/bottom slightly inside cell width to keep zero bleed
+      const halfCol = 0.5 / cols;
+      const halfRow = 0.5 / rows;
+      const leftPct = Math.max(0, (minU - halfCol * 0.6) * 100);
+      const rightPct = Math.max(0, (1 - (maxU + halfCol * 0.6)) * 100);
+      const topPct = Math.max(0, (minV - halfRow * 0.6) * 100);
+      const bottomPct = Math.max(0, (1 - (maxV + halfRow * 0.6)) * 100);
+      clipCss = `inset(${topPct.toFixed(1)}% ${rightPct.toFixed(1)}% ${bottomPct.toFixed(1)}% ${leftPct.toFixed(1)}%)`;
+    }
+
     const matrix = computeHomographyMatrix3d(
       640,
       360,
@@ -1930,14 +2078,24 @@ export class VoxelEngine {
       return;
     }
 
+    if (!el) return;
     el.style.visibility = 'visible';
     el.style.opacity = '1';
     el.style.transform = matrix;
+    el.style.clipPath = clipCss;
   }
 
   public setActiveTvYouTube(videoId: string, title: string): void {
     if (!this.activeTvUid) return;
     const st = this.furnitureManager.setTvYouTube(this.activeTvUid, videoId, title);
+    if (!st) return;
+    this.emitTvRemoteState(this.activeTvUid);
+    this.updateTvScreenProjection();
+  }
+
+  public clearActiveTvYouTube(): void {
+    if (!this.activeTvUid) return;
+    const st = this.furnitureManager.clearTvYouTube(this.activeTvUid);
     if (!st) return;
     this.emitTvRemoteState(this.activeTvUid);
     this.updateTvScreenProjection();
@@ -1951,6 +2109,10 @@ export class VoxelEngine {
   }
 
   public closeTvRemote(): void {
+    if (this.tvZoomLevel !== 0) {
+      this.tvZoomLevel = 0;
+      this.callbacks.onTvZoomChange?.(0);
+    }
     if (!this.activeTvUid) return;
     this.activeTvUid = null;
     this.callbacks.onTvRemoteChange?.(null);
@@ -1961,8 +2123,9 @@ export class VoxelEngine {
     const st = this.furnitureManager.toggleTvPower(this.activeTvUid);
     if (!st) return;
     soundManager.playTvPower(st.tvOn);
-    this.callbacks.onToast?.(st.tvOn ? `Smart TV ligada • ${TV_CHANNELS[st.channel]?.name ?? ''}` : 'Smart TV desligada');
+    this.callbacks.onToast?.(st.tvOn ? `Multi · Roku TV ligada` : 'Smart TV desligada');
     this.emitTvRemoteState(this.activeTvUid);
+    this.updateTvScreenProjection();
   }
 
   public selectActiveTvChannel(channel: number): void {
@@ -1985,9 +2148,18 @@ export class VoxelEngine {
     if (!this.activeTvUid) return;
     const st = this.furnitureManager.adjustTvVolume(this.activeTvUid, delta);
     if (!st) return;
-    soundManager.playSelect();
-    this.callbacks.onToast?.(`Volume: ${st.volume}%`);
+    soundManager.playRemoteClick();
     this.emitTvRemoteState(this.activeTvUid);
+    this.updateTvScreenProjection();
+  }
+
+  public setActiveTvVolume(value: number): void {
+    if (!this.activeTvUid) return;
+    const curr = this.furnitureManager.getMediaState(this.activeTvUid);
+    if (!curr) return;
+    this.furnitureManager.adjustTvVolume(this.activeTvUid, value - curr.volume);
+    this.emitTvRemoteState(this.activeTvUid);
+    this.updateTvScreenProjection();
   }
 
   public cycleActiveTvLed(): void {
@@ -2005,7 +2177,7 @@ export class VoxelEngine {
 
     this.swingTimer = 0.7;
     if (def.seat) {
-      this.sitOnFurniture(hit.uid);
+      this.sitOnFurniture(hit.uid, hit.hitX, hit.hitY, hit.hitZ);
       return;
     }
 
@@ -2013,15 +2185,13 @@ export class VoxelEngine {
       this.lastActiveTvDefMap.set(hit.uid, def.id);
       const prev = this.furnitureManager.getMediaState(hit.uid);
       if (this.activeTvUid === hit.uid && prev?.tvOn) {
-        this.toggleActiveTvPower();
+        this.emitTvRemoteState(hit.uid);
+        this.callbacks.onToast?.('Use o controle Roku ao lado (botão vermelho para desligar)');
       } else {
         this.furnitureManager.ensureTvOn(hit.uid);
         this.activeTvUid = hit.uid;
         soundManager.playTvPower(true);
-        const st = this.furnitureManager.getMediaState(hit.uid);
-        this.callbacks.onToast?.(
-          `${def.name} • ${TV_CHANNELS[st?.channel ?? 0]?.name ?? 'Smart Home'}`
-        );
+        this.callbacks.onToast?.(`${def.name} • Multi · Roku TV`);
         this.emitTvRemoteState(hit.uid);
       }
       return;
@@ -3860,7 +4030,8 @@ export class VoxelEngine {
       this.vel.set(0, 0, 0);
       this.onGround = true;
       this.walkBobPhase = 0;
-      this.camera.fov += (BASE_FOV - this.camera.fov) * Math.min(1, dt * 10);
+      const seatedFov = this.getTargetZoomFov();
+      this.camera.fov += (seatedFov - this.camera.fov) * Math.min(1, dt * 10);
       eyePos = new Vector3(this.seated.eyeX, this.seated.eyeY, this.seated.eyeZ);
       this.camera.position.copyFrom(eyePos);
       lookDir = this.getLookDirection();
@@ -3895,8 +4066,14 @@ export class VoxelEngine {
         }
       }
 
-      // Smooth FOV sprint cue
-      const targetFov = sprinting && len > 0 && !this.flyMode ? BASE_FOV + 0.08 : BASE_FOV;
+      // Smooth FOV zoom / sprint cue
+      const zoomFov = this.getTargetZoomFov();
+      const targetFov =
+        this.tvZoomLevel > 0
+          ? zoomFov
+          : sprinting && len > 0 && !this.flyMode
+            ? BASE_FOV + 0.08
+            : BASE_FOV;
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
 
       // Axis-separated AABB collision resolution + smooth stair/ramp auto-step

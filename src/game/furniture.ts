@@ -19,6 +19,15 @@ export type FurnitureSoundKind =
 
 export type FurnitureSeatKind = 'sit' | 'toilet' | 'lie' | 'bath';
 
+export interface FurnitureSeatSpot {
+  /** Local X offset from furniture center (facing +Z, +X is viewer left) */
+  x: number;
+  /** Local Z offset from furniture center (+Z is front) */
+  z: number;
+  /** Optional yaw offset relative to furniture facing yaw */
+  yawOffset?: number;
+}
+
 export interface FurnitureSeatSpec {
   kind: FurnitureSeatKind;
   /** Eye height above furniture base (y = 0 at floor) */
@@ -27,6 +36,10 @@ export interface FurnitureSeatSpec {
   forwardOffset: number;
   /** Button / toast action label */
   label: string;
+  /** Explicit multi-seat cushion offsets so every seat on a sofa is clickable */
+  spots?: FurnitureSeatSpot[];
+  /** When true, clicking anywhere on the sofa/bed clamps to the clicked spot */
+  freeSeat?: boolean;
 }
 
 export interface FurnitureDefinition {
@@ -191,10 +204,20 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [3.59, -0.331, -1.287],
     rawSize: [1.556, 0.644, 0.84],
-    scale: 1.24,
+    scale: 1.44,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
-    seat: { kind: 'sit', eyeOffsetY: 1.02, forwardOffset: 0.12, label: 'Sentado no sofá' },
+    seat: {
+      kind: 'sit',
+      eyeOffsetY: 1.08,
+      forwardOffset: 0.14,
+      label: 'Sentado no sofá',
+      spots: [
+        { x: -0.64, z: 0.14 },
+        { x: 0, z: 0.14 },
+        { x: 0.64, z: 0.14 },
+      ],
+    },
     accentColor: '#d6c3b3',
   },
   {
@@ -204,10 +227,20 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [2.037, -0.263, -1.34],
     rawSize: [1.221, 0.759, 0.737],
-    scale: 1.24,
+    scale: 1.46,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
-    seat: { kind: 'sit', eyeOffsetY: 1.04, forwardOffset: 0.12, label: 'Sentado no sofá' },
+    seat: {
+      kind: 'sit',
+      eyeOffsetY: 1.1,
+      forwardOffset: 0.13,
+      label: 'Sentado no sofá',
+      spots: [
+        { x: -0.48, z: 0.13 },
+        { x: 0, z: 0.13 },
+        { x: 0.48, z: 0.13 },
+      ],
+    },
     accentColor: '#94a3b8',
   },
   {
@@ -217,10 +250,20 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [0.511, -0.304, -1.27],
     rawSize: [1.545, 0.71, 0.837],
-    scale: 1.24,
+    scale: 1.44,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
-    seat: { kind: 'sit', eyeOffsetY: 1.04, forwardOffset: 0.12, label: 'Sentado no sofá' },
+    seat: {
+      kind: 'sit',
+      eyeOffsetY: 1.1,
+      forwardOffset: 0.14,
+      label: 'Sentado no sofá',
+      spots: [
+        { x: -0.62, z: 0.14 },
+        { x: 0, z: 0.14 },
+        { x: 0.62, z: 0.14 },
+      ],
+    },
     accentColor: '#334155',
   },
   {
@@ -230,10 +273,21 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [3.521, -0.267, -2.454],
     rawSize: [1.854, 0.638, 0.896],
-    scale: 1.22,
+    scale: 1.42,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
-    seat: { kind: 'sit', eyeOffsetY: 1.02, forwardOffset: 0.12, label: 'Sentado no sofá' },
+    seat: {
+      kind: 'sit',
+      eyeOffsetY: 1.08,
+      forwardOffset: 0.14,
+      label: 'Sentado no sofá',
+      spots: [
+        { x: -0.82, z: 0.14 },
+        { x: -0.27, z: 0.14 },
+        { x: 0.27, z: 0.14 },
+        { x: 0.82, z: 0.14 },
+      ],
+    },
     accentColor: '#475569',
   },
   {
@@ -243,10 +297,16 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [0.876, -0.11, -3.192],
     rawSize: [3.24, 0.618, 2.56],
-    scale: 1.02,
+    scale: 1.15,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
-    seat: { kind: 'sit', eyeOffsetY: 1.02, forwardOffset: 0.25, label: 'Sentado no sofá' },
+    seat: {
+      kind: 'sit',
+      eyeOffsetY: 1.08,
+      forwardOffset: 0.25,
+      label: 'Sentado no sofá em L',
+      freeSeat: true,
+    },
     accentColor: '#64748b',
   },
   {
@@ -755,7 +815,17 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     scale: 1.24,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
-    seat: { kind: 'sit', eyeOffsetY: 1.06, forwardOffset: 0.10, label: 'Sentado no banco' },
+    seat: {
+      kind: 'sit',
+      eyeOffsetY: 1.08,
+      forwardOffset: 0.1,
+      label: 'Sentado no banco',
+      spots: [
+        { x: -0.6, z: 0.1 },
+        { x: 0, z: 0.1 },
+        { x: 0.6, z: 0.1 },
+      ],
+    },
     accentColor: '#f59e0b',
   },
   {
@@ -948,7 +1018,7 @@ export function getDefaultTownFurniture(): PlacedFurniture[] {
     // CASA 1 — Residência Clássica Tijolo & Creme (x: -10.76..-3.24, z: -20.76..-15.24)
     // Door at (-7, 6, -15) facing +Z
     // =========================================================================
-    { uid: 'def_c1_sofa', furnitureId: 'sofa_beige', x: -10.1, y: F, z: -17.4, yaw: DEG90 },
+    { uid: 'def_c1_sofa', furnitureId: 'sofa_beige', x: -10.02, y: F, z: -17.4, yaw: DEG90 },
     { uid: 'def_c1_pouf', furnitureId: 'pouf_round', x: -8.6, y: F, z: -17.4, yaw: 0 },
     { uid: 'def_c1_pc', furnitureId: 'computer_desk', x: -7.0, y: F, z: -20.1, yaw: 0 },
     { uid: 'def_c1_chair', furnitureId: 'chair_office_beige', x: -7.0, y: F, z: -19.2, yaw: Math.PI },
@@ -960,7 +1030,7 @@ export function getDefaultTownFurniture(): PlacedFurniture[] {
     // CASA 4 — Residência Ardósia & Tijolos (x: 3.24..10.76, z: -20.76..-15.24)
     // Door at (7, 6, -15) facing +Z
     // =========================================================================
-    { uid: 'def_c4_sofa', furnitureId: 'sofa_dark_wide', x: 7.4, y: F, z: -20.0, yaw: 0 },
+    { uid: 'def_c4_sofa', furnitureId: 'sofa_dark_wide', x: 7.4, y: F, z: -19.95, yaw: 0 },
     { uid: 'def_c4_pouf', furnitureId: 'pouf_round', x: 7.4, y: F, z: -18.7, yaw: 0 },
     { uid: 'def_c4_bed', furnitureId: 'bed_coral_double', x: 4.3, y: F, z: -17.4, yaw: DEG90 },
     { uid: 'def_c4_fridge', furnitureId: 'fridge', x: 10.2, y: F, z: -18.7, yaw: -DEG90 },
@@ -977,7 +1047,7 @@ export function getDefaultTownFurniture(): PlacedFurniture[] {
     { uid: 'def_c2_table', furnitureId: 'table_white', x: -17.3, y: F, z: 2.0, yaw: DEG90 },
     { uid: 'def_c2_chair1', furnitureId: 'chair_gray', x: -18.2, y: F, z: 2.0, yaw: DEG90 },
     { uid: 'def_c2_chair2', furnitureId: 'chair_gray', x: -16.4, y: F, z: 2.0, yaw: -DEG90 },
-    { uid: 'def_c2_sofa', furnitureId: 'sofa_gray', x: -20.0, y: F, z: -2.2, yaw: DEG90 },
+    { uid: 'def_c2_sofa', furnitureId: 'sofa_gray', x: -19.95, y: F, z: -2.2, yaw: DEG90 },
     { uid: 'def_c2_rack', furnitureId: 'low_shelf_white', x: -16.0, y: F, z: -2.8, yaw: -DEG90 },
     { uid: 'def_c2_plant', furnitureId: 'potted_plant', x: -16.0, y: F, z: 3.2, yaw: 0 },
     { uid: 'def_c2_lamp', furnitureId: 'lamp_tripod', x: -20.2, y: F, z: -3.7, yaw: 0 },

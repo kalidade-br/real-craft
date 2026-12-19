@@ -6062,7 +6062,8 @@ export class VoxelWorld {
     dx: number,
     dy: number,
     dz: number,
-    maxDistance = 7.5
+    maxDistance = 7.5,
+    skipTransparent = false
   ): RaycastHit {
     const len = Math.hypot(dx, dy, dz);
     if (len < 1e-6) {
@@ -6126,7 +6127,9 @@ export class VoxelWorld {
           }
         } else {
           const def = BLOCKS[st.id];
-          if (st.shape === BlockShape.FULL && !def.specialShape) {
+          if (skipTransparent && def.transparent && def.specialShape !== 'door') {
+            // Allow TV screens to stay visible through glass windows and foliage
+          } else if (st.shape === BlockShape.FULL && !def.specialShape) {
             return {
               hit: true,
               bx,
@@ -6141,50 +6144,51 @@ export class VoxelWorld {
               hitY: oy + ry * dist,
               hitZ: oz + rz * dist,
             };
-          }
-          const subHit = this.intersectRayNonFullBlock(
-            ox, oy, oz, rx, ry, rz,
-            bx, by, bz, st.shape, st.rot, def.specialShape
-          );
-          const adjDoorHit =
-            def.specialShape !== 'door'
-              ? this.intersectAdjacentStretchedDoor(ox, oy, oz, rx, ry, rz, bx, by, bz)
-              : null;
+          } else {
+            const subHit = this.intersectRayNonFullBlock(
+              ox, oy, oz, rx, ry, rz,
+              bx, by, bz, st.shape, st.rot, def.specialShape
+            );
+            const adjDoorHit =
+              def.specialShape !== 'door'
+                ? this.intersectAdjacentStretchedDoor(ox, oy, oz, rx, ry, rz, bx, by, bz)
+                : null;
 
-          if (adjDoorHit && adjDoorHit.t <= maxDistance && (!subHit || adjDoorHit.t < subHit.t)) {
-            const [cnx, cny, cnz] = toCardinalNormal(adjDoorHit.nx, adjDoorHit.ny, adjDoorHit.nz);
-            return {
-              hit: true,
-              bx: adjDoorHit.doorX,
-              by: adjDoorHit.doorY,
-              bz: adjDoorHit.doorZ,
-              nx: cnx,
-              ny: cny,
-              nz: cnz,
-              blockId: adjDoorHit.blockId,
-              distance: adjDoorHit.t,
-              hitX: ox + rx * adjDoorHit.t,
-              hitY: oy + ry * adjDoorHit.t,
-              hitZ: oz + rz * adjDoorHit.t,
-            };
-          }
+            if (adjDoorHit && adjDoorHit.t <= maxDistance && (!subHit || adjDoorHit.t < subHit.t)) {
+              const [cnx, cny, cnz] = toCardinalNormal(adjDoorHit.nx, adjDoorHit.ny, adjDoorHit.nz);
+              return {
+                hit: true,
+                bx: adjDoorHit.doorX,
+                by: adjDoorHit.doorY,
+                bz: adjDoorHit.doorZ,
+                nx: cnx,
+                ny: cny,
+                nz: cnz,
+                blockId: adjDoorHit.blockId,
+                distance: adjDoorHit.t,
+                hitX: ox + rx * adjDoorHit.t,
+                hitY: oy + ry * adjDoorHit.t,
+                hitZ: oz + rz * adjDoorHit.t,
+              };
+            }
 
-          if (subHit && subHit.t <= maxDistance) {
-            const [cnx, cny, cnz] = toCardinalNormal(subHit.nx, subHit.ny, subHit.nz);
-            return {
-              hit: true,
-              bx,
-              by,
-              bz,
-              nx: cnx,
-              ny: cny,
-              nz: cnz,
-              blockId: st.id,
-              distance: subHit.t,
-              hitX: ox + rx * subHit.t,
-              hitY: oy + ry * subHit.t,
-              hitZ: oz + rz * subHit.t,
-            };
+            if (subHit && subHit.t <= maxDistance) {
+              const [cnx, cny, cnz] = toCardinalNormal(subHit.nx, subHit.ny, subHit.nz);
+              return {
+                hit: true,
+                bx,
+                by,
+                bz,
+                nx: cnx,
+                ny: cny,
+                nz: cnz,
+                blockId: st.id,
+                distance: subHit.t,
+                hitX: ox + rx * subHit.t,
+                hitY: oy + ry * subHit.t,
+                hitZ: oz + rz * subHit.t,
+              };
+            }
           }
         }
       }

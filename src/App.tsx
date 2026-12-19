@@ -34,7 +34,9 @@ import { ActiveStation, InteractiveBlockModal } from './components/InteractiveBl
 import { MobileHudControls } from './components/MobileHudControls';
 import { PaintBar, PAINT_PRESETS } from './components/PaintBar';
 import { NibSideMode, RotationMode, ShapeBar } from './components/ShapeBar';
-import { TvRemoteBar } from './components/TvRemoteBar';
+import { RokuRemoteControl } from './components/RokuRemoteControl';
+import { RokuTvScreen, RokuTvScreenHandle } from './components/RokuTvScreen';
+import { IphoneOverlay } from './components/IphoneOverlay';
 import { WiringGameModal } from './components/WiringGameModal';
 import { YouTubeTvModal } from './components/YouTubeTvModal';
 import {
@@ -276,7 +278,12 @@ export default function App() {
   const [youtubeOpen, setYoutubeOpen] = useState(false);
   const [youtubeStartFullscreen, setYoutubeStartFullscreen] = useState(false);
   const [interactWithTv, setInteractWithTv] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [effectiveAudioVol, setEffectiveAudioVol] = useState(60);
+  const [audioOccluded, setAudioOccluded] = useState(false);
+  const [tvZoomLevel, setTvZoomLevel] = useState<0 | 1 | 2>(0);
   const tvOverlayRef = useRef<HTMLDivElement | null>(null);
+  const rokuScreenRef = useRef<RokuTvScreenHandle | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const activeBlockId = hotbar[activeSlot];
@@ -538,6 +545,11 @@ export default function App() {
           setInteractWithTv(false);
         }
       },
+      onScreenAudioChange: (vol, occluded) => {
+        setEffectiveAudioVol(vol);
+        setAudioOccluded(occluded);
+      },
+      onTvZoomChange: (level) => setTvZoomLevel(level),
     });
 
     engineRef.current = engine;
@@ -971,8 +983,8 @@ export default function App() {
     !contextLost &&
     (controlMode === 'mobile' || pointerLocked);
 
-  const shouldRenderScreenYtIframe =
-    Boolean(screenYt && YT_ID_RE.test(screenYt.videoId)) &&
+  const shouldRenderTvScreen =
+    Boolean(screenYt) &&
     started &&
     !youtubeOpen &&
     !paused &&
@@ -993,27 +1005,39 @@ export default function App() {
         aria-label="Mundo 3D estilo Minecraft em Babylon.js"
       />
 
-      {/* 3D Perspective-Projected Real YouTube Screen Overlay */}
+      {/* 3D Perspective-Projected Multi · Roku TV Screen Overlay (occluded by walls!) */}
       <div
         ref={tvOverlayRef}
         className="w-[640px] h-[360px] origin-top-left fixed left-0 top-0 z-[5] bg-black overflow-hidden rounded-[2px]"
         style={{
           opacity: 0,
           visibility: 'hidden',
-          pointerEvents: interactWithTv && shouldRenderScreenYtIframe ? 'auto' : 'none',
+          pointerEvents: interactWithTv && shouldRenderTvScreen ? 'auto' : 'none',
           willChange: 'transform',
         }}
       >
-        {shouldRenderScreenYtIframe && screenYt && (
-          <iframe
-            key={`${screenYt.uid}:${screenYt.videoId}`}
-            src={`https://www.youtube-nocookie.com/embed/${screenYt.videoId}?autoplay=1&rel=0&modestbranding=1`}
-            title={screenYt.title || 'YouTube na TV 3D'}
-            className="w-full h-full border-0 block"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            allowFullScreen
-            referrerPolicy="strict-origin-when-cross-origin"
-            sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+        {shouldRenderTvScreen && screenYt && (
+          <RokuTvScreen
+            ref={rokuScreenRef}
+            tvOn={Boolean(screenYt)}
+            tvVolume={screenYt.volume}
+            effectiveAudioVolume={effectiveAudioVol}
+            audioOccluded={audioOccluded}
+            zoomLevel={tvZoomLevel}
+            hasLed={screenYt.hasLed}
+            ledMode={screenYt.ledMode}
+            activeVideoId={screenYt.videoId && YT_ID_RE.test(screenYt.videoId) ? screenYt.videoId : undefined}
+            activeVideoTitle={screenYt.title}
+            onPlayVideo={(id, title) => engineRef.current?.setActiveTvYouTube(id, title)}
+            onClearVideo={() => engineRef.current?.clearActiveTvYouTube()}
+            onTogglePower={() => engineRef.current?.toggleActiveTvPower()}
+            onAdjustVolume={(d) => engineRef.current?.adjustActiveTvVolume(d)}
+            onCycleLed={() => engineRef.current?.cycleActiveTvLed()}
+            onCycleZoom={() => engineRef.current?.cycleTvZoom()}
+            onCloseRemote={() => {
+              setInteractWithTv(false);
+              engineRef.current?.closeTvRemote();
+            }}
           />
         )}
       </div>
@@ -1180,6 +1204,24 @@ export default function App() {
 
                 <button
                   type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    setPhoneOpen((v) => !v);
+                  }}
+                  aria-label={phoneOpen ? 'Fechar iPhone' : 'Abrir iPhone'}
+                  title={phoneOpen ? 'Fechar iPhone' : 'Abrir iPhone'}
+                  className={`min-w-[40px] h-9 px-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    phoneOpen
+                      ? 'bg-sky-500 text-slate-950 font-semibold border border-sky-300 shadow-inner'
+                      : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  <Smartphone className="w-4 h-4" />
+                  <span className="hidden md:inline">iPhone</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleOpenPause}
                   aria-label="Pausar e Menu"
                   title="Menu e Configurações (ESC)"
@@ -1254,42 +1296,59 @@ export default function App() {
             />
           )}
 
-          {/* Bottom-Center: Seated Bar / TV Remote / Furniture Bar / Block Shape Selector + Hotbar */}
-          <div className="flex flex-col items-center gap-1.5 pb-0.5">
-            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && tvRemote && (
-              <TvRemoteBar
-                remote={tvRemote}
+          {/* Right-Docked Realistic Clickable Roku TV Remote */}
+          {!phoneOpen && !paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && tvRemote && (
+            <div className="fixed right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-30">
+              <RokuRemoteControl
+                tvOn={tvRemote.tvOn}
+                zoomLevel={tvZoomLevel}
                 interactWithTv={interactWithTv}
+                onCommand={(cmd) => {
+                  if (cmd.type === 'power' && !tvRemote.tvOn) {
+                    engineRef.current?.toggleActiveTvPower();
+                    return;
+                  }
+                  if (rokuScreenRef.current) {
+                    rokuScreenRef.current.handleCommand(cmd);
+                  } else if (cmd.type === 'power') {
+                    engineRef.current?.toggleActiveTvPower();
+                  } else if (cmd.type === 'vol') {
+                    engineRef.current?.adjustActiveTvVolume(cmd.delta);
+                  } else if (cmd.type === 'color' && cmd.color === 'green') {
+                    engineRef.current?.cycleTvZoom();
+                  } else if (cmd.type === 'color' && cmd.color === 'yellow') {
+                    engineRef.current?.cycleActiveTvLed();
+                  } else if (cmd.type === 'home' || cmd.type === 'ok' || cmd.type === 'app') {
+                    engineRef.current?.toggleActiveTvPower();
+                  } else if (cmd.type === 'exit') {
+                    setInteractWithTv(false);
+                    engineRef.current?.closeTvRemote();
+                  }
+                }}
+                onCycleZoom={() => engineRef.current?.cycleTvZoom()}
                 onToggleInteractTv={() => setInteractWithTv((v) => !v)}
-                onTogglePower={() => engineRef.current?.toggleActiveTvPower()}
-                onSelectChannel={(ch) => engineRef.current?.selectActiveTvChannel(ch)}
-                onCycleChannel={(dir) => engineRef.current?.cycleActiveTvChannel(dir)}
-                onAdjustVolume={(d) => engineRef.current?.adjustActiveTvVolume(d)}
-                onCycleLed={() => engineRef.current?.cycleActiveTvLed()}
-                onOpenYouTube={() => {
-                  setInteractWithTv(false);
-                  setYoutubeStartFullscreen(false);
-                  if (document.pointerLockElement) {
-                    document.exitPointerLock();
-                  }
-                  engineRef.current?.setModalOpen(true);
-                  setYoutubeOpen(true);
-                }}
-                onOpenYouTubeFullscreen={() => {
-                  setInteractWithTv(false);
-                  setYoutubeStartFullscreen(true);
-                  if (document.pointerLockElement) {
-                    document.exitPointerLock();
-                  }
-                  engineRef.current?.setModalOpen(true);
-                  setYoutubeOpen(true);
-                }}
                 onClose={() => {
                   setInteractWithTv(false);
                   engineRef.current?.closeTvRemote();
                 }}
               />
-            )}
+            </div>
+          )}
+
+          {/* Right-Docked Realistic iPhone with Apple boot, YouTube, Safari Proxy & Emoji Keyboard */}
+          {phoneOpen && !paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && (
+            <IphoneOverlay
+              onClose={() => setPhoneOpen(false)}
+              onCastToTv={(id, title) => {
+                if (!tvRemote && !screenYt) return false;
+                engineRef.current?.setActiveTvYouTube(id, title);
+                return true;
+              }}
+            />
+          )}
+
+          {/* Bottom-Center: Seated Bar / Furniture Bar / Block Shape Selector + Hotbar */}
+          <div className="flex flex-col items-center gap-1.5 pb-0.5">
 
             {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && seatedInfo && (
               <div
