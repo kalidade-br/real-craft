@@ -49,6 +49,7 @@ export const BlockId = {
   ROOF_GENTLE: 47,
   CEILING_LAMP: 48,
   WALL_SWITCH: 49,
+  VENEZIANA_WINDOW_3: 50,
 } as const;
 
 export type BlockIdType = (typeof BlockId)[keyof typeof BlockId];
@@ -976,6 +977,24 @@ export const BLOCKS: Record<BlockIdType, BlockDefinition> = {
       front: TileIndex.SWITCH_PLATE,
     },
   },
+  [BlockId.VENEZIANA_WINDOW_3]: {
+    id: BlockId.VENEZIANA_WINDOW_3,
+    name: 'Janela Veneziana (3 blocos)',
+    category: 'Arquitetura',
+    breakable: true,
+    solid: true,
+    transparent: true,
+    emissive: false,
+    specialShape: 'window',
+    interactive: 'door',
+    soundMaterial: 'stone',
+    particleColor: '#8b939c',
+    faces: {
+      top: TileIndex.IRON_METAL,
+      side: TileIndex.IRON_METAL,
+      bottom: TileIndex.IRON_METAL,
+    },
+  },
 };
 
 export const DEFAULT_HOTBAR: BlockIdType[] = [
@@ -1003,6 +1022,7 @@ export const PLACEABLE_BLOCKS: BlockIdType[] = [
   BlockId.DOOR_MODERN,
   BlockId.DOOR_WHITE,
   BlockId.DOOR_VENEZIANA,
+  BlockId.VENEZIANA_WINDOW_3,
   BlockId.WINDOW_FRAME,
   BlockId.CONCRETE_WHITE,
   BlockId.ROOF_GENTLE,

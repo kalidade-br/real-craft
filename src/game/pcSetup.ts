@@ -10,7 +10,16 @@ import {
   VertexData,
 } from '@babylonjs/core';
 
+import win10WallpaperUrl from '../assets/images/win10_cyan_wallpaper_1797645767890.jpg';
+
 export const PC_SETUP_ID = 'pc_gamer_setup';
+export const PC_SCREEN_LOCAL = {
+  x: 0.02,
+  y: 0.74 + 0.34,
+  z: -0.119,
+  w: 0.67,
+  h: 0.39,
+};
 
 function hexToRgb01(hex: string): [number, number, number] {
   const c = Color3.FromHexString(hex);
@@ -163,74 +172,135 @@ function buildGt710BoxTexture(scene: Scene, name: string): DynamicTexture {
   return tex;
 }
 
+function drawWin10FallbackAndChrome(ctx: CanvasRenderingContext2D, w: number, h: number, drawBg: boolean): void {
+  if (drawBg) {
+    const grad = ctx.createRadialGradient(w * 0.42, h * 0.68, w * 0.04, w * 0.5, h * 0.5, w * 0.75);
+    grad.addColorStop(0, '#5ef2ff');
+    grad.addColorStop(0.45, '#00b8f4');
+    grad.addColorStop(1, '#0078d4');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Classic tilted 4-pane Windows 10 perspective window on the right
+    ctx.save();
+    ctx.fillStyle = 'rgba(210, 252, 255, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(w * 0.62, h * 0.37);
+    ctx.lineTo(w * 0.7, h * 0.35);
+    ctx.lineTo(w * 0.7, h * 0.49);
+    ctx.lineTo(w * 0.62, h * 0.49);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(w * 0.71, h * 0.348);
+    ctx.lineTo(w * 0.81, h * 0.325);
+    ctx.lineTo(w * 0.81, h * 0.49);
+    ctx.lineTo(w * 0.71, h * 0.49);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(w * 0.62, h * 0.505);
+    ctx.lineTo(w * 0.7, h * 0.505);
+    ctx.lineTo(w * 0.7, h * 0.635);
+    ctx.lineTo(w * 0.62, h * 0.62);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(w * 0.71, h * 0.505);
+    ctx.lineTo(w * 0.81, h * 0.505);
+    ctx.lineTo(w * 0.81, h * 0.66);
+    ctx.lineTo(w * 0.71, h * 0.64);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Left desktop icon cluster (mirrors user photo!)
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  for (let r = 0; r < 5; r++) {
+    for (let c = 0; c < 4; c++) {
+      if (r === 4 && c > 2) continue;
+      ctx.fillStyle = c === 0 && r === 0 ? '#facc15' : c === 2 && r === 1 ? '#38bdf8' : 'rgba(241,245,249,0.9)';
+      ctx.fillRect(18 + c * 28, 16 + r * 36, 16, 16);
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.fillRect(16 + c * 28, 35 + r * 36, 20, 3);
+    }
+  }
+
+  // Right desktop icon cluster (mirrors user photo!)
+  for (let r = 0; r < 5; r++) {
+    for (let c = 0; c < 3; c++) {
+      if (r === 4 && c < 2) continue;
+      ctx.fillStyle = r === 1 && c === 0 ? '#e11d48' : r === 0 && c === 1 ? '#f59e0b' : 'rgba(241,245,249,0.9)';
+      ctx.fillRect(w - 98 + c * 30, 16 + r * 36, 16, 16);
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.fillRect(w - 100 + c * 30, 35 + r * 36, 20, 3);
+    }
+  }
+
+  // Authentic Windows 10 dark taskbar
+  const tbH = 26;
+  ctx.fillStyle = 'rgba(12, 16, 24, 0.94)';
+  ctx.fillRect(0, h - tbH, w, tbH);
+  // Start button
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(10, h - tbH + 8, 5, 5);
+  ctx.fillRect(16, h - tbH + 8, 5, 5);
+  ctx.fillRect(10, h - tbH + 14, 5, 5);
+  ctx.fillRect(16, h - tbH + 14, 5, 5);
+  // Search box ("Digite aqui para pesquisar")
+  ctx.fillStyle = 'rgba(241,245,249,0.92)';
+  ctx.fillRect(32, h - tbH + 4, 128, tbH - 8);
+  ctx.fillStyle = '#334155';
+  ctx.font = '9px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Digite aqui para pesquisar', 40, h - 10);
+  // Clock & date on right
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '8px sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('23:09', w - 12, h - 14);
+  ctx.fillText('18/12/2026', w - 12, h - 5);
+}
+
 function buildMonitorWallpaperTexture(scene: Scene, name: string, on: boolean): DynamicTexture {
-  const tex = new DynamicTexture(name, { width: 320, height: 192 }, scene, false);
+  const w = 640;
+  const h = 360;
+  const tex = new DynamicTexture(name, { width: w, height: h }, scene, false);
   const ctx = tex.getContext() as CanvasRenderingContext2D;
   if (!on) {
-    ctx.fillStyle = '#07090d';
-    ctx.fillRect(0, 0, 320, 192);
+    ctx.fillStyle = '#06080c';
+    ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = 'rgba(255,255,255,0.03)';
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.lineTo(180, 0);
-    ctx.lineTo(40, 192);
-    ctx.lineTo(0, 192);
+    ctx.lineTo(w * 0.56, 0);
+    ctx.lineTo(w * 0.14, h);
+    ctx.lineTo(0, h);
     ctx.closePath();
     ctx.fill();
     tex.update();
     return tex;
   }
 
-  // Luminous green stylized desktop wallpaper echoing the photo!
-  const grad = ctx.createRadialGradient(160, 90, 20, 160, 90, 190);
-  grad.addColorStop(0, '#bbf7d0');
-  grad.addColorStop(0.45, '#4ade80');
-  grad.addColorStop(1, '#14532d');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 320, 192);
-
-  // Subtle geometric shards
-  ctx.fillStyle = 'rgba(255,255,255,0.28)';
-  ctx.beginPath();
-  ctx.moveTo(40, 20);
-  ctx.lineTo(140, 60);
-  ctx.lineTo(80, 130);
-  ctx.closePath();
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(210, 18);
-  ctx.lineTo(290, 88);
-  ctx.lineTo(220, 145);
-  ctx.closePath();
-  ctx.fill();
-
-  // Crisp glowing emblem text
-  ctx.fillStyle = '#ffffff';
-  ctx.shadowColor = '#052e16';
-  ctx.shadowBlur = 10;
-  ctx.font = 'bold 28px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('WINDOWS PC', 160, 94);
-  ctx.font = 'bold 12px sans-serif';
-  ctx.fillStyle = '#ecfdf5';
-  ctx.fillText('Clique para usar · kalidade.vercel.app', 160, 118);
-  ctx.shadowBlur = 0;
-
-  // Taskbar strip at bottom
-  ctx.fillStyle = 'rgba(15,23,42,0.88)';
-  ctx.fillRect(0, 174, 320, 18);
-  ctx.fillStyle = '#38bdf8';
-  ctx.fillRect(8, 178, 10, 10);
-  ctx.fillStyle = '#76b900';
-  ctx.fillRect(26, 178, 10, 10);
-  ctx.fillStyle = '#facc15';
-  ctx.fillRect(42, 178, 10, 10);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '9px monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText('GT 710', 310, 186);
-
+  // Paint instant crisp cyan Windows 10 desktop so zero blank frame
+  drawWin10FallbackAndChrome(ctx, w, h, true);
   tex.update();
+
+  // Upgrade with real high-res generated Windows 10 cyan wallpaper once decoded
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    try {
+      ctx.drawImage(img, 0, 0, w, h);
+      drawWin10FallbackAndChrome(ctx, w, h, false);
+      tex.update();
+    } catch {
+      // texture may be disposed before image finishes loading
+    }
+  };
+  img.src = win10WallpaperUrl;
+
   return tex;
 }
 
@@ -400,9 +470,9 @@ export function attachPcInteractiveParts(
   screenMat.specularColor = new Color3(0.15, 0.15, 0.15);
   disposables.push(screenMat);
 
-  const screenPlane = MeshBuilder.CreatePlane(`pc_screen_${uid}`, { width: 0.67, height: 0.39 }, scene);
+  const screenPlane = MeshBuilder.CreatePlane(`pc_screen_${uid}`, { width: PC_SCREEN_LOCAL.w, height: PC_SCREEN_LOCAL.h }, scene);
   screenPlane.parent = parent;
-  screenPlane.position.set(0.02, DESK_Y + 0.34, -0.119);
+  screenPlane.position.set(PC_SCREEN_LOCAL.x, PC_SCREEN_LOCAL.y, PC_SCREEN_LOCAL.z);
   screenPlane.rotation.y = Math.PI; // face +Z toward player standing in front!
   screenPlane.material = screenMat;
   screenPlane.isPickable = true;
@@ -448,10 +518,10 @@ export function attachPcInteractiveParts(
   rightRing.isPickable = false;
   disposables.push(leftRing, rightRing);
 
-  // Subtle ambient monitor/RGB glow light when PC is powered ON
+  // Subtle ambient monitor/RGB glow light (bright cyan like Windows 10!)
   const glowLight = new PointLight(`pc_glow_${uid}`, new Vector3(0.02, DESK_Y + 0.34, 0.22), scene);
   glowLight.parent = parent;
-  glowLight.diffuse = new Color3(0.32, 0.92, 0.56);
+  glowLight.diffuse = new Color3(0.24, 0.82, 1.0);
   glowLight.intensity = 0;
   glowLight.range = 3.2;
   glowLight.setEnabled(false);
@@ -510,19 +580,21 @@ export function renderPcSetupPreviewDataUrl(): string {
   ctx.fillStyle = '#0b0f16';
   ctx.fillRect(20, 17, 16, 5);
 
-  // Center widescreen monitor (glowing green wallpaper!)
+  // Center widescreen monitor (authentic bright cyan Windows 10 wallpaper!)
   ctx.fillStyle = '#090d14';
   ctx.fillRect(50, 20, 56, 32);
-  ctx.fillStyle = '#4ade80';
+  ctx.fillStyle = '#00c4ff';
   ctx.fillRect(53, 23, 50, 26);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillRect(83, 29, 10, 10);
 
-  // Glowing RGB speaker pair under monitor
-  ctx.strokeStyle = '#22c55e';
+  // Glowing RGB speaker pair under monitor (red + cyan just like photo!)
+  ctx.strokeStyle = '#ff2b4a';
   ctx.lineWidth = 2.5;
   ctx.beginPath();
   ctx.arc(70, 54, 4, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.strokeStyle = '#ec4899';
+  ctx.strokeStyle = '#00e5ff';
   ctx.beginPath();
   ctx.arc(86, 54, 4, 0, Math.PI * 2);
   ctx.stroke();

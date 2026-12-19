@@ -37,9 +37,11 @@ import { NibSideMode, RotationMode, ShapeBar } from './components/ShapeBar';
 import { RokuRemoteControl } from './components/RokuRemoteControl';
 import { RokuTvScreen, RokuTvScreenHandle } from './components/RokuTvScreen';
 import { IphoneOverlay } from './components/IphoneOverlay';
-import { PcWindowsModal } from './components/PcWindowsModal';
+import { PcFocusHud } from './components/PcFocusHud';
+import { PcWindowsDesktop, PcWindowsDesktopHandle } from './components/PcWindowsDesktop';
 import { WiringGameModal } from './components/WiringGameModal';
 import { YouTubeTvModal } from './components/YouTubeTvModal';
+import { renderVenezianaBlockPreviewDataUrl } from './game/venezianaWindow';
 import {
   BLOCKS,
   BlockId,
@@ -280,11 +282,20 @@ export default function App() {
   const [youtubeStartFullscreen, setYoutubeStartFullscreen] = useState(false);
   const [interactWithTv, setInteractWithTv] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
-  const [pcModal, setPcModal] = useState<{ uid: string; bootFresh: boolean } | null>(null);
+  const [pcState, setPcState] = useState<{
+    uid: string;
+    focused: boolean;
+    bootFresh: boolean;
+    zoom: 0 | 1 | 2;
+  } | null>(null);
+  const [pcTouchpadOpen, setPcTouchpadOpen] = useState(true);
+  const [pcIframeActive, setPcIframeActive] = useState(false);
   const [effectiveAudioVol, setEffectiveAudioVol] = useState(60);
   const [audioOccluded, setAudioOccluded] = useState(false);
   const [tvZoomLevel, setTvZoomLevel] = useState<0 | 1 | 2>(0);
   const tvOverlayRef = useRef<HTMLDivElement | null>(null);
+  const pcOverlayRef = useRef<HTMLDivElement | null>(null);
+  const pcDesktopRef = useRef<PcWindowsDesktopHandle | null>(null);
   const rokuScreenRef = useRef<RokuTvScreenHandle | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -296,7 +307,10 @@ export default function App() {
   const blockPreviews = useMemo(() => {
     const map: Record<number, string> = {};
     for (const id of PLACEABLE_BLOCKS) {
-      map[id] = getBlockPreviewUrl(id);
+      map[id] =
+        id === BlockId.VENEZIANA_WINDOW_3
+          ? renderVenezianaBlockPreviewDataUrl()
+          : getBlockPreviewUrl(id);
     }
     return map;
   }, []);
@@ -552,15 +566,18 @@ export default function App() {
         setAudioOccluded(occluded);
       },
       onTvZoomChange: (level) => setTvZoomLevel(level),
-      onOpenPc: (uid, bootFresh) => {
-        setPhoneOpen(false);
-        setPcModal({ uid, bootFresh });
-        engineRef.current?.setModalOpen(true);
+      onPcStateChange: (info) => {
+        setPcState(info);
+        if (info?.focused) {
+          setPhoneOpen(false);
+          setInteractWithTv(false);
+        }
       },
     });
 
     engineRef.current = engine;
     engine.registerTvOverlayElement(tvOverlayRef.current);
+    engine.registerPcOverlayElement(pcOverlayRef.current);
     engine.setControlMode(initialPrefs.controlMode);
     engine.setTimeOfDay(initialPrefs.timeOfDay);
     engine.setSculptShape(initialPrefs.sculptShape);
@@ -574,6 +591,7 @@ export default function App() {
 
     return () => {
       engine.registerTvOverlayElement(null);
+      engine.registerPcOverlayElement(null);
       engine.dispose();
       engineRef.current = null;
     };
@@ -967,6 +985,8 @@ export default function App() {
     return PLACEABLE_BLOCKS.filter((id) => BLOCKS[id].category === catalogFilter);
   }, [catalogFilter]);
 
+  const pcFocused = Boolean(pcState?.focused);
+
   const showPauseOverlay =
     (!started ||
       paused ||
@@ -976,7 +996,8 @@ export default function App() {
         !furnitureCatalogOpen &&
         !activeStation &&
         !wiringPrompt &&
-        !youtubeOpen)) &&
+        !youtubeOpen &&
+        !pcFocused)) &&
     !contextLost;
 
   const isActivelyPlaying =
@@ -987,11 +1008,24 @@ export default function App() {
     !activeStation &&
     !wiringPrompt &&
     !youtubeOpen &&
+    !pcFocused &&
     !contextLost &&
     (controlMode === 'mobile' || pointerLocked);
 
   const shouldRenderTvScreen =
     Boolean(screenYt) &&
+    started &&
+    !youtubeOpen &&
+    !paused &&
+    !catalogOpen &&
+    !furnitureCatalogOpen &&
+    !activeStation &&
+    !wiringPrompt &&
+    !pcFocused &&
+    !contextLost;
+
+  const shouldRenderPcScreen =
+    Boolean(pcState) &&
     started &&
     !youtubeOpen &&
     !paused &&
@@ -1046,6 +1080,68 @@ export default function App() {
               engineRef.current?.closeTvRemote();
             }}
           />
+        )}
+      </div>
+
+      {/* 3D Perspective-Projected High-Res Windows 10 PC Screen Overlay (occluded by walls!) */}
+      <div
+        ref={pcOverlayRef}
+        onPointerDown={(e) => {
+          if (pcState?.focused) e.stopPropagation();
+        }}
+        onPointerUp={(e) => {
+          if (pcState?.focused) e.stopPropagation();
+        }}
+        onWheel={(e) => {
+          if (pcState?.focused) e.stopPropagation();
+        }}
+        className={
+          pcState?.focused && pcState.zoom === 2
+            ? 'fixed inset-0 z-[45] bg-black flex items-center justify-center overflow-hidden'
+            : 'w-[1280px] h-[720px] origin-top-left fixed left-0 top-0 z-[6] bg-black overflow-hidden rounded-[2px]'
+        }
+        style={{
+          opacity: 0,
+          visibility: 'hidden',
+          pointerEvents: pcState?.focused && shouldRenderPcScreen ? 'auto' : 'none',
+          willChange: 'transform',
+        }}
+      >
+        {shouldRenderPcScreen && pcState && (
+          <div
+            className="shrink-0 w-[1280px] h-[720px] origin-center"
+            style={
+              pcState.focused && pcState.zoom === 2
+                ? {
+                    transform: `scale(${Math.min(
+                      typeof window !== 'undefined' ? window.innerWidth / 1280 : 1,
+                      typeof window !== 'undefined' ? window.innerHeight / 720 : 1
+                    )})`,
+                  }
+                : undefined
+            }
+          >
+            <PcWindowsDesktop
+              ref={pcDesktopRef}
+              bootFresh={pcState.bootFresh}
+              focused={pcState.focused}
+              showVirtualCursor={controlMode === 'mobile' || pcTouchpadOpen}
+              onRequestInteract={() => engineRef.current?.focusPc(pcState.uid, false)}
+              onAppOpenChange={(active) => setPcIframeActive(active)}
+              onExitFocus={() => {
+                engineRef.current?.exitPcFocus();
+                if (!paused && controlMode === 'pc') {
+                  engineRef.current?.requestLock();
+                }
+              }}
+              onShutdown={() => {
+                engineRef.current?.setPcPowered(pcState.uid, false);
+                if (!paused && controlMode === 'pc') {
+                  engineRef.current?.requestLock();
+                }
+              }}
+            />
+          </div>
         )}
       </div>
 
@@ -1762,25 +1858,28 @@ export default function App() {
         />
       )}
 
-      {/* Functional PC Gamer Windows Desktop Modal (GT 710 + kalidade.vercel.app!) */}
-      {pcModal && (
-        <PcWindowsModal
-          bootFresh={pcModal.bootFresh}
+      {/* Minimal Floating PC Focus Controls & Finger Trackpad */}
+      {pcState?.focused && shouldRenderPcScreen && (
+        <PcFocusHud
+          zoomLevel={pcState.zoom}
+          touchpadOpen={pcTouchpadOpen}
+          isIframeAppActive={pcIframeActive}
+          onToggleTouchpad={() => setPcTouchpadOpen((v) => !v)}
+          onCycleZoom={() => engineRef.current?.cyclePcZoom()}
+          onExitFocus={() => {
+            engineRef.current?.exitPcFocus();
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
           onShutdown={() => {
-            engineRef.current?.setPcPowered(pcModal.uid, false);
-            setPcModal(null);
-            engineRef.current?.setModalOpen(paused);
+            engineRef.current?.setPcPowered(pcState.uid, false);
             if (!paused && controlMode === 'pc') {
               engineRef.current?.requestLock();
             }
           }}
-          onMinimizeToWorld={() => {
-            setPcModal(null);
-            engineRef.current?.setModalOpen(paused);
-            if (!paused && controlMode === 'pc') {
-              engineRef.current?.requestLock();
-            }
-          }}
+          onMoveCursor={(dx, dy) => pcDesktopRef.current?.moveCursorBy(dx, dy)}
+          onClickCursor={(btn) => pcDesktopRef.current?.clickAtCursor(btn)}
         />
       )}
 

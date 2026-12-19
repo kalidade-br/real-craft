@@ -32,6 +32,7 @@ import { FURNITURE_BY_ID, FurnitureSaveData, TV_CHANNELS, TvLedMode } from './fu
 import { FurnitureManager, FurnitureRaycastHit } from './FurnitureManager';
 import { computeHomographyMatrix3d } from './homography';
 import { NOTE_NAMES } from './interactions';
+import { VenezianaWindowManager } from './venezianaWindow';
 import {
   AABB,
   BlockRotation,
@@ -128,6 +129,7 @@ export interface EngineCallbacks {
   onScreenAudioChange?: (effectiveVolume: number, occluded: boolean) => void;
   onTvZoomChange?: (zoomLevel: 0 | 1 | 2) => void;
   onOpenPc?: (uid: string, bootFresh: boolean) => void;
+  onPcStateChange?: (info: { uid: string; focused: boolean; bootFresh: boolean; zoom: 0 | 1 | 2 } | null) => void;
 }
 
 type CombinedTarget =
@@ -251,6 +253,7 @@ export class VoxelEngine {
 
   // 3D Furniture & Decor subsystem
   private furnitureManager: FurnitureManager;
+  private venezianaManager: VenezianaWindowManager;
   private heldFurnitureId: string | null = null;
   private furnitureYaw = 0;
   private furnitureNoteIdx = 0;
@@ -271,6 +274,12 @@ export class VoxelEngine {
   private lastEffectiveAudioVol = -1;
   private lastAudioOccluded = false;
   private tvZoomLevel: 0 | 1 | 2 = 0;
+  private activePcUid: string | null = null;
+  private pcOverlayEl: HTMLDivElement | null = null;
+  private pcFocused = false;
+  private pcZoomLevel: 0 | 1 | 2 = 0;
+  private pcBootFresh = false;
+  private lastEmittedPcKey: string | null = null;
 
   // Virtual Mobile HUD & Touch Mechanics
   private virtualFwd = 0;
@@ -563,6 +572,8 @@ export class VoxelEngine {
       this.callbacks.onFurnitureReady?.(previews, this.furnitureManager.getAllSizes());
     });
     void this.furnitureManager.loadAsync();
+    this.venezianaManager = new VenezianaWindowManager(this.scene);
+    this.venezianaManager.sync(this.world.getVenezianaWindowStates());
 
     this.setTimeOfDay('day');
 
@@ -1710,6 +1721,16 @@ export class VoxelEngine {
       }
     }
 
+    if (this.heldFurnitureId === 'white_tubular_chair') {
+      const snap = this.furnitureManager.findGraniteTableSnap(px, py, pz);
+      if (snap) {
+        px = snap.x;
+        py = snap.y;
+        pz = snap.z;
+        placeYaw = snap.yaw;
+      }
+    }
+
     const box = this.furnitureManager.getPlacementBox(
       this.heldFurnitureId,
       px,
@@ -1873,8 +1894,233 @@ export class VoxelEngine {
     this.callbacks.onToast?.(label);
   }
 
+  public registerPcOverlayElement(el: HTMLDivElement | null): void {
+    this.pcOverlayEl = el;
+  }
+
+  private emitPcState(): void {
+    const active = this.furnitureManager.getActiveOnScreenPc(this.activePcUid);
+    const key = active ? `${active.uid}:${this.pcFocused}:${this.pcBootFresh}:${this.pcZoomLevel}` : null;
+    if (key === this.lastEmittedPcKey) return;
+    this.lastEmittedPcKey = key;
+    this.callbacks.onPcStateChange?.(
+      active
+        ? { uid: active.uid, focused: this.pcFocused, bootFresh: this.pcBootFresh, zoom: this.pcZoomLevel }
+        : null
+    );
+  }
+
+  public focusPc(uid: string, bootFresh: boolean): void {
+    this.activePcUid = uid;
+    this.pcFocused = true;
+    this.pcBootFresh = bootFresh;
+    this.pcZoomLevel = 0;
+    this.vel.set(0, 0, 0);
+    this.keys.clear();
+    this.virtualFwd = 0;
+    this.virtualStrafe = 0;
+    this.virtualJump = false;
+    this.virtualDescend = false;
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock?.();
+    }
+    this.handMesh.setEnabled(false);
+    this.targetBox.setEnabled(false);
+    this.emitPcState();
+    this.updatePcScreenProjection();
+  }
+
+  public exitPcFocus(): void {
+    if (!this.pcFocused) return;
+    this.pcFocused = false;
+    this.pcBootFresh = false;
+    this.pcZoomLevel = 0;
+    this.handMesh.setEnabled(this.started && !this.modalOpen);
+    this.emitPcState();
+  }
+
+  public setPcZoomLevel(level: 0 | 1 | 2): void {
+    if (this.pcZoomLevel === level) return;
+    this.pcZoomLevel = level;
+    soundManager.playRemoteClick();
+    this.emitPcState();
+  }
+
+  public cyclePcZoom(): void {
+    const next = ((this.pcZoomLevel + 1) % 3) as 0 | 1 | 2;
+    this.setPcZoomLevel(next);
+  }
+
   public setPcPowered(uid: string, on: boolean): void {
     this.furnitureManager.setPcPowered(uid, on);
+    if (on) {
+      this.activePcUid = uid;
+      this.pcBootFresh = true;
+    } else if (this.activePcUid === uid) {
+      this.pcFocused = false;
+      this.pcBootFresh = false;
+      this.pcZoomLevel = 0;
+      this.activePcUid = null;
+      this.handMesh.setEnabled(this.started && !this.modalOpen);
+    }
+    this.emitPcState();
+    this.updatePcScreenProjection();
+  }
+
+  private hidePcOverlay(): void {
+    if (this.pcOverlayEl) {
+      this.pcOverlayEl.style.opacity = '0';
+      this.pcOverlayEl.style.visibility = 'hidden';
+      this.pcOverlayEl.style.clipPath = '';
+    }
+  }
+
+  private updatePcScreenProjection(): void {
+    const active = this.furnitureManager.getActiveOnScreenPc(this.activePcUid);
+    if (active && this.activePcUid !== active.uid) {
+      this.activePcUid = active.uid;
+    }
+    this.emitPcState();
+
+    const el = this.pcOverlayEl;
+    if (!active || !this.started || this.modalOpen) {
+      this.hidePcOverlay();
+      return;
+    }
+
+    // When fullscreen flat zoom (level 2) is active, CSS handles flat positioning directly
+    if (this.pcFocused && this.pcZoomLevel === 2) {
+      if (el) {
+        el.style.visibility = 'visible';
+        el.style.opacity = '1';
+        el.style.clipPath = '';
+        el.style.transform = '';
+      }
+      return;
+    }
+
+    const quad = this.furnitureManager.getPcScreenWorldQuad(active.uid);
+    if (!quad) {
+      this.hidePcOverlay();
+      return;
+    }
+
+    const camPos = this.camera.position;
+    const toCamX = camPos.x - quad.center.x;
+    const toCamY = camPos.y - quad.center.y;
+    const toCamZ = camPos.z - quad.center.z;
+    const dist = Math.hypot(toCamX, toCamY, toCamZ);
+    const dotFront = toCamX * quad.normal.x + toCamY * quad.normal.y + toCamZ * quad.normal.z;
+
+    if (dist > 14 || dotFront <= 0.04) {
+      this.hidePcOverlay();
+      return;
+    }
+
+    const cw = this.canvas.clientWidth;
+    const ch = this.canvas.clientHeight;
+    if (cw <= 0 || ch <= 0) {
+      this.hidePcOverlay();
+      return;
+    }
+
+    const vp = new Viewport(0, 0, cw, ch);
+    const viewProj = this.camera.getViewMatrix().multiply(this.camera.getProjectionMatrix());
+    const ident = Matrix.Identity();
+
+    const pTL = Vector3.Project(quad.tl, ident, viewProj, vp);
+    const pTR = Vector3.Project(quad.tr, ident, viewProj, vp);
+    const pBR = Vector3.Project(quad.br, ident, viewProj, vp);
+    const pBL = Vector3.Project(quad.bl, ident, viewProj, vp);
+
+    if (
+      pTL.z < 0 || pTL.z > 1 ||
+      pTR.z < 0 || pTR.z > 1 ||
+      pBR.z < 0 || pBR.z > 1 ||
+      pBL.z < 0 || pBL.z > 1
+    ) {
+      this.hidePcOverlay();
+      return;
+    }
+
+    const minX = Math.min(pTL.x, pTR.x, pBR.x, pBL.x);
+    const maxX = Math.max(pTL.x, pTR.x, pBR.x, pBL.x);
+    const minY = Math.min(pTL.y, pTR.y, pBR.y, pBL.y);
+    const maxY = Math.max(pTL.y, pTR.y, pBR.y, pBL.y);
+    if (maxX < 0 || minX > cw || maxY < 0 || minY > ch) {
+      this.hidePcOverlay();
+      return;
+    }
+
+    let clipCss = '';
+    if (!this.pcFocused) {
+      const sampleScreen = (u: number, v: number): Vector3 => {
+        const topX = quad.tl.x + (quad.tr.x - quad.tl.x) * u;
+        const topY = quad.tl.y + (quad.tr.y - quad.tl.y) * u;
+        const topZ = quad.tl.z + (quad.tr.z - quad.tl.z) * u;
+        const botX = quad.bl.x + (quad.br.x - quad.bl.x) * u;
+        const botY = quad.bl.y + (quad.br.y - quad.bl.y) * u;
+        const botZ = quad.bl.z + (quad.br.z - quad.bl.z) * u;
+        return new Vector3(
+          topX + (botX - topX) * v,
+          topY + (botY - topY) * v,
+          topZ + (botZ - topZ) * v
+        );
+      };
+      const visTL = !this.isScreenPointOccluded(camPos, sampleScreen(0.06, 0.08));
+      const visTR = !this.isScreenPointOccluded(camPos, sampleScreen(0.94, 0.08));
+      const visBR = !this.isScreenPointOccluded(camPos, sampleScreen(0.94, 0.92));
+      const visBL = !this.isScreenPointOccluded(camPos, sampleScreen(0.06, 0.92));
+      const visC = !this.isScreenPointOccluded(camPos, quad.center);
+      if (!visTL && !visTR && !visBR && !visBL && !visC) {
+        this.hidePcOverlay();
+        return;
+      }
+      if (!(visTL && visTR && visBR && visBL && visC)) {
+        const cols = 7;
+        const rows = 5;
+        let minU = 1, maxU = 0, minV = 1, maxV = 0;
+        let anyVisible = false;
+        for (let r = 0; r < rows; r++) {
+          const v = (r + 0.5) / rows;
+          for (let c = 0; c < cols; c++) {
+            const u = (c + 0.5) / cols;
+            if (!this.isScreenPointOccluded(camPos, sampleScreen(u, v))) {
+              anyVisible = true;
+              if (u < minU) minU = u;
+              if (u > maxU) maxU = u;
+              if (v < minV) minV = v;
+              if (v > maxV) maxV = v;
+            }
+          }
+        }
+        if (!anyVisible) {
+          this.hidePcOverlay();
+          return;
+        }
+        const halfCol = 0.5 / cols;
+        const halfRow = 0.5 / rows;
+        clipCss = `inset(${Math.max(0, (minV - halfRow * 0.6) * 100).toFixed(1)}% ${Math.max(0, (1 - (maxU + halfCol * 0.6)) * 100).toFixed(1)}% ${Math.max(0, (1 - (maxV + halfRow * 0.6)) * 100).toFixed(1)}% ${Math.max(0, (minU - halfCol * 0.6) * 100).toFixed(1)}%)`;
+      }
+    }
+
+    const matrix = computeHomographyMatrix3d(
+      1280,
+      720,
+      [pTL.x, pTL.y],
+      [pTR.x, pTR.y],
+      [pBR.x, pBR.y],
+      [pBL.x, pBL.y]
+    );
+    if (!matrix || !el) {
+      this.hidePcOverlay();
+      return;
+    }
+
+    el.style.visibility = 'visible';
+    el.style.opacity = '1';
+    el.style.transform = matrix;
+    el.style.clipPath = clipCss;
   }
 
   private getTargetZoomFov(): number {
@@ -2250,11 +2496,11 @@ export class VoxelEngine {
       if (!wasOn) {
         this.furnitureManager.setPcPowered(hit.uid, true);
         soundManager.playTvPower(true);
-        this.callbacks.onToast?.('Ligando PC Gamer • RGB ON!');
+        this.callbacks.onToast?.('Ligando PC Gamer • Windows 10 + RGB ON!');
       } else {
         soundManager.playSelect();
       }
-      this.callbacks.onOpenPc?.(hit.uid, !wasOn);
+      this.focusPc(hit.uid, !wasOn);
     } else if (def.interactiveKind === 'appliance') {
       soundManager.playApplianceBeep();
       const applianceMsg: Record<string, string> = {
@@ -2474,8 +2720,12 @@ export class VoxelEngine {
       return true;
     }
 
-    // Rotate Window frame cleanly
+    // Rotate Window frame cleanly (3-block Veneziana explains it adapts to wall hole)
     if (def.specialShape === 'window') {
+      if (blockId === BlockId.VENEZIANA_WINDOW_3) {
+        this.callbacks.onToast?.('A Janela Veneziana 3 blocos já se alinha automaticamente à parede.');
+        return true;
+      }
       const nextRot = ((curRot + 1) % 4) as BlockRotation;
       if (this.world.setBlockMetaAndUpdate(bx, by, bz, packMeta(curShape, nextRot, false, false))) {
         this.swingTimer = 1.0;
@@ -2636,6 +2886,23 @@ export class VoxelEngine {
       }
 
       case 'door': {
+        // 3-block Gray Louvered Veneziana Window: middle FIXED, left & right wings OPEN independently!
+        if (blockId === BlockId.VENEZIANA_WINDOW_3) {
+          const metaVal = this.world.getBlockMeta(bx, by, bz);
+          const { shape, rot, open, topHalf } = unpackMeta(metaVal);
+          if (!topHalf) {
+            soundManager.playClick();
+            this.callbacks.onToast?.('Folha do meio é fixa! Clique na esquerda ou direita para abrir.');
+            return true;
+          }
+          const nextOpen = !open;
+          this.world.setBlockMetaAndUpdate(bx, by, bz, packMeta(shape, rot, nextOpen, true));
+          this.venezianaManager.sync(this.world.getVenezianaWindowStates());
+          soundManager.playDoor(nextOpen);
+          this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+          this.callbacks.onToast?.(nextOpen ? 'Folha da janela aberta' : 'Folha da janela fechada');
+          return true;
+        }
         if (
           blockId === BlockId.DOOR_VENEZIANA &&
           hit.hitX !== undefined &&
@@ -2864,6 +3131,8 @@ export class VoxelEngine {
 
     const isDoor = BLOCKS[blockId].specialShape === 'door';
     const doorMeta = isDoor ? unpackMeta(this.world.getBlockMeta(bx, by, bz)) : null;
+    const isVen3 = blockId === BlockId.VENEZIANA_WINDOW_3;
+    const venMeta = isVen3 ? unpackMeta(this.world.getBlockMeta(bx, by, bz)) : null;
 
     if (this.world.setBlockAndUpdate(bx, by, bz, BlockId.AIR)) {
       if (isDoor && doorMeta) {
@@ -2871,6 +3140,36 @@ export class VoxelEngine {
         if (this.world.getBlock(bx, partnerY, bz) === blockId) {
           this.world.setBlockAndUpdate(bx, partnerY, bz, BlockId.AIR);
         }
+      }
+      if (isVen3 && venMeta) {
+        const [dxL, , dzL] = rotateLocalDir(-1, 0, 0, venMeta.rot);
+        const sdx = Math.round(dxL);
+        const sdz = Math.round(dzL);
+        let cx = bx;
+        let cz = bz;
+        if (venMeta.topHalf) {
+          if (
+            this.world.getBlock(bx + sdx, by, bz + sdz) === BlockId.VENEZIANA_WINDOW_3 &&
+            !unpackMeta(this.world.getBlockMeta(bx + sdx, by, bz + sdz)).topHalf
+          ) {
+            cx = bx + sdx;
+            cz = bz + sdz;
+          } else if (
+            this.world.getBlock(bx - sdx, by, bz - sdz) === BlockId.VENEZIANA_WINDOW_3 &&
+            !unpackMeta(this.world.getBlockMeta(bx - sdx, by, bz - sdz)).topHalf
+          ) {
+            cx = bx - sdx;
+            cz = bz - sdz;
+          }
+        }
+        for (const step of [-1, 0, 1]) {
+          const px = cx + sdx * step;
+          const pz = cz + sdz * step;
+          if (this.world.getBlock(px, by, pz) === BlockId.VENEZIANA_WINDOW_3) {
+            this.world.setBlockAndUpdate(px, by, pz, BlockId.AIR);
+          }
+        }
+        this.venezianaManager.sync(this.world.getVenezianaWindowStates());
       }
       if (blockId === BlockId.WALL_SWITCH) {
         const sKey = makeBlockKey(bx, by, bz);
@@ -3431,6 +3730,49 @@ export class VoxelEngine {
 
     // Special Window placement (auto-aligned to adjacent thin or full walls)
     if (def.specialShape === 'window') {
+      if (this.selectedBlock === BlockId.VENEZIANA_WINDOW_3) {
+        const inferredRot = this.inferWallOpeningRotation(tx, ty, tz, yawToRotation(this.yaw));
+        const tryRots: BlockRotation[] = [inferredRot, ((inferredRot + 1) % 4) as BlockRotation];
+        let chosenRot: BlockRotation | null = null;
+        for (const r of tryRots) {
+          const [dxL, , dzL] = rotateLocalDir(-1, 0, 0, r);
+          const sdx = Math.round(dxL);
+          const sdz = Math.round(dzL);
+          if (
+            this.world.getBlock(tx - sdx, ty, tz - sdz) === BlockId.AIR &&
+            this.world.getBlock(tx, ty, tz) === BlockId.AIR &&
+            this.world.getBlock(tx + sdx, ty, tz + sdz) === BlockId.AIR
+          ) {
+            chosenRot = r;
+            break;
+          }
+        }
+        if (chosenRot === null) {
+          soundManager.playWireError();
+          this.callbacks.onToast?.('Quebre 3 blocos na parede e coloque no bloco do meio!');
+          return;
+        }
+        const [dxL, , dzL] = rotateLocalDir(-1, 0, 0, chosenRot);
+        const sdx = Math.round(dxL);
+        const sdz = Math.round(dzL);
+        if (
+          this.isOverlappingPlayer(tx - sdx, ty, tz - sdz, 1) ||
+          this.isOverlappingPlayer(tx, ty, tz, 1) ||
+          this.isOverlappingPlayer(tx + sdx, ty, tz + sdz, 1)
+        ) {
+          return;
+        }
+        // Center (fixed!), Left wing (topHalf=true), Right wing (topHalf=true)
+        this.world.setBlockAndUpdate(tx - sdx, ty, tz - sdz, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, chosenRot, false, true));
+        this.world.setBlockAndUpdate(tx, ty, tz, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, chosenRot, false, false));
+        this.world.setBlockAndUpdate(tx + sdx, ty, tz + sdz, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, chosenRot, false, true));
+        this.venezianaManager.sync(this.world.getVenezianaWindowStates());
+        this.swingTimer = 1.0;
+        soundManager.playPlace(this.selectedBlock);
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+        this.callbacks.onToast?.('Janela Veneziana (3 blocos) instalada! Clique nas folhas laterais para abrir.');
+        return;
+      }
       if (this.isOverlappingPlayer(tx, ty, tz, 1)) return;
       const rot = this.inferWallOpeningRotation(tx, ty, tz, yawToRotation(this.yaw));
       const metaVal = packMeta(BlockShape.FULL, rot);
@@ -4015,6 +4357,33 @@ export class VoxelEngine {
   }
 
   private updatePlayer(dt: number): void {
+    if (this.pcFocused && this.activePcUid) {
+      const cw = Math.max(1, this.canvas.clientWidth);
+      const ch = Math.max(1, this.canvas.clientHeight);
+      const targetFov = this.pcZoomLevel === 1 ? 0.72 : BASE_FOV;
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
+      const pose = this.furnitureManager.getPcFocusPose(
+        this.activePcUid,
+        cw / ch,
+        this.camera.fov,
+        this.pcZoomLevel === 1
+      );
+      if (!pose) {
+        this.exitPcFocus();
+      } else {
+        const lerpAmt = Math.min(1, dt * 9);
+        this.camera.position.x += (pose.eyePos.x - this.camera.position.x) * lerpAmt;
+        this.camera.position.y += (pose.eyePos.y - this.camera.position.y) * lerpAmt;
+        this.camera.position.z += (pose.eyePos.z - this.camera.position.z) * lerpAmt;
+        this.camera.setTarget(pose.targetPos);
+        this.handMesh.setEnabled(false);
+        this.targetBox.setEnabled(false);
+        this.crackBox.setEnabled(false);
+        this.furnitureManager.hideGhost();
+        return;
+      }
+    }
+
     const canAcceptInput = this.pointerLocked || (this.controlMode === 'mobile' && !this.modalOpen);
 
     // Movement input (Keyboard + Mobile Virtual D-Pad)
@@ -4404,6 +4773,7 @@ export class VoxelEngine {
     this.updateParticles(dt);
     this.updateActiveTnts(dt);
     this.furnitureManager.updateAnimations(dt);
+    this.venezianaManager.update(dt);
 
     if (!this.started) {
       // Gentle scenic orbit camera around current position on start screen
@@ -4422,12 +4792,14 @@ export class VoxelEngine {
 
     this.updatePlayer(dt);
     this.updateTvScreenProjection();
+    this.updatePcScreenProjection();
     this.grassMat.setVector3('cameraPos', this.camera.position);
 
     this.lampSyncThrottle += dt;
     if (this.shadowCastersDirty || this.lampSyncThrottle >= 0.8) {
       this.lampSyncThrottle = 0;
       this.syncLampLights(false);
+      this.venezianaManager.sync(this.world.getVenezianaWindowStates());
     }
   }
 
@@ -4460,6 +4832,7 @@ export class VoxelEngine {
     this.lampGlowMat?.dispose();
     this.lampGlowMat = null;
     this.furnitureManager.dispose();
+    this.venezianaManager.dispose();
     this.world.dispose();
     this.scene.dispose();
     this.engine.dispose();

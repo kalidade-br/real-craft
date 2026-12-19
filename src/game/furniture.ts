@@ -1034,6 +1034,33 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     accentColor: '#4ade80',
     isProcedural: true,
   },
+  {
+    id: 'granite_dining_table',
+    meshIndex: -1,
+    name: 'Mesa de Granito Cinza',
+    category: 'Mesas & Cadeiras',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.9, 0.75, 0.9],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#9ca3af',
+    isProcedural: true,
+  },
+  {
+    id: 'white_tubular_chair',
+    meshIndex: -1,
+    name: 'Cadeira Tubular Branca (Xadrez)',
+    category: 'Mesas & Cadeiras',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.42, 0.89, 0.44],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.05, forwardOffset: 0.08, label: 'Sentado na cadeira' },
+    accentColor: '#e5e7eb',
+    isProcedural: true,
+  },
 ];
 
 export const FURNITURE_BY_ID: Record<string, FurnitureDefinition> = Object.fromEntries(

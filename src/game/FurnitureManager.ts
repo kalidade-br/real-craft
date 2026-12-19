@@ -57,10 +57,25 @@ import {
   attachPcInteractiveParts,
   buildPcSetupCarcassMesh,
   buildPcSetupTemplateMesh,
+  PC_SCREEN_LOCAL,
   PC_SETUP_ID,
   PcInteractiveHandle,
   renderPcSetupPreviewDataUrl,
 } from './pcSetup';
+import {
+  attachGraniteTableParts,
+  attachWhiteChairParts,
+  buildGraniteTableCarcassMesh,
+  buildGraniteTableTemplateMesh,
+  buildWhiteChairCarcassMesh,
+  buildWhiteChairTemplateMesh,
+  CHAIR_SNAP_DISTANCE,
+  GRANITE_TABLE_ID,
+  renderGraniteTablePreviewDataUrl,
+  renderWhiteChairPreviewDataUrl,
+  StaticSubMeshHandle,
+  WHITE_CHAIR_ID,
+} from './graniteDiningSet';
 import { AABB } from './shapes';
 
 export interface FurnitureTemplate {
@@ -97,6 +112,7 @@ interface ActiveFurnitureInstance {
   kitchenRig?: KitchenInteractiveHandle;
   stoveRig?: StoveInteractiveHandle;
   pcRig?: PcInteractiveHandle;
+  staticRig?: StaticSubMeshHandle;
 }
 
 function linearToSrgbChannel(c: number): number {
@@ -332,6 +348,8 @@ export class FurnitureManager {
   private kitchenCarcassMesh: Mesh | null = null;
   private stoveCarcassMesh: Mesh | null = null;
   private pcCarcassMesh: Mesh | null = null;
+  private graniteTableCarcassMesh: Mesh | null = null;
+  private whiteChairCarcassMesh: Mesh | null = null;
   private onReadyCallback?: (previews: Record<string, string>) => void;
 
   constructor(scene: Scene, onReady?: (previews: Record<string, string>) => void) {
@@ -610,6 +628,48 @@ export class FurnitureManager {
           });
           continue;
         }
+        if (def.id === GRANITE_TABLE_ID) {
+          const fullMesh = buildGraniteTableTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildGraniteTableCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.graniteTableCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderGraniteTablePreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (def.id === WHITE_CHAIR_ID) {
+          const fullMesh = buildWhiteChairTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildWhiteChairCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.whiteChairCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderWhiteChairPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -668,6 +728,7 @@ export class FurnitureManager {
       inst.kitchenRig?.dispose();
       inst.stoveRig?.dispose();
       inst.pcRig?.dispose();
+      inst.staticRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -746,6 +807,7 @@ export class FurnitureManager {
     let kitchenRig: KitchenInteractiveHandle | undefined;
     let stoveRig: StoveInteractiveHandle | undefined;
     let pcRig: PcInteractiveHandle | undefined;
+    let staticRig: StaticSubMeshHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -788,6 +850,26 @@ export class FurnitureManager {
       cloned.setEnabled(true);
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
       pcRig = attachPcInteractiveParts(cloned, this.scene, item.uid, item.furnitureId);
+      mesh = cloned;
+    } else if (item.furnitureId === GRANITE_TABLE_ID && this.graniteTableCarcassMesh) {
+      const cloned = this.graniteTableCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      staticRig = attachGraniteTableParts(cloned, this.scene, item.uid, item.furnitureId);
+      mesh = cloned;
+    } else if (item.furnitureId === WHITE_CHAIR_ID && this.whiteChairCarcassMesh) {
+      const cloned = this.whiteChairCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      staticRig = attachWhiteChairParts(cloned, this.scene, item.uid, item.furnitureId);
       mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
@@ -838,6 +920,7 @@ export class FurnitureManager {
       kitchenRig,
       stoveRig,
       pcRig,
+      staticRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1044,7 +1127,7 @@ export class FurnitureManager {
 
       const pc = inst.pcRig;
       if (pc && pc.poweredOn) {
-        pc.rgbPhase += dt * 1.45;
+        pc.rgbPhase += dt * 0.35;
         const hueToColor = (h: number): Color3 => {
           const x = ((h % 1) + 1) % 1;
           const r = Math.max(0, Math.min(1, Math.abs(x * 6 - 3) - 1));
@@ -1053,7 +1136,7 @@ export class FurnitureManager {
           return new Color3(r, g, b);
         };
         pc.rgbLeftMat.emissiveColor = hueToColor(pc.rgbPhase);
-        pc.rgbRightMat.emissiveColor = hueToColor(pc.rgbPhase + 0.35);
+        pc.rgbRightMat.emissiveColor = hueToColor(pc.rgbPhase + 0.48);
       }
     }
   }
@@ -1067,11 +1150,14 @@ export class FurnitureManager {
     if (!pc) return;
     pc.poweredOn = on;
     if (on) {
+      pc.rgbPhase = 0.0; // Start vivid RED (left) & CYAN (right) like user photo!
+      pc.rgbLeftMat.emissiveColor = new Color3(1.0, 0.12, 0.24);
+      pc.rgbRightMat.emissiveColor = new Color3(0.0, 0.92, 1.0);
       pc.screenMat.diffuseTexture = pc.screenOnTex;
-      pc.screenMat.emissiveColor = new Color3(0.55, 0.72, 0.58);
+      pc.screenMat.emissiveColor = new Color3(0.55, 0.82, 0.95);
       pc.towerLedMat.emissiveColor = new Color3(0.15, 0.78, 1.0);
       pc.glowLight.setEnabled(true);
-      pc.glowLight.intensity = 1.25;
+      pc.glowLight.intensity = 1.35;
     } else {
       pc.screenMat.diffuseTexture = pc.screenOffTex;
       pc.screenMat.emissiveColor = new Color3(0.04, 0.04, 0.04);
@@ -1081,6 +1167,120 @@ export class FurnitureManager {
       pc.glowLight.intensity = 0;
       pc.glowLight.setEnabled(false);
     }
+  }
+
+  public getPcScreenWorldQuad(uid: string): {
+    tl: Vector3;
+    tr: Vector3;
+    br: Vector3;
+    bl: Vector3;
+    center: Vector3;
+    normal: Vector3;
+  } | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.pcRig) return null;
+    const hw = PC_SCREEN_LOCAL.w * 0.5;
+    const hh = PC_SCREEN_LOCAL.h * 0.5;
+    const zFront = PC_SCREEN_LOCAL.z + 0.005;
+    const yaw = inst.data.yaw;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+
+    const toWorld = (lx: number, ly: number, lz: number): Vector3 =>
+      new Vector3(
+        inst.data.x + lx * cos + lz * sin,
+        inst.data.y + ly,
+        inst.data.z - lx * sin + lz * cos
+      );
+
+    // Standing in front at +Z looking toward -Z: viewer LEFT is +X, viewer RIGHT is -X
+    const tl = toWorld(PC_SCREEN_LOCAL.x + hw, PC_SCREEN_LOCAL.y + hh, zFront);
+    const tr = toWorld(PC_SCREEN_LOCAL.x - hw, PC_SCREEN_LOCAL.y + hh, zFront);
+    const br = toWorld(PC_SCREEN_LOCAL.x - hw, PC_SCREEN_LOCAL.y - hh, zFront);
+    const bl = toWorld(PC_SCREEN_LOCAL.x + hw, PC_SCREEN_LOCAL.y - hh, zFront);
+    const center = toWorld(PC_SCREEN_LOCAL.x, PC_SCREEN_LOCAL.y, zFront);
+    const normal = new Vector3(sin, 0, cos);
+    return { tl, tr, br, bl, center, normal };
+  }
+
+  public getPcFocusPose(uid: string, aspect: number, vFovRad: number, closeZoom = false): {
+    eyePos: Vector3;
+    targetPos: Vector3;
+  } | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.pcRig) return null;
+    const yaw = inst.data.yaw;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const toWorld = (lx: number, ly: number, lz: number): Vector3 =>
+      new Vector3(
+        inst.data.x + lx * cos + lz * sin,
+        inst.data.y + ly,
+        inst.data.z - lx * sin + lz * cos
+      );
+
+    const tanHalfV = Math.tan(vFovRad * 0.5);
+    const tanHalfH = tanHalfV * Math.max(0.45, aspect);
+    // Fit width of monitor cleanly (and leave room for the glowing RGB speakers below when not zoomed!)
+    const padW = closeZoom ? 1.06 : 1.24;
+    const padH = closeZoom ? 1.08 : 1.48;
+    const distW = (PC_SCREEN_LOCAL.w * 0.5 * padW) / tanHalfH;
+    const distH = (PC_SCREEN_LOCAL.h * 0.5 * padH) / tanHalfV;
+    const dist = Math.max(0.42, Math.min(2.1, Math.max(distW, distH)));
+    const targetY = closeZoom ? PC_SCREEN_LOCAL.y : PC_SCREEN_LOCAL.y - 0.045;
+    const eyeY = closeZoom ? PC_SCREEN_LOCAL.y : PC_SCREEN_LOCAL.y - 0.025;
+    return {
+      eyePos: toWorld(PC_SCREEN_LOCAL.x, eyeY, PC_SCREEN_LOCAL.z + dist),
+      targetPos: toWorld(PC_SCREEN_LOCAL.x, targetY, PC_SCREEN_LOCAL.z),
+    };
+  }
+
+  public getActiveOnScreenPc(preferredUid: string | null): { uid: string } | null {
+    if (preferredUid) {
+      const p = this.instances.get(preferredUid);
+      if (p?.pcRig?.poweredOn) return { uid: preferredUid };
+    }
+    for (const [uid, inst] of this.instances) {
+      if (inst.pcRig?.poweredOn) return { uid };
+    }
+    return null;
+  }
+
+  /** Snaps a white tubular chair cleanly under the closest of the 4 sides of a nearby granite dining table */
+  public findGraniteTableSnap(
+    wx: number,
+    wy: number,
+    wz: number
+  ): { x: number; y: number; z: number; yaw: number } | null {
+    let best: { x: number; y: number; z: number; yaw: number; dist: number } | null = null;
+    for (const inst of this.instances.values()) {
+      if (inst.data.furnitureId !== GRANITE_TABLE_ID) continue;
+      if (Math.abs(wy - inst.data.y) > 0.35) continue;
+      const dx = wx - inst.data.x;
+      const dz = wz - inst.data.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1.25 || d < 0.01) continue;
+
+      const tYaw = inst.data.yaw;
+      const cos = Math.cos(tYaw);
+      const sin = Math.sin(tYaw);
+      // 4 sides in table local coords: +Z, -Z, +X, -X (chair front faces inward toward table center!)
+      const sides: Array<{ lx: number; lz: number; yaw: number }> = [
+        { lx: 0, lz: CHAIR_SNAP_DISTANCE, yaw: tYaw + Math.PI },
+        { lx: 0, lz: -CHAIR_SNAP_DISTANCE, yaw: tYaw },
+        { lx: CHAIR_SNAP_DISTANCE, lz: 0, yaw: tYaw - Math.PI * 0.5 },
+        { lx: -CHAIR_SNAP_DISTANCE, lz: 0, yaw: tYaw + Math.PI * 0.5 },
+      ];
+      for (const s of sides) {
+        const sx = inst.data.x + s.lx * cos + s.lz * sin;
+        const sz = inst.data.z - s.lx * sin + s.lz * cos;
+        const sd = Math.hypot(wx - sx, wz - sz);
+        if (sd <= 0.78 && (!best || sd < best.dist)) {
+          best = { x: sx, y: inst.data.y, z: sz, yaw: s.yaw, dist: sd };
+        }
+      }
+    }
+    return best ? { x: best.x, y: best.y, z: best.z, yaw: best.yaw } : null;
   }
 
   public getMediaState(uid: string): MediaInstanceState | null {
@@ -1514,6 +1714,7 @@ export class FurnitureManager {
     inst.kitchenRig?.dispose();
     inst.stoveRig?.dispose();
     inst.pcRig?.dispose();
+    inst.staticRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {

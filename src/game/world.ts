@@ -1,5 +1,6 @@
 import { Mesh, Scene, ShaderMaterial, StandardMaterial, VertexData } from '@babylonjs/core';
 import { BlockDefinition, BLOCKS, BlockId, BlockIdType, TileIndex } from './blocks';
+import { VenezianaWindowState } from './venezianaWindow';
 import {
   AABB,
   BlockFaceOverrides,
@@ -377,6 +378,7 @@ export class VoxelWorld {
     string,
     { key: string; x: number; y: number; z: number; on: boolean; mountY: number }[]
   >();
+  private chunkVenezianaIndex = new Map<string, VenezianaWindowState[]>();
   private scene: Scene;
   private opaqueMat: StandardMaterial;
   private transparentMat: StandardMaterial;
@@ -2314,6 +2316,7 @@ export class VoxelWorld {
 
     const woodFaces = this.makeUniformFaces(TileIndex.PLANKS);
     const chunkLamps: { key: string; x: number; y: number; z: number; on: boolean; mountY: number }[] = [];
+    const chunkVenezianas: VenezianaWindowState[] = [];
 
     for (let y = 0; y < WORLD_SIZE_Y; y++) {
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
@@ -2348,6 +2351,33 @@ export class VoxelWorld {
 
           // Special Realistic 3D Window (auto-aligned to adjacent thin or full walls)
           if (def.specialShape === 'window') {
+            if (blockId === BlockId.VENEZIANA_WINDOW_3) {
+              if (!topHalf) {
+                const alignment = this.getWallAlignmentForOpening(wx, y, wz, rot, false, false);
+                const [dxL, , dzL] = rotateLocalDir(-1, 0, 0, rot);
+                const sdx = Math.round(dxL);
+                const sdz = Math.round(dzL);
+                const outerL = this.getBlockState(wx + sdx * 2, y, wz + sdz * 2);
+                const outerR = this.getBlockState(wx - sdx * 2, y, wz - sdz * 2);
+                const aboveC = y + 1 < WORLD_SIZE_Y ? this.getBlockState(wx, y + 1, wz) : null;
+                const isFullWall =
+                  (outerL.id !== BlockId.AIR && outerL.shape === BlockShape.FULL && !BLOCKS[outerL.id]?.specialShape) ||
+                  (outerR.id !== BlockId.AIR && outerR.shape === BlockShape.FULL && !BLOCKS[outerR.id]?.specialShape) ||
+                  Boolean(aboveC && aboveC.id !== BlockId.AIR && aboveC.shape === BlockShape.FULL && !BLOCKS[aboveC.id]?.specialShape);
+                chunkVenezianas.push({
+                  key: this.blockKey(wx, y, wz),
+                  x: wx,
+                  y,
+                  z: wz,
+                  rot,
+                  alignment,
+                  isFullWall,
+                  leftOpen: false,
+                  rightOpen: false,
+                });
+              }
+              continue;
+            }
             const alignment = this.getWallAlignmentForOpening(wx, y, wz, rot, false, false);
             this.emitRealisticWindow(opBuf, trBuf, wx, y, wz, rot, alignment);
             continue;
@@ -2659,6 +2689,12 @@ export class VoxelWorld {
       this.chunkLampIndex.delete(chunk.key);
     }
 
+    if (chunkVenezianas.length > 0) {
+      this.chunkVenezianaIndex.set(chunk.key, chunkVenezianas);
+    } else {
+      this.chunkVenezianaIndex.delete(chunk.key);
+    }
+
     this.onChunkMeshesChanged?.(chunk.cx, chunk.cz);
   }
 
@@ -2714,6 +2750,23 @@ export class VoxelWorld {
       }
     }
     return lamps;
+  }
+
+  public getVenezianaWindowStates(): VenezianaWindowState[] {
+    const out: VenezianaWindowState[] = [];
+    for (const list of this.chunkVenezianaIndex.values()) {
+      for (const w of list) {
+        const [dxL, , dzL] = rotateLocalDir(-1, 0, 0, w.rot);
+        const sdx = Math.round(dxL);
+        const sdz = Math.round(dzL);
+        const lId = this.getBlock(w.x + sdx, w.y, w.z + sdz);
+        const rId = this.getBlock(w.x - sdx, w.y, w.z - sdz);
+        const leftOpen = lId === BlockId.VENEZIANA_WINDOW_3 && unpackMeta(this.getBlockMeta(w.x + sdx, w.y, w.z + sdz)).open;
+        const rightOpen = rId === BlockId.VENEZIANA_WINDOW_3 && unpackMeta(this.getBlockMeta(w.x - sdx, w.y, w.z - sdz)).open;
+        out.push({ ...w, leftOpen, rightOpen });
+      }
+    }
+    return out;
   }
 
   public getCeilingLampMountY(wx: number, wy: number, wz: number): number {
@@ -6284,6 +6337,7 @@ export class VoxelWorld {
     this.chunkDeltaIndex.clear();
     this.chunkMetaIndex.clear();
     this.chunkLampIndex.clear();
+    this.chunkVenezianaIndex.clear();
     this.modifiedCount = 0;
     this.seed = Math.floor(Math.random() * 900000) + 10000;
     this.savedPlayer = null;
@@ -6358,6 +6412,7 @@ export class VoxelWorld {
     this.chunkDeltaIndex.clear();
     this.chunkMetaIndex.clear();
     this.chunkLampIndex.clear();
+    this.chunkVenezianaIndex.clear();
     this.modifiedCount = 0;
     this.savedPlayer = null;
     this.pendingPlayerState = null;
@@ -6489,5 +6544,6 @@ export class VoxelWorld {
     }
     this.chunks.clear();
     this.chunkLampIndex.clear();
+    this.chunkVenezianaIndex.clear();
   }
 }
