@@ -15,7 +15,7 @@ export const isSqlConfigured = (): boolean => {
   );
 };
 
-export const createPool = () => {
+export const createPool = (): Pool => {
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
       host: process.env['SQL_HOST'],
@@ -33,5 +33,39 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const pool = createPool();
-export const db = drizzle(pool, { schema });
+type DbInstance = ReturnType<typeof drizzle<typeof schema>>;
+
+function createMockDb(): DbInstance {
+  const noOp = {
+    findMany: async () => [],
+    findFirst: async () => null,
+    findUnique: async () => null,
+    create: async (d?: { data?: unknown }) => d?.data ?? {},
+    update: async (d?: { data?: unknown }) => d?.data ?? {},
+    delete: async () => ({}),
+  };
+  return new Proxy({} as DbInstance, {
+    get: (_target, prop) =>
+      prop === 'query'
+        ? new Proxy({}, { get: () => noOp })
+        : () => {
+            throw new Error('[AI Studio] SQL database is not configured.');
+          },
+  });
+}
+
+let db: DbInstance;
+if (isSqlConfigured()) {
+  try {
+    const pool = createPool();
+    db = drizzle(pool, { schema });
+  } catch {
+    console.warn('[AI Studio] Database not connected — using mock');
+    db = createMockDb();
+  }
+} else {
+  console.warn('[AI Studio] Database not connected — using mock');
+  db = createMockDb();
+}
+
+export { db };

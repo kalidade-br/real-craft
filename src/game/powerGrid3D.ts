@@ -9,6 +9,7 @@ import {
   TransformNode,
   Vector3,
 } from '@babylonjs/core';
+import { getTownSidewalkCells } from './town';
 
 interface PoleSpec {
   x: number;
@@ -460,22 +461,35 @@ export class PowerGrid3D {
 
     const yellowMarkings: Mesh[] = [];
     const whiteMarkings: Mesh[] = [];
-    const markY = baseY + 0.012;
+    // Asphalt carpet sits at y=6 with top face 6.082 (seam lines up to 6.087) -> paint stripes flush at 6.093!
+    const markY = baseY + 0.094;
 
     const addMark = (list: Mesh[], w: number, d: number, x: number, z: number) => {
-      const m = MeshBuilder.CreateBox('pg-mark', { width: w, height: 0.018, depth: d }, scene);
+      const m = MeshBuilder.CreateBox('pg-mark', { width: w, height: 0.012, depth: d }, scene);
       m.position.set(x, markY, z);
       list.push(m);
     };
 
-    const isCrossZ = (z: number) =>
-      (z >= -97 && z <= -89) || (z >= -52 && z <= -43) || (z >= 43 && z <= 51) || (z >= 88 && z <= 96);
+    // Actual asphalt bounds (inclusive block ranges -> world float [min, max+1]):
+    // Z roads: Manoel Francisco [-9,-3), Av. Mário Andreazza [35,47), dos Anjos [80,87), Chico Mendes [-96,-89)
+    // X roads: Luiz Gonzaga [-96,-89), Genival Guedes [-51,-43), Travessa Santa Luzia [16,21) for x in [-3,35),
+    //          Severina Alexandre [44,51), Margarida Maria Alves [89,96)
+    const isCrossZ = (z: number, x?: number) =>
+      (z >= -97 && z <= -88.5) ||
+      (z >= -53.8 && z <= -40.5) ||
+      (z >= 41.2 && z <= 53.8) ||
+      (z >= 88 && z <= 96.5) ||
+      (x !== undefined && x >= -10 && x <= 48 && z >= 13.5 && z <= 23.5);
     const isCrossX = (x: number) =>
-      (x >= -97 && x <= -89) || (x >= -68 && x <= -51) || (x >= -10 && x <= -3) || (x >= 34 && x <= 47) || (x >= 79 && x <= 87);
+      (x >= -97 && x <= -88.5) ||
+      (x >= -68 && x <= -51) ||
+      (x >= -10.5 && x <= -2.0) ||
+      (x >= 32.0 && x <= 50.0) ||
+      (x >= 79 && x <= 87.5);
 
-    // Av. Mário Andreazza (x: 35..47, center = 41.0): double solid yellow centerlines + white edge lines
+    // Av. Mário Andreazza (x: 35..47, center = 41.0): double solid yellow centerlines + crisp white edge lines
     for (let z = -112; z <= 112; z += 4) {
-      if (isCrossZ(z)) continue;
+      if (isCrossZ(z, 41.0)) continue;
       addMark(yellowMarkings, 0.18, 3.6, 40.7, z);
       addMark(yellowMarkings, 0.18, 3.6, 41.3, z);
       addMark(whiteMarkings, 0.16, 3.6, 35.25, z);
@@ -490,10 +504,17 @@ export class PowerGrid3D {
       addMark(whiteMarkings, 5.4, 0.16, x, -43.25);
     }
 
-    // Rua Severina Alexandre (z: 44..51, center = 47.5): dashed yellow centerline
+    // Rua Severina Alexandre (z: 44..51, center = 47.5): dashed yellow centerline + white edges
     for (let x = -112; x <= 112; x += 6) {
       if (isCrossX(x)) continue;
       addMark(yellowMarkings, 2.8, 0.2, x, 47.5);
+      addMark(whiteMarkings, 5.2, 0.16, x, 44.25);
+      addMark(whiteMarkings, 5.2, 0.16, x, 50.75);
+    }
+
+    // Travessa Santa Luzia (x: -3..35, z: 16..21, center = 18.5)
+    for (let x = 0; x <= 32; x += 6) {
+      addMark(yellowMarkings, 2.6, 0.18, x, 18.5);
     }
 
     // Rua Compositor Luiz Gonzaga & Rua Margarida Maria Alves
@@ -504,9 +525,9 @@ export class PowerGrid3D {
       }
     }
 
-    // Rua Manoel Francisco (center = -6.0): crisp dashed centerline + white curb guides
+    // Rua Manoel Francisco (x: -9..-3, center = -6.0): crisp dashed centerline
     for (let z = -110; z <= 110; z += 6) {
-      if (isCrossZ(z)) continue;
+      if (isCrossZ(z, -6.0)) continue;
       addMark(yellowMarkings, 0.18, 2.6, -6.0, z);
     }
 
@@ -528,19 +549,133 @@ export class PowerGrid3D {
       addMark(yellowMarkings, 0.18, 2.6, -64.0, z);
     }
 
-    // Zebra Crosswalks at main Av. Mário Andreazza & Rua Manoel Francisco intersections!
-    for (const cz of [-52.6, -42.4, 42.4, 51.6]) {
-      for (let x = 36.2; x <= 45.8; x += 1.4) {
-        addMark(whiteMarkings, 0.72, 2.2, x, cz);
+    // Crisp flat white zebra crosswalks strictly ON asphalt approach lanes aligned to sidewalk edges!
+    // Av. Mário Andreazza (x: 35..47) approaching Genival Guedes (-51..-43) & Severina Alexandre (44..51)
+    for (const cz of [-52.2, -41.8, 42.8, 52.2]) {
+      for (let x = 36.0; x <= 46.0; x += 1.25) {
+        addMark(whiteMarkings, 0.62, 1.8, x, cz);
       }
     }
+    // Cross-street zebra stripes on Genival Guedes (-51..-43) & Severina Alexandre (44..51) approaching Av. Mário Andreazza
     for (const cx of [33.8, 48.2]) {
-      for (let z = -50.2; z <= -43.8; z += 1.4) addMark(whiteMarkings, 2.0, 0.72, cx, z);
-      for (let z = 44.8; z <= 50.2; z += 1.4) addMark(whiteMarkings, 2.0, 0.72, cx, z);
+      for (let z = -50.2; z <= -43.8; z += 1.2) addMark(whiteMarkings, 1.8, 0.58, cx, z);
+      for (let z = 44.8; z <= 50.2; z += 1.2) addMark(whiteMarkings, 1.8, 0.58, cx, z);
     }
-    for (const cz of [-42.4, 42.4]) {
-      for (let x = -8.2; x <= -3.8; x += 1.1) addMark(whiteMarkings, 0.56, 1.8, x, cz);
+    // Rua Manoel Francisco (x: -9..-3) approaching Genival Guedes, Severina Alexandre, and Travessa Santa Luzia
+    for (const cz of [-52.2, -41.8, 42.8, 52.2]) {
+      for (let x = -8.3; x <= -3.7; x += 1.1) addMark(whiteMarkings, 0.54, 1.6, x, cz);
     }
+    for (const cx of [-2.0, 33.8]) {
+      for (let z = 16.7; z <= 20.3; z += 1.1) addMark(whiteMarkings, 1.6, 0.54, cx, z);
+    }
+    // Rua Manoel Francisco zebra crosswalks flanking Travessa Santa Luzia (near user's house!)
+    for (let x = -8.3; x <= -3.7; x += 1.1) {
+      addMark(whiteMarkings, 0.54, 1.6, x, 14.8);
+      addMark(whiteMarkings, 0.54, 1.6, x, 22.2);
+    }
+
+    // --- Architectural Asphalted Sidewalk Design (curbstone caps, tactile yellow strips, paver joints & drains) ---
+    const curbWhiteMat = new StandardMaterial('pg-curb-white', scene);
+    curbWhiteMat.diffuseColor = new Color3(0.86, 0.89, 0.92);
+    curbWhiteMat.specularColor = new Color3(0.08, 0.08, 0.08);
+
+    const curbYellowMat = new StandardMaterial('pg-curb-yellow', scene);
+    curbYellowMat.diffuseColor = new Color3(0.95, 0.78, 0.14);
+    curbYellowMat.specularColor = new Color3(0.08, 0.08, 0.08);
+
+    const curbDarkMat = new StandardMaterial('pg-curb-dark', scene);
+    curbDarkMat.diffuseColor = new Color3(0.14, 0.17, 0.21);
+    curbDarkMat.specularColor = Color3.Black();
+
+    const tactileMat = new StandardMaterial('pg-tactile-yellow', scene);
+    tactileMat.diffuseColor = new Color3(0.93, 0.74, 0.11);
+    tactileMat.specularColor = new Color3(0.06, 0.06, 0.06);
+    tactileMat.emissiveColor = new Color3(0.06, 0.05, 0.01);
+
+    const jointMat = new StandardMaterial('pg-paver-joint', scene);
+    jointMat.diffuseColor = new Color3(0.18, 0.21, 0.26);
+    jointMat.specularColor = Color3.Black();
+
+    const drainMat = new StandardMaterial('pg-storm-drain', scene);
+    drainMat.diffuseColor = new Color3(0.20, 0.24, 0.29);
+    drainMat.specularColor = new Color3(0.25, 0.25, 0.25);
+
+    const curbWhiteMeshes: Mesh[] = [];
+    const curbYellowMeshes: Mesh[] = [];
+    const curbDarkMeshes: Mesh[] = [];
+    const tactileMeshes: Mesh[] = [];
+    const jointMeshes: Mesh[] = [];
+    const drainMeshes: Mesh[] = [];
+
+    const sidewalkTopY = baseY + 0.24;
+    const addFlat = (list: Mesh[], w: number, h: number, d: number, x: number, y: number, z: number) => {
+      const m = MeshBuilder.CreateBox('pg-sw', { width: w, height: h, depth: d }, scene);
+      m.position.set(x, y, z);
+      list.push(m);
+    };
+
+    const swCells = getTownSidewalkCells();
+    swCells.forEach((sc) => {
+      const cx = sc.x + 0.5;
+      const cz = sc.z + 0.5;
+      const curbList = sc.isCorner
+        ? (((Math.abs(sc.x) + Math.abs(sc.z)) & 1) === 0 ? curbYellowMeshes : curbDarkMeshes)
+        : curbWhiteMeshes;
+
+      // 1. Crisp curbstone cap (meio-fio) & painted corner curbs along every road-facing edge
+      if (sc.asphN) addFlat(curbList, 1.0, 0.014, 0.18, cx, sidewalkTopY + 0.007, sc.z + 0.91);
+      if (sc.asphS) addFlat(curbList, 1.0, 0.014, 0.18, cx, sidewalkTopY + 0.007, sc.z + 0.09);
+      if (sc.asphE) addFlat(curbList, 0.18, 0.014, 1.0, sc.x + 0.91, sidewalkTopY + 0.007, cz);
+      if (sc.asphW) addFlat(curbList, 0.18, 0.014, 1.0, sc.x + 0.09, sidewalkTopY + 0.007, cz);
+
+      // 2. Concrete expansion joints (juntas de dilatação) dividing clean 2m paved asphalt slabs
+      if (sc.isInner) {
+        if (Math.abs(sc.x) % 2 === 0) addFlat(jointMeshes, 0.04, 0.008, 1.0, sc.x + 0.02, sidewalkTopY + 0.004, cz);
+        if (Math.abs(sc.z) % 2 === 0) addFlat(jointMeshes, 1.0, 0.008, 0.04, cx, sidewalkTopY + 0.004, sc.z + 0.02);
+      } else {
+        if (sc.asphN || sc.asphS) {
+          if (Math.abs(sc.x) % 2 === 0) addFlat(jointMeshes, 0.04, 0.008, 1.0, sc.x + 0.02, sidewalkTopY + 0.004, cz);
+          // Longitudinal joint separating outer curb strip from inner promenade
+          const jz = sc.asphN ? sc.z + 0.02 : sc.z + 0.98;
+          addFlat(jointMeshes, 1.0, 0.008, 0.04, cx, sidewalkTopY + 0.004, jz);
+        }
+        if (sc.asphE || sc.asphW) {
+          if (Math.abs(sc.z) % 2 === 0) addFlat(jointMeshes, 1.0, 0.008, 0.04, cx, sidewalkTopY + 0.004, sc.z + 0.02);
+          const jx = sc.asphE ? sc.x + 0.02 : sc.x + 0.98;
+          addFlat(jointMeshes, 0.04, 0.008, 1.0, jx, sidewalkTopY + 0.004, cz);
+        }
+      }
+
+      // 3. Yellow tactile guidance strip (piso tátil) running straight down every street sidewalk!
+      if (!sc.isInner) {
+        if (sc.isCorner) {
+          // Corner tactile warning pad (piso tátil de alerta!)
+          addFlat(tactileMeshes, 0.62, 0.012, 0.62, cx, sidewalkTopY + 0.006, cz);
+        } else {
+          if (sc.asphN) addFlat(tactileMeshes, 1.0, 0.011, 0.22, cx, sidewalkTopY + 0.0055, sc.z + 0.34);
+          else if (sc.asphS) addFlat(tactileMeshes, 1.0, 0.011, 0.22, cx, sidewalkTopY + 0.0055, sc.z + 0.66);
+          else if (sc.asphE) addFlat(tactileMeshes, 0.22, 0.011, 1.0, sc.x + 0.34, sidewalkTopY + 0.0055, cz);
+          else if (sc.asphW) addFlat(tactileMeshes, 0.22, 0.011, 1.0, sc.x + 0.66, sidewalkTopY + 0.0055, cz);
+        }
+      }
+
+      // 4. Cast-iron storm drain grates (boca-de-lobo) flush along the gutter edge every ~18 blocks
+      if (!sc.isCorner) {
+        if ((sc.asphN || sc.asphS) && Math.abs(sc.x) % 18 === 6) {
+          const gz = sc.asphN ? sc.z + 1.24 : sc.z - 0.24;
+          addFlat(drainMeshes, 0.88, 0.012, 0.42, cx, baseY + 0.088, gz);
+          addFlat(curbDarkMeshes, 0.72, 0.014, 0.07, cx, baseY + 0.089, gz - 0.1);
+          addFlat(curbDarkMeshes, 0.72, 0.014, 0.07, cx, baseY + 0.089, gz);
+          addFlat(curbDarkMeshes, 0.72, 0.014, 0.07, cx, baseY + 0.089, gz + 0.1);
+        } else if ((sc.asphE || sc.asphW) && Math.abs(sc.z) % 18 === 6) {
+          const gx = sc.asphE ? sc.x + 1.24 : sc.x - 0.24;
+          addFlat(drainMeshes, 0.42, 0.012, 0.88, gx, baseY + 0.088, cz);
+          addFlat(curbDarkMeshes, 0.07, 0.014, 0.72, gx - 0.1, baseY + 0.089, cz);
+          addFlat(curbDarkMeshes, 0.07, 0.014, 0.72, gx, baseY + 0.089, cz);
+          addFlat(curbDarkMeshes, 0.07, 0.014, 0.72, gx + 0.1, baseY + 0.089, cz);
+        }
+      }
+    });
 
     // Merge each material group into 1 blazing-fast draw call!
     const finalizeGroup = (meshes: Mesh[], name: string, mat: StandardMaterial) => {
@@ -550,12 +685,19 @@ export class PowerGrid3D {
         merged.name = name;
         merged.material = mat;
         merged.isPickable = false;
+        merged.freezeWorldMatrix();
         merged.parent = this.root;
       }
     };
 
     finalizeGroup(yellowMarkings, 'pg-merged-road-yellow', roadYellowMat);
     finalizeGroup(whiteMarkings, 'pg-merged-road-white', roadWhiteMat);
+    finalizeGroup(curbWhiteMeshes, 'pg-merged-curb-white', curbWhiteMat);
+    finalizeGroup(curbYellowMeshes, 'pg-merged-curb-yellow', curbYellowMat);
+    finalizeGroup(curbDarkMeshes, 'pg-merged-curb-dark', curbDarkMat);
+    finalizeGroup(tactileMeshes, 'pg-merged-tactile', tactileMat);
+    finalizeGroup(jointMeshes, 'pg-merged-joints', jointMat);
+    finalizeGroup(drainMeshes, 'pg-merged-drains', drainMat);
     finalizeGroup(concreteMeshes, 'pg-merged-concrete', concreteMat);
     finalizeGroup(baseCollarMeshes, 'pg-merged-collars', concreteDarkMat);
     finalizeGroup(armMeshes, 'pg-merged-arms', woodArmMat);

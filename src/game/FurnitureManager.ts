@@ -2986,6 +2986,28 @@ export class FurnitureManager {
     return this.instances.size;
   }
 
+  public updateDistanceCulling(playerX: number, playerZ: number, maxDist: number | null): void {
+    if (maxDist === null) {
+      for (const inst of this.instances.values()) {
+        if (!inst.mesh.isEnabled()) inst.mesh.setEnabled(true);
+      }
+      return;
+    }
+    const hideDistSq = (maxDist + 4) * (maxDist + 4);
+    const showDistSq = maxDist * maxDist;
+    for (const inst of this.instances.values()) {
+      const dx = inst.data.x - playerX;
+      const dz = inst.data.z - playerZ;
+      const distSq = dx * dx + dz * dz;
+      const currentlyEnabled = inst.mesh.isEnabled();
+      if (currentlyEnabled && distSq > hideDistSq) {
+        inst.mesh.setEnabled(false);
+      } else if (!currentlyEnabled && distSq <= showDistSq) {
+        inst.mesh.setEnabled(true);
+      }
+    }
+  }
+
   private persist(): void {
     saveFurnitureSave({
       placed: this.userPlaced,

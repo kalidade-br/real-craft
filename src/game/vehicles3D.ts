@@ -64,7 +64,16 @@ interface CarInstance {
   x: number;
   y: number;
   z: number;
+  vy: number;
   yaw: number; // 0 = facing +Z
+  pitch: number; // + = nose down (Babylon YXZ)
+  roll: number;  // + = right side up
+  pitchVel: number;
+  rollVel: number;
+  accelPitch: number;
+  steerRoll: number;
+  lastSpeed: number;
+  grounded: boolean;
   speed: number;
   steer: number;
   wheelAngle: number;
@@ -78,6 +87,13 @@ interface CarInstance {
   targetSteer: number;
   lastRemoteMs: number;
 }
+
+const WHEEL_HALF_TRACK = 0.88;
+const WHEEL_HALF_BASE = 1.24;
+const WHEEL_BASE = WHEEL_HALF_BASE * 2;
+const WHEEL_TRACK = WHEEL_HALF_TRACK * 2;
+const MAX_CLIMB_HEIGHT = 0.56;
+const MAX_TILT_RAD = 0.42;
 
 // Local eye positions for the 3 seats inside the car cabin (car faces +Z)
 const SEAT_EYE_LOCAL: Record<VehicleSeatIndex, Vector3> = {
@@ -205,12 +221,15 @@ export class Vehicles3D {
     this.clusterMat.emissiveColor = new Color3(0.45, 0.55, 0.65);
 
     for (const def of INITIAL_VEHICLES) {
-      this.spawnCar(def.id, def.name, def.colorHex, def.style, def.x, 6.0, def.z, def.yaw);
+      this.spawnCar(def.id, def.name, def.colorHex, def.style, def.x, 6.082, def.z, def.yaw);
     }
   }
 
   public setWorldColliderQuery(fn: (bx: number, by: number, bz: number) => AABB[]): void {
     this.lastCollisionQuery = fn;
+    for (const car of this.cars.values()) {
+      this.settleCarInstant(car);
+    }
   }
 
   private makeColorMat(name: string, hex: string, spec = 0.25): StandardMaterial {
@@ -408,7 +427,16 @@ export class Vehicles3D {
       x,
       y,
       z,
+      vy: 0,
       yaw,
+      pitch: 0,
+      roll: 0,
+      pitchVel: 0,
+      rollVel: 0,
+      accelPitch: 0,
+      steerRoll: 0,
+      lastSpeed: 0,
+      grounded: false,
       speed: 0,
       steer: 0,
       wheelAngle: 0,
@@ -425,16 +453,166 @@ export class Vehicles3D {
     return inst;
   }
 
+  private getGroundHeightAt(x: number, z: number, refY: number): number | null {
+    const bx = Math.floor(x);
+    const bz = Math.floor(z);
+    const minBy = Math.max(0, Math.floor(refY - 1.5));
+    const maxBy = Math.floor(refY + 1.1);
+    let bestY: number | null = null;
+    const climbCap = refY + MAX_CLIMB_HEIGHT;
+    for (let by = maxBy; by >= minBy; by--) {
+      const boxes = this.lastCollisionQuery(bx, by, bz);
+      if (!boxes || boxes.length === 0) continue;
+      for (const b of boxes) {
+        if (x >= b.minX - 0.08 && x <= b.maxX + 0.08 && z >= b.minZ - 0.08 && z <= b.maxZ + 0.08) {
+          if (b.maxY <= climbCap && (bestY === null || b.maxY > bestY)) {
+            bestY = b.maxY;
+          }
+        }
+      }
+    }
+    return bestY;
+  }
+
+  private sampleCarSuspension(car: CarInstance): {
+    targetY: number;
+    targetPitch: number;
+    targetRoll: number;
+    hasGround: boolean;
+  } {
+    const cos = Math.cos(car.yaw);
+    const sin = Math.sin(car.yaw);
+    const sampleWheel = (lx: number, lz: number): number | null => {
+      const wx = car.x + lx * cos + lz * sin;
+      const wz = car.z - lx * sin + lz * cos;
+      return this.getGroundHeightAt(wx, wz, car.y);
+    };
+    const fl = sampleWheel(-WHEEL_HALF_TRACK, WHEEL_HALF_BASE);
+    const fr = sampleWheel(WHEEL_HALF_TRACK, WHEEL_HALF_BASE);
+    const rl = sampleWheel(-WHEEL_HALF_TRACK, -WHEEL_HALF_BASE);
+    const rr = sampleWheel(WHEEL_HALF_TRACK, -WHEEL_HALF_BASE);
+
+    const vals = [fl, fr, rl, rr].filter((v): v is number => v !== null);
+    if (vals.length === 0) {
+      return { targetY: car.y, targetPitch: 0, targetRoll: 0, hasGround: false };
+    }
+    const avgAll = vals.reduce((s, v) => s + v, 0) / vals.length;
+    const hFL = fl ?? avgAll;
+    const hFR = fr ?? avgAll;
+    const hRL = rl ?? avgAll;
+    const hRR = rr ?? avgAll;
+
+    const frontAvg = (hFL + hFR) * 0.5;
+    const rearAvg = (hRL + hRR) * 0.5;
+    const leftAvg = (hFL + hRL) * 0.5;
+    const rightAvg = (hFR + hRR) * 0.5;
+
+    // Slight blend toward highest wheel so chassis never sinks noticeably into a step
+    const maxWheel = Math.max(hFL, hFR, hRL, hRR);
+    const targetY = avgAll * 0.72 + maxWheel * 0.28;
+
+    // Babylon YXZ Euler: +rotX dips +Z (front) down; +rotZ lifts +X (right) up
+    const rawPitch = Math.atan2(rearAvg - frontAvg, WHEEL_BASE);
+    const rawRoll = Math.atan2(rightAvg - leftAvg, WHEEL_TRACK);
+    const targetPitch = Math.max(-MAX_TILT_RAD, Math.min(MAX_TILT_RAD, rawPitch));
+    const targetRoll = Math.max(-MAX_TILT_RAD, Math.min(MAX_TILT_RAD, rawRoll));
+
+    return { targetY, targetPitch, targetRoll, hasGround: true };
+  }
+
+  private settleCarInstant(car: CarInstance): void {
+    const sample = this.sampleCarSuspension(car);
+    if (!sample.hasGround) return;
+    car.y = sample.targetY;
+    car.vy = 0;
+    car.pitch = sample.targetPitch;
+    car.roll = sample.targetRoll;
+    car.pitchVel = 0;
+    car.rollVel = 0;
+    car.grounded = true;
+    this.syncCarVisuals(car, 0);
+  }
+
+  private stepCarSuspension(car: CarInstance, dt: number, longitudinalAccel = 0): void {
+    const sample = this.sampleCarSuspension(car);
+    const safeDt = Math.min(dt, 0.05);
+
+    if (sample.hasGround) {
+      car.grounded = true;
+      const dy = sample.targetY - car.y;
+      if (dy > 0.02) {
+        // Quick smooth lift when climbing a curb/slab
+        car.vy += dy * 130 * safeDt;
+        car.vy *= Math.max(0, 1 - 14 * safeDt);
+      } else if (dy < -0.18) {
+        // Gravity drop off a higher block/ledge
+        car.vy -= 22.0 * safeDt;
+      } else {
+        car.vy += dy * 95 * safeDt;
+        car.vy *= Math.max(0, 1 - 13 * safeDt);
+      }
+      car.y += car.vy * safeDt;
+      // Never clip deep inside the ground or float wildly away during large hitches
+      if (car.y < sample.targetY - 0.14) {
+        car.y = sample.targetY - 0.14;
+        if (car.vy < 0) car.vy = 0;
+      } else if (car.y > sample.targetY + 0.45 && car.vy > 0) {
+        car.vy *= 0.4;
+      }
+      if (Math.abs(sample.targetY - car.y) < 0.004 && Math.abs(car.vy) < 0.02) {
+        car.y = sample.targetY;
+        car.vy = 0;
+      }
+    } else if (car.grounded) {
+      // No loaded chunk ground directly under car yet — settle gently
+      car.vy = 0;
+    }
+
+    // Dynamic chassis body motion (acceleration squat, brake dive, cornering body roll)
+    const targetAccelPitch = Math.max(-0.075, Math.min(0.065, -longitudinalAccel * 0.0042));
+    car.accelPitch += (targetAccelPitch - car.accelPitch) * Math.min(1, safeDt * 7.5);
+
+    const lateralFactor = car.steer * car.speed * Math.min(1, Math.abs(car.speed) / 6.0);
+    const targetSteerRoll = Math.max(-0.09, Math.min(0.09, lateralFactor * 0.011));
+    car.steerRoll += (targetSteerRoll - car.steerRoll) * Math.min(1, safeDt * 6.5);
+
+    // Spring-damper for terrain pitch & roll
+    const desiredPitch = sample.hasGround ? sample.targetPitch : 0;
+    const desiredRoll = sample.hasGround ? sample.targetRoll : 0;
+    car.pitchVel += (desiredPitch - car.pitch) * 68 * safeDt;
+    car.pitchVel *= Math.max(0, 1 - 10.5 * safeDt);
+    car.pitch += car.pitchVel * safeDt;
+    car.pitch = Math.max(-MAX_TILT_RAD, Math.min(MAX_TILT_RAD, car.pitch));
+
+    car.rollVel += (desiredRoll - car.roll) * 74 * safeDt;
+    car.rollVel *= Math.max(0, 1 - 11.0 * safeDt);
+    car.roll += car.rollVel * safeDt;
+    car.roll = Math.max(-MAX_TILT_RAD, Math.min(MAX_TILT_RAD, car.roll));
+  }
+
   public getSeatEyeWorldPosition(carId: string, seat: VehicleSeatIndex): Vector3 | null {
     const car = this.cars.get(carId);
     if (!car) return null;
     const local = SEAT_EYE_LOCAL[seat];
-    const cos = Math.cos(car.yaw);
-    const sin = Math.sin(car.yaw);
+    // Apply local roll (Z), pitch (X), then yaw (Y) matching Babylon's default YXZ order
+    const cr = Math.cos(car.roll + car.steerRoll);
+    const sr = Math.sin(car.roll + car.steerRoll);
+    const x1 = local.x * cr - local.y * sr;
+    const y1 = local.x * sr + local.y * cr;
+    const z1 = local.z;
+
+    const cp = Math.cos(car.pitch + car.accelPitch);
+    const sp = Math.sin(car.pitch + car.accelPitch);
+    const x2 = x1;
+    const y2 = y1 * cp - z1 * sp;
+    const z2 = y1 * sp + z1 * cp;
+
+    const cy = Math.cos(car.yaw);
+    const sy = Math.sin(car.yaw);
     return new Vector3(
-      car.x + local.x * cos + local.z * sin,
-      car.y + local.y,
-      car.z - local.x * sin + local.z * cos
+      car.x + x2 * cy + z2 * sy,
+      car.y + y2,
+      car.z - x2 * sy + z2 * cy
     );
   }
 
@@ -581,6 +759,7 @@ export class Vehicles3D {
     const accel = 11.5;
     const brakeForce = 21.0;
 
+    const prevSpeed = car.speed;
     if (brake) {
       if (Math.abs(car.speed) < 0.35) car.speed = 0;
       else car.speed -= Math.sign(car.speed) * brakeForce * dt;
@@ -595,6 +774,7 @@ export class Vehicles3D {
       else car.speed -= Math.sign(car.speed) * drag;
     }
     car.speed = Math.max(maxRev, Math.min(maxFwd, car.speed));
+    const longAccel = dt > 1e-4 ? (car.speed - prevSpeed) / dt : 0;
 
     // Smooth steering angle
     const targetSteer = steerInput * 0.52;
@@ -609,24 +789,28 @@ export class Vehicles3D {
       car.yaw += deltaYaw;
     }
 
-    // Attempt forward motion with solid wall/building collision check!
+    // Attempt forward motion with solid wall/building collision check (low curbs/slabs remain climbable!)
     const fx = Math.sin(car.yaw);
     const fz = Math.cos(car.yaw);
     const nx = car.x + fx * car.speed * dt;
     const nz = car.z + fz * car.speed * dt;
 
-    if (!this.collidesWorld(nx, car.y, nz)) {
+    if (!this.collidesWorld(nx, car.y, nz, car.yaw)) {
       car.x = nx;
       car.z = nz;
-    } else if (!this.collidesWorld(nx, car.y, car.z)) {
+    } else if (!this.collidesWorld(nx, car.y, car.z, car.yaw)) {
       car.x = nx;
       car.speed *= 0.65;
-    } else if (!this.collidesWorld(car.x, car.y, nz)) {
+    } else if (!this.collidesWorld(car.x, car.y, nz, car.yaw)) {
       car.z = nz;
       car.speed *= 0.65;
     } else {
       car.speed *= -0.18;
     }
+
+    // Ground-following 4-wheel suspension physics (curbs, slabs, ramps, bumps!)
+    this.stepCarSuspension(car, dt, longAccel);
+    car.lastSpeed = car.speed;
 
     // Visual braking taillights
     const isBraking = brake || (throttle < -0.1 && car.speed > 0.5);
@@ -636,20 +820,34 @@ export class Vehicles3D {
     return deltaYaw;
   }
 
-  private collidesWorld(cx: number, cy: number, cz: number): boolean {
-    // Check 4 corners at waist height (y=6.5..7.5) so cars stay cleanly on roads/open lots
-    const offsets = [
-      [-0.78, 1.35],
-      [0.78, 1.35],
-      [-0.78, -1.35],
-      [0.78, -1.35],
+  private collidesWorld(cx: number, cy: number, cz: number, yaw = 0): boolean {
+    // Check 4 rotated bumper corners against solid boxes above climbable curb height
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const localCorners: Array<[number, number]> = [
+      [-0.78, 1.50],
+      [0.78, 1.50],
+      [-0.78, -1.50],
+      [0.78, -1.50],
     ];
-    for (const [ox, oz] of offsets) {
-      const bx = Math.floor(cx + ox);
-      const bz = Math.floor(cz + oz);
-      for (const by of [Math.floor(cy + 0.45), Math.floor(cy + 1.25)]) {
+    const climbCap = cy + MAX_CLIMB_HEIGHT;
+    const minBy = Math.max(0, Math.floor(cy + 0.15));
+    const maxBy = Math.floor(cy + 1.55);
+    for (const [ox, oz] of localCorners) {
+      const px = cx + ox * cos + oz * sin;
+      const pz = cz - ox * sin + oz * cos;
+      const bx = Math.floor(px);
+      const bz = Math.floor(pz);
+      for (let by = minBy; by <= maxBy; by++) {
         const boxes = this.lastCollisionQuery(bx, by, bz);
-        if (boxes && boxes.length > 0) return true;
+        if (!boxes || boxes.length === 0) continue;
+        for (const b of boxes) {
+          // Ignore low climbable curbs/slabs/asphalt carpets so cars roll smoothly onto them and tilt
+          if (b.maxY <= climbCap) continue;
+          if (px >= b.minX - 0.08 && px <= b.maxX + 0.08 && pz >= b.minZ - 0.08 && pz <= b.maxZ + 0.08) {
+            return true;
+          }
+        }
       }
     }
     return false;
@@ -657,7 +855,7 @@ export class Vehicles3D {
 
   private syncCarVisuals(car: CarInstance, dt: number): void {
     car.root.position.set(car.x, car.y, car.z);
-    car.root.rotation.y = car.yaw;
+    car.root.rotation.set(car.pitch + car.accelPitch, car.yaw, car.roll + car.steerRoll);
     // Rotate steering wheel visibly in first-person!
     car.steeringWheel.rotation.z = -car.steer * 2.4;
     // Pivot front tires & spin all 4 wheels proportional to speed!
@@ -686,9 +884,11 @@ export class Vehicles3D {
         car.yaw += diff * k;
         car.speed += (car.targetSpeed - car.speed) * k;
         car.steer += (car.targetSteer - car.steer) * k;
+        this.stepCarSuspension(car, dt, 0);
       } else {
         car.speed *= Math.max(0, 1 - dt * 5);
         car.steer *= Math.max(0, 1 - dt * 6);
+        this.stepCarSuspension(car, dt, 0);
       }
       this.syncCarVisuals(car, dt);
     }
@@ -716,13 +916,23 @@ export class Vehicles3D {
       const car = this.cars.get(def.id);
       if (!car) return;
       car.x = def.x;
-      car.y = 6.0;
+      car.y = 6.082;
+      car.vy = 0;
       car.z = def.z;
       car.yaw = def.yaw;
+      car.pitch = 0;
+      car.roll = 0;
+      car.pitchVel = 0;
+      car.rollVel = 0;
+      car.accelPitch = 0;
+      car.steerRoll = 0;
+      car.lastSpeed = 0;
+      car.grounded = false;
       car.speed = 0;
       car.steer = 0;
       car.seats = [null, null, null];
       car.lastRemoteMs = 0;
+      this.settleCarInstant(car);
       this.syncCarVisuals(car, 0);
     });
     this.setTimeOfDay(this.isNight, this.isSunset);

@@ -155,6 +155,8 @@ interface ChunkData {
   transparentMesh: Mesh | null;
   grassMesh: Mesh | null;
   dirty: boolean;
+  hasGrassBuilt: boolean;
+  visible: boolean;
 }
 
 interface FaceDef {
@@ -393,6 +395,20 @@ export class VoxelWorld {
   public onChunkMeshesChanged: ((cx: number, cz: number) => void) | null = null;
   private pendingPlayerState: SavedPlayerState | null = null;
 
+  // Dynamic chunk streaming / performance configuration
+  private renderRadius = RENDER_RADIUS;
+  private unloadRadius = UNLOAD_RADIUS;
+  private maxGenPerFrame = MAX_GEN_PER_FRAME;
+  private maxMeshPerFrame = MAX_MESH_PER_FRAME;
+  private chunkBuildBudgetMs = 6;
+  private grassTuftsEnabled = true;
+  private lastStreamCx = Number.NaN;
+  private lastStreamCz = Number.NaN;
+  private lastMissingScanComplete = false;
+  private pendingGenCount = 0;
+  private visibleChunkCount = 0;
+  private dirtyChunkCount = 0;
+
   constructor(
     scene: Scene,
     opaqueMat: StandardMaterial,
@@ -610,6 +626,8 @@ export class VoxelWorld {
       transparentMesh: null,
       grassMesh: null,
       dirty: true,
+      hasGrassBuilt: false,
+      visible: true,
     };
   }
 
@@ -643,76 +661,208 @@ export class VoxelWorld {
     }
   }
 
+  private setChunkVisibility(chunk: ChunkData, visible: boolean): void {
+    chunk.visible = visible;
+    if (chunk.opaqueMesh && chunk.opaqueMesh.isEnabled() !== visible) {
+      chunk.opaqueMesh.setEnabled(visible);
+    }
+    if (chunk.cutoutMesh && chunk.cutoutMesh.isEnabled() !== visible) {
+      chunk.cutoutMesh.setEnabled(visible);
+    }
+    if (chunk.transparentMesh && chunk.transparentMesh.isEnabled() !== visible) {
+      chunk.transparentMesh.setEnabled(visible);
+    }
+    const grassVisible = visible && this.grassTuftsEnabled;
+    if (chunk.grassMesh && chunk.grassMesh.isEnabled() !== grassVisible) {
+      chunk.grassMesh.setEnabled(grassVisible);
+    }
+  }
+
+  public setChunkSettings(opts: {
+    renderRadius: number;
+    maxGenPerFrame: number;
+    maxMeshPerFrame: number;
+    chunkBuildBudgetMs: number;
+    grassTufts: boolean;
+  }): void {
+    const nextRadius = Math.max(2, Math.min(8, Math.round(opts.renderRadius)));
+    const nextUnload = nextRadius + 2;
+    const prevGrass = this.grassTuftsEnabled;
+
+    this.renderRadius = nextRadius;
+    this.unloadRadius = nextUnload;
+    this.maxGenPerFrame = Math.max(1, Math.min(4, Math.round(opts.maxGenPerFrame)));
+    this.maxMeshPerFrame = Math.max(1, Math.min(4, Math.round(opts.maxMeshPerFrame)));
+    this.chunkBuildBudgetMs = Math.max(2, Math.min(16, Math.round(opts.chunkBuildBudgetMs)));
+    this.grassTuftsEnabled = Boolean(opts.grassTufts);
+
+    const hasCenter = Number.isFinite(this.lastStreamCx) && Number.isFinite(this.lastStreamCz);
+    let visibleCount = 0;
+
+    for (const [key, chunk] of this.chunks) {
+      if (hasCenter) {
+        const dist = Math.max(
+          Math.abs(chunk.cx - this.lastStreamCx),
+          Math.abs(chunk.cz - this.lastStreamCz)
+        );
+        if (dist > this.unloadRadius) {
+          chunk.opaqueMesh?.dispose();
+          chunk.cutoutMesh?.dispose();
+          chunk.transparentMesh?.dispose();
+          chunk.grassMesh?.dispose();
+          this.chunks.delete(key);
+          continue;
+        }
+        const shouldShow = dist <= this.renderRadius;
+        this.setChunkVisibility(chunk, shouldShow);
+        if (shouldShow && (chunk.opaqueMesh || chunk.cutoutMesh || chunk.transparentMesh)) {
+          visibleCount++;
+        }
+      } else if (chunk.grassMesh) {
+        chunk.grassMesh.setEnabled(chunk.visible && this.grassTuftsEnabled);
+      }
+
+      if (this.grassTuftsEnabled && !prevGrass && !chunk.hasGrassBuilt) {
+        chunk.dirty = true;
+      }
+    }
+
+    if (hasCenter) {
+      this.visibleChunkCount = visibleCount;
+    }
+
+    // Force missing ring rescan on next streaming tick
+    this.lastMissingScanComplete = false;
+  }
+
+  public getChunkStats(): {
+    loadedChunks: number;
+    visibleChunks: number;
+    dirtyChunks: number;
+    pendingGen: number;
+    renderRadius: number;
+    maxActiveChunks: number;
+  } {
+    const side = this.renderRadius * 2 + 1;
+    return {
+      loadedChunks: this.chunks.size,
+      visibleChunks: this.visibleChunkCount,
+      dirtyChunks: this.dirtyChunkCount,
+      pendingGen: this.pendingGenCount,
+      renderRadius: this.renderRadius,
+      maxActiveChunks: side * side,
+    };
+  }
+
   /**
-   * Streams chunks incrementally around the player without stalling frames.
+   * Streams chunks incrementally around the player with a frame-time budget
+   * and visibility culling to prevent stuttering and lag spikes.
    */
   public updateStreaming(playerX: number, playerZ: number): void {
     const pcx = Math.floor(playerX / CHUNK_SIZE);
     const pcz = Math.floor(playerZ / CHUNK_SIZE);
+    const movedChunk = pcx !== this.lastStreamCx || pcz !== this.lastStreamCz;
+    const frameStart = performance.now();
 
-    // 1. Unload distant chunks
-    for (const [key, chunk] of this.chunks) {
-      const dist = Math.max(Math.abs(chunk.cx - pcx), Math.abs(chunk.cz - pcz));
-      if (dist > UNLOAD_RADIUS) {
-        chunk.opaqueMesh?.dispose();
-        chunk.cutoutMesh?.dispose();
-        chunk.transparentMesh?.dispose();
-        chunk.grassMesh?.dispose();
-        this.chunks.delete(key);
-      }
-    }
+    if (movedChunk) {
+      this.lastStreamCx = pcx;
+      this.lastStreamCz = pcz;
+      this.lastMissingScanComplete = false;
 
-    // 2. Collect missing chunks within RENDER_RADIUS + 1 (need +1 data for accurate chunk edge culling)
-    const missing: { cx: number; cz: number; distSq: number }[] = [];
-    for (let dx = -RENDER_RADIUS - 1; dx <= RENDER_RADIUS + 1; dx++) {
-      for (let dz = -RENDER_RADIUS - 1; dz <= RENDER_RADIUS + 1; dz++) {
-        const cx = pcx + dx;
-        const cz = pcz + dz;
-        const key = this.chunkKey(cx, cz);
-        if (!this.chunks.has(key)) {
-          missing.push({ cx, cz, distSq: dx * dx + dz * dz });
+      // 1. Unload distant chunks & toggle visibility on cached border ring
+      for (const [key, chunk] of this.chunks) {
+        const dist = Math.max(Math.abs(chunk.cx - pcx), Math.abs(chunk.cz - pcz));
+        if (dist > this.unloadRadius) {
+          chunk.opaqueMesh?.dispose();
+          chunk.cutoutMesh?.dispose();
+          chunk.transparentMesh?.dispose();
+          chunk.grassMesh?.dispose();
+          this.chunks.delete(key);
+        } else {
+          this.setChunkVisibility(chunk, dist <= this.renderRadius);
         }
       }
     }
 
-    if (missing.length > 0) {
-      missing.sort((a, b) => a.distSq - b.distSq);
-      const count = Math.min(MAX_GEN_PER_FRAME, missing.length);
-      for (let i = 0; i < count; i++) {
-        const { cx, cz } = missing[i];
-        const chunk = this.generateChunkData(cx, cz);
-        this.chunks.set(chunk.key, chunk);
-        // Mark adjacent already-loaded chunks dirty so boundary faces update cleanly
-        const neighbors = [
-          [cx - 1, cz],
-          [cx + 1, cz],
-          [cx, cz - 1],
-          [cx, cz + 1],
-        ];
-        for (const [nx, nz] of neighbors) {
-          const nChunk = this.chunks.get(this.chunkKey(nx, nz));
-          if (nChunk) nChunk.dirty = true;
+    // 2. Collect missing chunks within renderRadius + 1 (only when chunk changed or ring incomplete)
+    if (!this.lastMissingScanComplete) {
+      const missing: { cx: number; cz: number; distSq: number }[] = [];
+      const dataRadius = this.renderRadius + 1;
+      for (let dx = -dataRadius; dx <= dataRadius; dx++) {
+        for (let dz = -dataRadius; dz <= dataRadius; dz++) {
+          const cx = pcx + dx;
+          const cz = pcz + dz;
+          const key = this.chunkKey(cx, cz);
+          if (!this.chunks.has(key)) {
+            missing.push({ cx, cz, distSq: dx * dx + dz * dz });
+          }
         }
+      }
+
+      if (missing.length > 0) {
+        missing.sort((a, b) => a.distSq - b.distSq);
+        const cap = Math.min(this.maxGenPerFrame, missing.length);
+        let generated = 0;
+        for (let i = 0; i < cap; i++) {
+          if (generated > 0 && performance.now() - frameStart >= this.chunkBuildBudgetMs) {
+            break;
+          }
+          const { cx, cz } = missing[i];
+          const chunk = this.generateChunkData(cx, cz);
+          chunk.visible = Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz)) <= this.renderRadius;
+          this.chunks.set(chunk.key, chunk);
+          generated++;
+          // Mark adjacent already-loaded chunks dirty so boundary faces update cleanly
+          const neighbors = [
+            [cx - 1, cz],
+            [cx + 1, cz],
+            [cx, cz - 1],
+            [cx, cz + 1],
+          ];
+          for (const [nx, nz] of neighbors) {
+            const nChunk = this.chunks.get(this.chunkKey(nx, nz));
+            if (nChunk) nChunk.dirty = true;
+          }
+        }
+        this.pendingGenCount = missing.length - generated;
+      } else {
+        this.pendingGenCount = 0;
+        this.lastMissingScanComplete = true;
       }
     }
 
-    // 3. Rebuild closest dirty meshes within RENDER_RADIUS (budgeted per frame)
+    // 3. Rebuild closest dirty meshes within renderRadius (count + ms budgeted per frame)
     const toMesh: { chunk: ChunkData; distSq: number }[] = [];
+    let visibleCount = 0;
     for (const chunk of this.chunks.values()) {
-      if (!chunk.dirty) continue;
       const dx = chunk.cx - pcx;
       const dz = chunk.cz - pcz;
-      if (Math.abs(dx) <= RENDER_RADIUS && Math.abs(dz) <= RENDER_RADIUS) {
+      const inRange = Math.abs(dx) <= this.renderRadius && Math.abs(dz) <= this.renderRadius;
+      if (inRange && (chunk.opaqueMesh || chunk.cutoutMesh || chunk.transparentMesh)) {
+        visibleCount++;
+      }
+      if (chunk.dirty && inRange) {
         toMesh.push({ chunk, distSq: dx * dx + dz * dz });
       }
     }
 
+    this.dirtyChunkCount = toMesh.length;
+    this.visibleChunkCount = visibleCount;
+
     if (toMesh.length > 0) {
       toMesh.sort((a, b) => a.distSq - b.distSq);
-      const count = Math.min(MAX_MESH_PER_FRAME, toMesh.length);
-      for (let i = 0; i < count; i++) {
-        this.rebuildChunkMesh(toMesh[i].chunk);
+      const cap = Math.min(this.maxMeshPerFrame, toMesh.length);
+      let built = 0;
+      for (let i = 0; i < cap; i++) {
+        if (built > 0 && performance.now() - frameStart >= this.chunkBuildBudgetMs) {
+          break;
+        }
+        const ch = toMesh[i].chunk;
+        this.rebuildChunkMesh(ch);
+        this.setChunkVisibility(ch, true);
+        built++;
       }
+      this.dirtyChunkCount = toMesh.length - built;
     }
   }
 
@@ -2537,6 +2687,7 @@ export class VoxelWorld {
 
   private rebuildChunkMesh(chunk: ChunkData): void {
     chunk.dirty = false;
+    chunk.hasGrassBuilt = this.grassTuftsEnabled && Boolean(this.grassMat);
     chunk.opaqueMesh?.dispose();
     chunk.opaqueMesh = null;
     chunk.cutoutMesh?.dispose();
@@ -2702,6 +2853,7 @@ export class VoxelWorld {
 
           // Emit natural wind-swaying 3D grass tufts on top of unplastered full grass blocks
           if (
+            this.grassTuftsEnabled &&
             this.grassMat &&
             blockId === BlockId.GRASS &&
             shape === BlockShape.FULL &&
@@ -2955,6 +3107,8 @@ export class VoxelWorld {
       mesh.freezeWorldMatrix();
       chunk.grassMesh = mesh;
     }
+
+    this.setChunkVisibility(chunk, chunk.visible);
 
     if (chunkLamps.length > 0) {
       this.chunkLampIndex.set(chunk.key, chunkLamps);
@@ -6780,6 +6934,12 @@ export class VoxelWorld {
     this.seed = Math.floor(Math.random() * 900000) + 10000;
     this.savedPlayer = null;
     this.pendingPlayerState = null;
+    this.lastStreamCx = Number.NaN;
+    this.lastStreamCz = Number.NaN;
+    this.lastMissingScanComplete = false;
+    this.pendingGenCount = 0;
+    this.visibleChunkCount = 0;
+    this.dirtyChunkCount = 0;
 
     try {
       localStorage.removeItem(STORAGE_KEY);
@@ -6858,6 +7018,12 @@ export class VoxelWorld {
     this.modifiedCount = 0;
     this.savedPlayer = null;
     this.pendingPlayerState = null;
+    this.lastStreamCx = Number.NaN;
+    this.lastStreamCz = Number.NaN;
+    this.lastMissingScanComplete = false;
+    this.pendingGenCount = 0;
+    this.visibleChunkCount = 0;
+    this.dirtyChunkCount = 0;
 
     this.applySaveData(data);
     this.ensureUserHousePresent();

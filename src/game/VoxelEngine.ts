@@ -79,12 +79,18 @@ import {
 } from './textures';
 import { TOWN_SPAWN } from './town';
 import {
+  CHUNK_SIZE,
   RaycastHit,
   VoxelSnapshot,
   VoxelWorld,
   WORLD_SIZE_Y,
   WorldSaveData,
 } from './world';
+import {
+  ChunkRuntimeStats,
+  getDefaultGraphicsSettings,
+  GraphicsSettings,
+} from './graphicsSettings';
 import { RemotePlayersManager } from './RemotePlayersManager';
 import { PowerGrid3D } from './powerGrid3D';
 import { CityInteriors3D } from './cityInteriors3D';
@@ -241,12 +247,16 @@ export class VoxelEngine {
   private circuits: Map<string, ElectricalCircuit> = new Map();
   private activeLampLights = new Map<
     string,
-    { light: PointLight; sg: ShadowGenerator; bulbGlow: Mesh; x: number; z: number; dirty: boolean }
+    { light: PointLight; sg: ShadowGenerator | null; bulbGlow: Mesh; x: number; z: number; dirty: boolean }
   >();
   private lampGlowMat: StandardMaterial | null = null;
   private readonly isMobileGpu: boolean;
+  private graphicsSettings: GraphicsSettings;
   private shadowCastersDirty = true;
   private lampSyncThrottle = 0;
+  private furnitureCullThrottle = 0;
+  private lastFrameRenderMs = 0;
+  private smoothedFps = 60;
 
   private callbacks: EngineCallbacks;
 
@@ -389,6 +399,7 @@ export class VoxelEngine {
       typeof window !== 'undefined' &&
       (Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
         /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
+    this.graphicsSettings = getDefaultGraphicsSettings(this.isMobileGpu);
 
     this.engine = new Engine(canvas, true, {
       preserveDrawingBuffer: false,
@@ -646,6 +657,7 @@ export class VoxelEngine {
       this.world.getBlockColliders(bx, by, bz)
     );
 
+    this.applyGraphicsSettings(this.graphicsSettings);
     this.setTimeOfDay('day');
 
     // Bind events
@@ -690,7 +702,21 @@ export class VoxelEngine {
 
     this.engine.runRenderLoop(() => {
       if (this.disposed) return;
-      const dt = Math.min(this.engine.getDeltaTime() / 1000, 0.05);
+      const now = performance.now();
+      const cap = this.graphicsSettings.targetFpsCap;
+      if (cap > 0 && this.lastFrameRenderMs > 0) {
+        const minInterval = 1000 / cap - 1.5;
+        if (now - this.lastFrameRenderMs < minInterval) {
+          return;
+        }
+      }
+      const frameElapsedMs = this.lastFrameRenderMs > 0 ? now - this.lastFrameRenderMs : 16.67;
+      this.lastFrameRenderMs = now;
+      if (frameElapsedMs > 0 && frameElapsedMs < 1000) {
+        const instFps = 1000 / frameElapsedMs;
+        this.smoothedFps = this.smoothedFps * 0.88 + instFps * 0.12;
+      }
+      const dt = Math.min(frameElapsedMs / 1000, 0.05);
       this.update(dt);
       this.scene.render();
     });
@@ -1102,13 +1128,83 @@ export class VoxelEngine {
     this.grassMat.setColor3('hemiGround', this.hemiLight.groundColor.scale(this.hemiLight.intensity));
     this.grassMat.setColor3('dirDiffuse', this.dirLight.diffuse.scale(this.dirLight.intensity));
     this.grassMat.setColor3('fogColor', this.scene.fogColor);
-    this.grassMat.setFloat('fogStart', this.scene.fogStart);
-    this.grassMat.setFloat('fogEnd', this.scene.fogEnd);
+    this.applyFogAndCameraDistance();
     this.furnitureManager?.setTimeOfDayLighting(tod);
     this.powerGrid3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.vehicles3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.syncLampLights(false);
     this.updateSunPosition();
+  }
+
+  private applyFogAndCameraDistance(): void {
+    const viewDist = this.graphicsSettings.renderRadius * CHUNK_SIZE;
+    this.camera.maxZ = Math.max(96, viewDist + CHUNK_SIZE * 2.5);
+    if (this.graphicsSettings.fogEnabled) {
+      this.scene.fogMode = Scene.FOGMODE_LINEAR;
+      this.scene.fogStart = Math.max(18, Math.round(viewDist * 0.56));
+      this.scene.fogEnd = Math.max(36, Math.round(viewDist * 0.98));
+      this.grassMat.setFloat('fogStart', this.scene.fogStart);
+      this.grassMat.setFloat('fogEnd', this.scene.fogEnd);
+    } else {
+      this.scene.fogMode = Scene.FOGMODE_NONE;
+      this.grassMat.setFloat('fogStart', 9999);
+      this.grassMat.setFloat('fogEnd', 10000);
+    }
+  }
+
+  public getGraphicsSettings(): GraphicsSettings {
+    return { ...this.graphicsSettings };
+  }
+
+  public getChunkRuntimeStats(): ChunkRuntimeStats {
+    const s = this.world.getChunkStats();
+    return {
+      fps: Math.max(1, Math.round(this.smoothedFps)),
+      ...s,
+    };
+  }
+
+  public applyGraphicsSettings(next: GraphicsSettings): void {
+    const prev = this.graphicsSettings;
+    const lampConfigChanged =
+      prev.lampShadows !== next.lampShadows || prev.maxActiveLamps !== next.maxActiveLamps;
+    this.graphicsSettings = { ...next };
+
+    // 1. Hardware resolution scaling (inverse of scale multiplier)
+    const scaling = 1 / Math.max(0.5, Math.min(1, next.resolutionScale));
+    this.engine.setHardwareScalingLevel(scaling);
+    this.engine.resize();
+
+    // 2. Dynamic chunk streaming & grass tuft settings
+    this.world.setChunkSettings({
+      renderRadius: next.renderRadius,
+      maxGenPerFrame: next.maxGenPerFrame,
+      maxMeshPerFrame: next.maxMeshPerFrame,
+      chunkBuildBudgetMs: next.chunkBuildBudgetMs,
+      grassTufts: next.grassTufts,
+    });
+
+    // 3. Camera far plane & distance fog tuned to chunk radius
+    this.applyFogAndCameraDistance();
+
+    // 4. Clouds visibility
+    for (const c of this.clouds) {
+      c.mesh.setEnabled(next.cloudsEnabled);
+    }
+
+    // 5. Furniture distance culling
+    this.furnitureManager?.updateDistanceCulling(
+      this.pos.x,
+      this.pos.z,
+      next.furnitureCulling ? next.renderRadius * CHUNK_SIZE + 8 : null
+    );
+    this.furnitureCullThrottle = 0;
+
+    // 6. Rebuild lamp lights & shadow maps if lighting config changed
+    if (lampConfigChanged) {
+      this.clearAllLampLights();
+    }
+    this.syncLampLights(lampConfigChanged);
   }
 
   private getLampLightIntensity(): number {
@@ -1129,7 +1225,7 @@ export class VoxelEngine {
 
   private clearAllLampLights(): void {
     for (const entry of this.activeLampLights.values()) {
-      entry.sg.dispose();
+      entry.sg?.dispose();
       entry.light.dispose();
       entry.bulbGlow.dispose();
     }
@@ -1138,11 +1234,15 @@ export class VoxelEngine {
 
   private refreshLampShadowMap(entry: {
     light: PointLight;
-    sg: ShadowGenerator;
+    sg: ShadowGenerator | null;
     x: number;
     z: number;
     dirty: boolean;
   }): void {
+    if (!entry.sg) {
+      entry.dirty = false;
+      return;
+    }
     const sm = entry.sg.getShadowMap();
     if (!sm) return;
     sm.renderList = this.world.getShadowCasterMeshesNear(entry.x + 0.5, entry.z + 0.5, entry.light.range + 2);
@@ -1154,26 +1254,30 @@ export class VoxelEngine {
 
   private syncLampLights(forceRebuildShadowList = false): void {
     const allLamps = this.world.getCeilingLampStates();
-    const maxActive = this.isMobileGpu ? 2 : 3;
+    const maxActive = this.graphicsSettings.maxActiveLamps;
+    const shadowsEnabled = this.graphicsSettings.lampShadows;
     const shadowSize = this.isMobileGpu ? 256 : 512;
-    const activeCandidates = allLamps
-      .filter((l) => l.on)
-      .map((l) => ({
-        ...l,
-        dist2:
-          (l.x + 0.5 - this.pos.x) ** 2 +
-          (l.mountY - 0.5 - this.pos.y) ** 2 +
-          (l.z + 0.5 - this.pos.z) ** 2,
-      }))
-      .sort((a, b) => a.dist2 - b.dist2)
-      .slice(0, maxActive);
+    const activeCandidates =
+      maxActive <= 0
+        ? []
+        : allLamps
+            .filter((l) => l.on)
+            .map((l) => ({
+              ...l,
+              dist2:
+                (l.x + 0.5 - this.pos.x) ** 2 +
+                (l.mountY - 0.5 - this.pos.y) ** 2 +
+                (l.z + 0.5 - this.pos.z) ** 2,
+            }))
+            .sort((a, b) => a.dist2 - b.dist2)
+            .slice(0, maxActive);
 
     const wantedKeys = new Set(activeCandidates.map((l) => l.key));
 
     // Remove lights that turned off, broke, or moved out of active cap
     for (const [key, entry] of this.activeLampLights.entries()) {
       if (!wantedKeys.has(key)) {
-        entry.sg.dispose();
+        entry.sg?.dispose();
         entry.light.dispose();
         entry.bulbGlow.dispose();
         this.activeLampLights.delete(key);
@@ -1195,14 +1299,17 @@ export class VoxelEngine {
         light.shadowMinZ = 0.24;
         light.shadowMaxZ = light.range;
 
-        const sg = new ShadowGenerator(shadowSize, light);
-        sg.usePoissonSampling = false;
-        sg.usePercentageCloserFiltering = false;
-        sg.useExponentialShadowMap = false;
-        sg.useBlurExponentialShadowMap = false;
-        sg.bias = this.isMobileGpu ? 0.012 : 0.008;
-        sg.normalBias = this.isMobileGpu ? 0.05 : 0.04;
-        sg.darkness = 0.0; // Solid walls & closed doors block 100% of light
+        let sg: ShadowGenerator | null = null;
+        if (shadowsEnabled) {
+          sg = new ShadowGenerator(shadowSize, light);
+          sg.usePoissonSampling = false;
+          sg.usePercentageCloserFiltering = false;
+          sg.useExponentialShadowMap = false;
+          sg.useBlurExponentialShadowMap = false;
+          sg.bias = this.isMobileGpu ? 0.012 : 0.008;
+          sg.normalBias = this.isMobileGpu ? 0.05 : 0.04;
+          sg.darkness = 0.0; // Solid walls & closed doors block 100% of light
+        }
 
         const bulbGlow = MeshBuilder.CreateSphere(
           `lamp_glow_${lamp.key}`,
@@ -1569,9 +1676,17 @@ export class VoxelEngine {
       const trySafe = (p: Vector3): boolean => {
         const bx = Math.floor(p.x);
         const bz = Math.floor(p.z);
-        const b1 = this.world.getBlockColliders(bx, Math.floor(p.y + 0.4), bz);
-        const b2 = this.world.getBlockColliders(bx, Math.floor(p.y + 1.3), bz);
-        return (!b1 || b1.length === 0) && (!b2 || b2.length === 0);
+        for (const by of [Math.floor(p.y + 0.15), Math.floor(p.y + 0.85), Math.floor(p.y + 1.45)]) {
+          const boxes = this.world.getBlockColliders(bx, by, bz);
+          if (!boxes) continue;
+          for (const b of boxes) {
+            if (b.maxY <= p.y + 0.42) continue;
+            if (p.x >= b.minX - 0.22 && p.x <= b.maxX + 0.22 && p.z >= b.minZ - 0.22 && p.z <= b.maxZ + 0.22) {
+              return false;
+            }
+          }
+        }
+        return true;
       };
       if (trySafe(exitPos)) {
         this.pos.copyFrom(exitPos);
@@ -5519,19 +5634,36 @@ export class VoxelEngine {
   }
 
   private update(dt: number): void {
-    this.windTime += dt;
-    this.grassMat.setFloat('time', this.windTime);
+    if (this.graphicsSettings.grassTufts) {
+      this.windTime += dt;
+      this.grassMat.setFloat('time', this.windTime);
+    }
 
-    // Stream infinite chunks around player (throttled per frame to prevent lag)
+    // Stream infinite chunks around player (count + ms budgeted per frame to prevent lag)
     this.world.updateStreaming(this.pos.x, this.pos.z);
 
-    // Drift clouds gently relative to player
-    for (const c of this.clouds) {
-      c.offsetX += c.speed * dt;
-      if (c.offsetX > 72) {
-        c.offsetX = -72;
+    // Distance-cull distant furniture meshes periodically
+    this.furnitureCullThrottle += dt;
+    if (this.furnitureCullThrottle >= 0.35) {
+      this.furnitureCullThrottle = 0;
+      if (this.graphicsSettings.furnitureCulling) {
+        this.furnitureManager.updateDistanceCulling(
+          this.pos.x,
+          this.pos.z,
+          this.graphicsSettings.renderRadius * CHUNK_SIZE + 8
+        );
       }
-      c.mesh.position.set(this.pos.x + c.offsetX, c.y, this.pos.z + c.offsetZ);
+    }
+
+    // Drift clouds gently relative to player
+    if (this.graphicsSettings.cloudsEnabled) {
+      for (const c of this.clouds) {
+        c.offsetX += c.speed * dt;
+        if (c.offsetX > 72) {
+          c.offsetX = -72;
+        }
+        c.mesh.position.set(this.pos.x + c.offsetX, c.y, this.pos.z + c.offsetZ);
+      }
     }
     this.updateSunPosition();
 

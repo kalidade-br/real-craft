@@ -9,6 +9,7 @@ import {
   TransformNode,
   Vector3,
 } from '@babylonjs/core';
+import { getTownHouseDecorAnchors } from './town';
 
 /**
  * Ultra-detailed 3D Babylon.js commercial, institutional, and neighborhood interiors
@@ -23,6 +24,7 @@ export class CityInteriors3D {
   private textures: DynamicTexture[] = [];
   private glowLights: PointLight[] = [];
   private fireMat: StandardMaterial | null = null;
+  private waterMat: StandardMaterial | null = null;
   private barberPole: Mesh | null = null;
   private animTime = 0;
   private disposed = false;
@@ -43,6 +45,8 @@ export class CityInteriors3D {
     this.buildDaycare(mats, baseY);
     this.buildMechanicShop(mats, baseY);
     this.buildPlazaStallsAndField(mats, baseY);
+    this.buildGatedCondos(mats, baseY);
+    this.buildHouseExteriorDecor(mats, baseY);
   }
 
   private makeTex(
@@ -375,15 +379,33 @@ export class CityInteriors3D {
 
     this.fireMat = colorMat('fire', '#f97316', 0.0, '#ff6600');
 
+    const waterMat = colorMat('water-cyan', '#06b6d4', 0.75, '#0891b2');
+    waterMat.alpha = 0.84;
+    this.waterMat = waterMat;
+
+    const stainedMat = (name: string, hex: string, emHex: string) => {
+      const sm = colorMat(name, hex, 0.35, emHex);
+      sm.alpha = 0.88;
+      return sm;
+    };
+
     return {
       metal: colorMat('metal', '#cbd5e1', 0.45),
       darkMetal: colorMat('dark-metal', '#334155', 0.4),
       black: colorMat('black', '#18181b', 0.25),
       white: colorMat('white', '#f8fafc', 0.18),
       cream: colorMat('cream', '#fef3c7', 0.1),
+      stoneTrim: colorMat('stone-trim', '#e7e5e4', 0.18),
       wood: colorMat('wood', '#854d0e', 0.12),
+      deckWood: colorMat('deck-wood', '#b45309', 0.15),
       darkWood: colorMat('dark-wood', '#451a03', 0.15),
       brick: colorMat('brick', '#9a3412', 0.05),
+      terracotta: colorMat('terracotta', '#c2410c', 0.1),
+      soil: colorMat('soil', '#3b2416', 0.02),
+      foliage: colorMat('foliage', '#15803d', 0.06),
+      bronze: colorMat('bronze', '#b45309', 0.6),
+      teal: colorMat('teal', '#0f766e', 0.18),
+      acUnit: colorMat('ac-unit', '#e2e8f0', 0.22),
       red: colorMat('red', '#dc2626', 0.2),
       blue: colorMat('blue', '#1d4ed8', 0.2),
       green: colorMat('green', '#16a34a', 0.15),
@@ -400,6 +422,16 @@ export class CityInteriors3D {
       gold: colorMat('gold', '#eab308', 0.55),
       ledWhite: colorMat('led-w', '#ffffff', 0.0, '#e0f2fe'),
       ledWarm: colorMat('led-warm', '#fef08a', 0.0, '#f59e0b'),
+      flowerRed: colorMat('fl-red', '#ef4444', 0.08),
+      flowerPink: colorMat('fl-pink', '#ec4899', 0.08),
+      flowerYellow: colorMat('fl-yellow', '#facc15', 0.08),
+      flowerViolet: colorMat('fl-violet', '#a855f7', 0.08),
+      flowerWhite: colorMat('fl-white', '#fff7ed', 0.08),
+      stainedBlue: stainedMat('st-blue', '#2563eb', '#1d4ed8'),
+      stainedRed: stainedMat('st-red', '#dc2626', '#b91c1c'),
+      stainedGold: stainedMat('st-gold', '#facc15', '#ca8a04'),
+      stainedPurple: stainedMat('st-purple', '#9333ea', '#7e22ce'),
+      water: waterMat,
       glass: glassMat,
       fire: this.fireMat,
       shelfProducts: shelfProductsMat,
@@ -829,21 +861,110 @@ export class CityInteriors3D {
   }
 
   // =========================================================================
-  // 6. IGREJA / TEMPLO COMUNITÁRIO (x: -40..-18, z: 59..79)
+  // 6. IGREJA MATRIZ DE SANTA LUZIA (x: -44..-14, z: 54..84)
   // =========================================================================
   private buildChurch(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
     this.floorOverlay('ch-floor', -39, -18, 60, 79, baseY, this.makeTileFloorMat('church', '#fefce8', '#f5f5f4', '#d6d3d1', 6, 4, 4));
-    this.addSign('igreja', -29.0, baseY + 4.5, 58.85, 9.0, 1.35, 0, '#78350f', '#facc15', 'IGREJA COMUNITÁRIA', 'MÁRIO ANDREAZZA • BEM-VINDOS');
+    this.addSign('igreja', -28.5, baseY + 5.65, 56.92, 6.8, 1.05, 0, '#1e3a8a', '#facc15', 'IGREJA MATRIZ SANTA LUZIA', 'MÁRIO ANDREAZZA • BAYEUX - PB');
+
+    // Ornate Stained-Glass Rose Window (Rosácea) centered above the portico!
+    const roseX = -28.5;
+    const roseY = baseY + 6.9;
+    const roseZ = 59.26;
+    const roseOuter = MeshBuilder.CreateCylinder('ch-rose-ring', { height: 0.22, diameter: 2.5, tessellation: 20 }, this.scene);
+    roseOuter.rotation.x = Math.PI / 2;
+    roseOuter.position.set(roseX, roseY, roseZ);
+    roseOuter.material = m.gold;
+    roseOuter.isPickable = false;
+    roseOuter.parent = this.root;
+    const roseBack = MeshBuilder.CreateCylinder('ch-rose-glass', { height: 0.24, diameter: 2.15, tessellation: 20 }, this.scene);
+    roseBack.rotation.x = Math.PI / 2;
+    roseBack.position.set(roseX, roseY, roseZ - 0.02);
+    roseBack.material = m.stainedBlue;
+    roseBack.isPickable = false;
+    roseBack.parent = this.root;
+    const petalMats = [m.stainedGold, m.stainedRed, m.stainedPurple, m.stainedGold, m.stainedRed, m.stainedPurple, m.stainedGold, m.stainedRed];
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2;
+      const petal = MeshBuilder.CreateCylinder(`ch-rose-p-${i}`, { height: 0.28, diameter: 0.56, tessellation: 10 }, this.scene);
+      petal.rotation.x = Math.PI / 2;
+      petal.position.set(roseX + Math.cos(ang) * 0.66, roseY + Math.sin(ang) * 0.66, roseZ - 0.03);
+      petal.material = petalMats[i];
+      petal.isPickable = false;
+      petal.parent = this.root;
+      const spoke = this.box(`ch-rose-sp-${i}`, 0.07, 2.08, 0.3, roseX, roseY, roseZ - 0.04, m.gold);
+      spoke.rotation.z = ang;
+    }
+    const roseCenter = MeshBuilder.CreateCylinder('ch-rose-c', { height: 0.32, diameter: 0.62, tessellation: 12 }, this.scene);
+    roseCenter.rotation.x = Math.PI / 2;
+    roseCenter.position.set(roseX, roseY, roseZ - 0.05);
+    roseCenter.material = m.ledWarm;
+    roseCenter.isPickable = false;
+    roseCenter.parent = this.root;
+
+    // Hanging bronze bells inside both open twin belfry towers!
+    for (const [idx, tx] of ([-37.5, -20.5]).entries()) {
+      const bellY = baseY + 13.0;
+      const bellZ = 60.5;
+      this.box(`ch-bell-beam-${idx}`, 2.6, 0.22, 0.26, tx, bellY + 0.88, bellZ, m.darkWood);
+      this.cyl(`ch-bell-top-${idx}`, 0.48, 0.36, 0.68, tx, bellY + 0.45, bellZ, m.bronze, 12);
+      this.cyl(`ch-bell-skirt-${idx}`, 0.62, 0.68, 1.15, tx, bellY - 0.05, bellZ, m.bronze, 14);
+      const clapper = MeshBuilder.CreateSphere(`ch-bell-clap-${idx}`, { diameter: 0.26, segments: 8 }, this.scene);
+      clapper.position.set(tx, bellY - 0.42, bellZ);
+      clapper.material = m.gold;
+      clapper.isPickable = false;
+      clapper.parent = this.root;
+    }
+
+    // Glowing stained-glass arched inserts inside all 8 side nave windows
+    const naveZs = [62.5, 66.5, 71.5, 76.5];
+    const sideStained = [m.stainedBlue, m.stainedGold, m.stainedRed, m.stainedPurple];
+    naveZs.forEach((wz, wi) => {
+      for (const wx of [-39.5, -17.5]) {
+        this.box(`ch-st-w-${wx}-${wz}`, 0.14, 2.75, 0.84, wx, baseY + 3.45, wz, sideStained[wi % sideStained.length]);
+        this.box(`ch-st-f-${wx}-${wz}`, 0.22, 0.1, 0.96, wx, baseY + 4.88, wz, m.gold);
+        this.box(`ch-st-b-${wx}-${wz}`, 0.22, 0.1, 0.96, wx, baseY + 2.02, wz, m.gold);
+      }
+    });
+
+    // Churchyard rose flower beds, white globe lamp posts & benches flanking the front walkway
+    const roseColors = [m.flowerRed, m.flowerWhite, m.flowerPink, m.flowerYellow];
+    for (const bx of [-35.5, -33.5, -23.5, -21.5]) {
+      this.box(`ch-bed-${bx}`, 1.65, 0.22, 1.15, bx, baseY + 0.11, 55.6, m.stoneTrim);
+      this.box(`ch-bed-s-${bx}`, 1.45, 0.24, 0.95, bx, baseY + 0.12, 55.6, m.soil);
+      for (let i = 0; i < 4; i++) {
+        this.box(`ch-bush-${bx}-${i}`, 0.34, 0.26, 0.34, bx - 0.45 + (i % 2) * 0.9, baseY + 0.34, 55.35 + Math.floor(i / 2) * 0.5, m.foliage);
+        const f = MeshBuilder.CreateSphere(`ch-rose-f-${bx}-${i}`, { diameter: 0.2, segments: 6 }, this.scene);
+        f.position.set(bx - 0.45 + (i % 2) * 0.9, baseY + 0.5, 55.35 + Math.floor(i / 2) * 0.5);
+        f.material = roseColors[(Math.abs(Math.round(bx)) + i) % roseColors.length];
+        f.isPickable = false;
+        f.parent = this.root;
+      }
+    }
+    for (const lx of [-31.8, -25.2]) {
+      this.cyl(`ch-lp-${lx}`, 2.6, 0.1, 0.16, lx, baseY + 1.3, 55.4, m.white, 8);
+      const globe = MeshBuilder.CreateSphere(`ch-lg-${lx}`, { diameter: 0.44, segments: 8 }, this.scene);
+      globe.position.set(lx, baseY + 2.75, 55.4);
+      globe.material = m.ledWarm;
+      globe.isPickable = false;
+      globe.parent = this.root;
+    }
+    for (const bnx of [-34.5, -22.5]) {
+      this.box(`ch-bench-s-${bnx}`, 2.0, 0.1, 0.5, bnx, baseY + 0.46, 57.5, m.white);
+      this.box(`ch-bench-b-${bnx}`, 2.0, 0.44, 0.08, bnx, baseY + 0.72, 57.72, m.white);
+      this.box(`ch-bench-l1-${bnx}`, 0.12, 0.44, 0.46, bnx - 0.85, baseY + 0.22, 57.5, m.darkMetal);
+      this.box(`ch-bench-l2-${bnx}`, 0.12, 0.44, 0.46, bnx + 0.85, baseY + 0.22, 57.5, m.darkMetal);
+    }
 
     // Raised wooden altar stage + pulpit + glowing wall cross
-    this.box('ch-stage', 14.0, 0.45, 4.2, -29.0, baseY + 0.23, 76.2, m.darkWood);
-    this.box('ch-pulpit', 1.1, 1.25, 0.85, -29.0, baseY + 1.08, 74.8, m.wood);
-    this.box('ch-cross-v', 0.28, 3.2, 0.16, -29.0, baseY + 3.4, 78.6, m.ledWarm);
-    this.box('ch-cross-h', 1.9, 0.28, 0.16, -29.0, baseY + 4.0, 78.6, m.ledWarm);
+    this.box('ch-stage', 14.0, 0.45, 4.2, -28.5, baseY + 0.23, 76.2, m.darkWood);
+    this.box('ch-pulpit', 1.1, 1.25, 0.85, -28.5, baseY + 1.08, 74.8, m.wood);
+    this.box('ch-cross-v', 0.28, 3.2, 0.16, -28.5, baseY + 3.4, 78.6, m.ledWarm);
+    this.box('ch-cross-h', 1.9, 0.28, 0.16, -28.5, baseY + 4.0, 78.6, m.ledWarm);
 
     // 10 Wooden pews in two clean columns
     for (let z = 63.0; z <= 73.0; z += 2.4) {
-      for (const px of [-34.0, -24.0]) {
+      for (const px of [-33.5, -23.5]) {
         this.box(`ch-pew-s-${px}-${z}`, 5.2, 0.48, 0.56, px, baseY + 0.24, z, m.wood);
         this.box(`ch-pew-b-${px}-${z}`, 5.2, 0.62, 0.12, px, baseY + 0.72, z - 0.26, m.darkWood);
       }
@@ -926,6 +1047,258 @@ export class CityInteriors3D {
     }
   }
 
+  // =========================================================================
+  // 10. CONDOMÍNIOS FECHADOS (Letreiros, Cancelas, Piscina, Chafariz, Jardins)
+  // =========================================================================
+  private buildGatedCondos(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    // Helper for small decorative potted palm tree
+    const addPalmPlanter = (name: string, x: number, z: number) => {
+      this.cyl(`${name}-pot`, 0.58, 0.52, 0.36, x, baseY + 0.29, z, m.terracotta, 10);
+      this.cyl(`${name}-soil`, 0.08, 0.46, 0.46, x, baseY + 0.58, z, m.soil, 10);
+      this.cyl(`${name}-trunk`, 1.45, 0.11, 0.16, x, baseY + 1.25, z, m.wood, 6);
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2;
+        const frond = this.box(`${name}-fr-${i}`, 0.18, 0.06, 0.95, x + Math.sin(ang) * 0.42, baseY + 2.02, z + Math.cos(ang) * 0.42, m.foliage, ang);
+        frond.rotation.x = 0.28;
+      }
+    };
+
+    // Helper for gatehouse red-white striped boom barrier (cancela)
+    const addBoomBarrier = (name: string, x: number, zPivot: number, zEnd: number) => {
+      this.box(`${name}-base`, 0.4, 1.15, 0.4, x, baseY + 0.58, zPivot, m.darkMetal);
+      const len = zEnd - zPivot;
+      const segs = 6;
+      const segLen = len / segs;
+      for (let i = 0; i < segs; i++) {
+        this.box(
+          `${name}-arm-${i}`,
+          0.12,
+          0.12,
+          segLen + 0.01,
+          x,
+          baseY + 1.05,
+          zPivot + (i + 0.5) * segLen,
+          i % 2 === 0 ? m.red : m.white
+        );
+      }
+    };
+
+    // Helper for warm garden bollard lamp
+    const addBollard = (name: string, x: number, z: number) => {
+      this.cyl(`${name}-p`, 0.72, 0.12, 0.14, x, baseY + 0.36, z, m.darkMetal, 8);
+      this.cyl(`${name}-g`, 0.18, 0.14, 0.14, x, baseY + 0.78, z, m.ledWarm, 8);
+      this.cyl(`${name}-c`, 0.06, 0.18, 0.18, x, baseY + 0.9, z, m.darkMetal, 8);
+    };
+
+    // --- CONDOMÍNIO 1: RESIDENCIAL JARDIM DAS PALMEIRAS (x: 49..77, z: 54..86) ---
+    this.addSign(
+      'condo-palmeiras',
+      48.82,
+      baseY + 2.95,
+      70.0,
+      7.4,
+      1.2,
+      Math.PI / 2,
+      '#0f766e',
+      '#fef3c7',
+      'JARDIM DAS PALMEIRAS',
+      'CONDOMÍNIO FECHADO • PORTARIA 24H'
+    );
+    addBoomBarrier('c1-bar', 49.55, 67.8, 72.6);
+    addPalmPlanter('c1-p1', 49.3, 65.4);
+    addPalmPlanter('c1-p2', 49.3, 74.6);
+
+    // Central courtyard swimming pool + teak deck + loungers + umbrellas!
+    const poolX = 65.5;
+    const poolZ = 70.5;
+    this.box('c1-pool-coping', 8.6, 0.22, 3.8, poolX, baseY + 0.11, poolZ, m.stoneTrim);
+    this.box('c1-pool-water', 7.9, 0.18, 3.1, poolX, baseY + 0.16, poolZ, m.water);
+    // Teak deck & 2 loungers with turquoise umbrellas at East end
+    this.box('c1-deck', 3.4, 0.14, 4.0, 71.5, baseY + 0.07, poolZ, m.deckWood);
+    for (const lz of [69.3, 71.7]) {
+      this.box(`c1-lounger-${lz}`, 1.55, 0.18, 0.68, 71.5, baseY + 0.28, lz, m.white);
+      this.box(`c1-lounger-b-${lz}`, 0.45, 0.36, 0.68, 72.1, baseY + 0.48, lz, m.teal);
+      this.cyl(`c1-umb-p-${lz}`, 2.1, 0.06, 0.06, 72.5, baseY + 1.05, lz, m.chrome, 6);
+      this.cyl(`c1-umb-${lz}`, 0.36, 0.12, 1.9, 72.5, baseY + 2.18, lz, m.teal, 8);
+    }
+    addPalmPlanter('c1-p3', 60.4, 68.7);
+    addPalmPlanter('c1-p4', 60.4, 72.3);
+    for (const bx of [54.0, 58.0, 62.0, 69.5]) {
+      addBollard(`c1-b-${bx}`, bx, 68.2);
+      addBollard(`c1-b2-${bx}`, bx, 72.8);
+    }
+
+    // --- CONDOMÍNIO 2: CONDOMÍNIO VILLA SOL (x: 89..116, z: 54..86) ---
+    this.addSign(
+      'condo-villasol',
+      88.82,
+      baseY + 2.95,
+      70.0,
+      7.4,
+      1.2,
+      Math.PI / 2,
+      '#9a3412',
+      '#fde047',
+      'CONDOMÍNIO VILLA SOL',
+      'RESIDENCIAL • LAZER & SEGURANÇA'
+    );
+    addBoomBarrier('c2-bar', 89.55, 67.8, 72.6);
+    addPalmPlanter('c2-p1', 89.3, 65.4);
+    addPalmPlanter('c2-p2', 89.3, 74.6);
+
+    // Central tiered stone water fountain + benches + flowerbeds!
+    const fx = 103.5;
+    const fz = 70.5;
+    this.cyl('c2-fnt-rim', 0.48, 3.6, 3.8, fx, baseY + 0.24, fz, m.stoneTrim, 16);
+    this.cyl('c2-fnt-water', 0.4, 3.15, 3.15, fx, baseY + 0.29, fz, m.water, 16);
+    this.cyl('c2-fnt-ped', 1.15, 0.56, 0.72, fx, baseY + 0.78, fz, m.stoneTrim, 12);
+    this.cyl('c2-fnt-bowl', 0.24, 1.55, 0.8, fx, baseY + 1.38, fz, m.stoneTrim, 14);
+    this.cyl('c2-fnt-w2', 0.14, 1.32, 1.32, fx, baseY + 1.48, fz, m.water, 12);
+    this.cyl('c2-fnt-jet', 0.65, 0.12, 0.24, fx, baseY + 1.78, fz, m.water, 8);
+    // Flanking garden benches & warm bollards
+    for (const bx of [99.6, 107.4]) {
+      this.box(`c2-bn-s-${bx}`, 0.52, 0.1, 1.9, bx, baseY + 0.46, fz, m.wood);
+      this.box(`c2-bn-b-${bx}`, 0.08, 0.42, 1.9, bx + (bx < fx ? -0.22 : 0.22), baseY + 0.7, fz, m.wood);
+      this.box(`c2-bn-l1-${bx}`, 0.48, 0.44, 0.12, bx, baseY + 0.22, fz - 0.82, m.darkMetal);
+      this.box(`c2-bn-l2-${bx}`, 0.48, 0.44, 0.12, bx, baseY + 0.22, fz + 0.82, m.darkMetal);
+    }
+    addPalmPlanter('c2-p3', 97.6, 68.5);
+    addPalmPlanter('c2-p4', 109.4, 68.5);
+    addPalmPlanter('c2-p5', 97.6, 72.5);
+    addPalmPlanter('c2-p6', 109.4, 72.5);
+    for (const bx of [94.0, 98.5, 108.5, 112.0]) {
+      addBollard(`c2-b-${bx}`, bx, 68.1);
+      addBollard(`c2-b2-${bx}`, bx, 72.9);
+    }
+  }
+
+  // =========================================================================
+  // 11. DECORAÇÃO EXTERNA DAS CASAS (Floreiras, Lanternas, Correio, AC, Jardins)
+  // Meshes agrupados por material via Mesh.MergeMeshes para máximo FPS!
+  // =========================================================================
+  private buildHouseExteriorDecor(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    const anchors = getTownHouseDecorAnchors();
+    if (!anchors.length) return;
+
+    const buckets = new Map<StandardMaterial, Mesh[]>();
+    const addToBucket = (mat: StandardMaterial, mesh: Mesh) => {
+      let arr = buckets.get(mat);
+      if (!arr) {
+        arr = [];
+        buckets.set(mat, arr);
+      }
+      arr.push(mesh);
+    };
+    const qBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: StandardMaterial, rotY = 0) => {
+      const mesh = MeshBuilder.CreateBox('hd', { width: w, height: h, depth: d }, this.scene);
+      mesh.position.set(x, y, z);
+      if (rotY !== 0) mesh.rotation.y = rotY;
+      addToBucket(mat, mesh);
+    };
+
+    const flowerMats = [m.flowerRed, m.flowerPink, m.flowerYellow, m.flowerViolet, m.flowerWhite];
+    const mailMats = [m.red, m.blue, m.yellow, m.teal, m.darkMetal];
+
+    anchors.forEach((h, hi) => {
+      // Strictly protect the user's house footprint
+      if (h.bx0 >= -44 && h.bx1 <= -12 && h.bz0 >= 3 && h.bz1 <= 18) return;
+
+      const isZLine = h.facing === 'E' || h.facing === 'W';
+      const nx = h.facing === 'E' ? 1 : h.facing === 'W' ? -1 : 0;
+      const nz = h.facing === 'N' ? 1 : h.facing === 'S' ? -1 : 0;
+      const tx = isZLine ? 0 : 1; // tangent along facade
+      const tz = isZLine ? 1 : 0;
+
+      // 1. Window flower boxes (floreiras com flores coloridas!) under front windows
+      h.windowSpots.forEach(([wx, wy, wz], wi) => {
+        // FULL window outer face sits 0.5m from voxel center (wx+0.5, wz+0.5)
+        const cx = wx + 0.5 + nx * 0.62;
+        const cz = wz + 0.5 + nz * 0.62;
+        const cy = wy + 0.08;
+        const bw = isZLine ? 0.24 : 0.86;
+        const bd = isZLine ? 0.86 : 0.24;
+        qBox(bw, 0.2, bd, cx, cy, cz, m.terracotta);
+        qBox(bw * 0.84, 0.06, bd * 0.84, cx, cy + 0.1, cz, m.soil);
+        // 3 bright 3D blossoms per flower box
+        const fMatA = flowerMats[(hi + wi) % flowerMats.length];
+        const fMatB = flowerMats[(hi + wi + 2) % flowerMats.length];
+        for (let b = -1; b <= 1; b++) {
+          const bx = cx + tx * b * 0.24;
+          const bz = cz + tz * b * 0.24;
+          qBox(0.14, 0.14, 0.14, bx, cy + 0.2, bz, b === 0 ? fMatB : fMatA);
+        }
+      });
+
+      // 2. Warm glowing wall/porch lantern right beside the front door (mounted on WALL_CENTER outer face +0.13)
+      const lx = h.doorX + 0.5 + nx * 0.22 + tx * 0.66;
+      const lz = h.doorZ + 0.5 + nz * 0.22 + tz * 0.66;
+      qBox(0.1, 0.08, 0.1, lx - nx * 0.04, baseY + 2.25, lz - nz * 0.04, m.darkMetal);
+      qBox(0.16, 0.22, 0.16, lx, baseY + 2.1, lz, m.ledWarm);
+      qBox(0.2, 0.05, 0.2, lx, baseY + 2.22, lz, m.darkMetal);
+
+      // 3. Colorful mailbox beside the front gate (when house has a front fence/setback)
+      if (h.setback > 0) {
+        const mx = h.gateX + 0.5 + nx * 0.24 - tx * 0.82;
+        const mz = h.gateZ + 0.5 + nz * 0.24 - tz * 0.82;
+        qBox(0.08, 0.95, 0.08, mx, baseY + 0.48, mz, m.darkMetal);
+        qBox(isZLine ? 0.34 : 0.22, 0.2, isZLine ? 0.22 : 0.34, mx + nx * 0.04, baseY + 0.98, mz + nz * 0.04, mailMats[hi % mailMats.length]);
+      }
+
+      // 4. Exterior split AC condenser unit on modern / platibanda / shed houses
+      if (h.roofStyle === 2 || h.roofStyle === 3 || h.roofStyle === 5) {
+        const acPosX = isZLine
+          ? (h.facing === 'E' ? h.bx1 : h.bx0) + 0.5 + nx * 0.28
+          : h.bx0 + 1.5;
+        const acPosZ = isZLine
+          ? h.bz0 + 1.5
+          : (h.facing === 'N' ? h.bz1 : h.bz0) + 0.5 + nz * 0.28;
+        const acY = baseY + (h.floors >= 2 ? 4.35 : 2.95);
+        const aw = isZLine ? 0.3 : 0.72;
+        const ad = isZLine ? 0.72 : 0.3;
+        qBox(aw, 0.48, ad, acPosX, acY, acPosZ, m.acUnit);
+        qBox(isZLine ? 0.05 : 0.34, 0.32, isZLine ? 0.34 : 0.05, acPosX + nx * 0.16, acY, acPosZ + nz * 0.16, m.darkMetal);
+      }
+
+      // 5. Front yard garden flower clusters & potted plants on houses with gardens
+      if (h.hasGarden && h.setback >= 2) {
+        for (const side of [-1, 1]) {
+          // Potted plant flanking the front door
+          const px = h.doorX + 0.5 + nx * 0.46 + tx * side * 0.78;
+          const pz = h.doorZ + 0.5 + nz * 0.46 + tz * side * 0.78;
+          qBox(0.32, 0.34, 0.32, px, baseY + 0.17, pz, m.terracotta);
+          qBox(0.38, 0.36, 0.38, px, baseY + 0.48, pz, m.foliage);
+          qBox(0.18, 0.14, 0.18, px, baseY + 0.7, pz, flowerMats[(hi + (side > 0 ? 1 : 3)) % flowerMats.length]);
+
+          // Low flowerbed patch partway into the front yard
+          const gy = baseY + 0.09;
+          const gx = h.doorX + 0.5 + nx * 1.15 + tx * side * 1.65;
+          const gz = h.doorZ + 0.5 + nz * 1.15 + tz * side * 1.65;
+          const insideLot = gx > h.x0 + 0.3 && gx < h.x1 + 0.7 && gz > h.z0 + 0.3 && gz < h.z1 + 0.7;
+          const outsideHouse = gx < h.bx0 || gx > h.bx1 + 1 || gz < h.bz0 || gz > h.bz1 + 1;
+          if (insideLot && outsideHouse) {
+            qBox(0.68, 0.14, 0.68, gx, gy, gz, m.foliage);
+            qBox(0.18, 0.16, 0.18, gx - 0.16, gy + 0.14, gz - 0.14, flowerMats[(hi + 0) % flowerMats.length]);
+            qBox(0.18, 0.16, 0.18, gx + 0.16, gy + 0.14, gz + 0.14, flowerMats[(hi + 2) % flowerMats.length]);
+          }
+        }
+      }
+    });
+
+    // Merge each material bucket into a single lightweight static draw call!
+    let batchIdx = 0;
+    buckets.forEach((meshes, mat) => {
+      if (meshes.length === 0) return;
+      const merged = Mesh.MergeMeshes(meshes, true, true, undefined, false, false);
+      if (merged) {
+        merged.name = `house-decor-batch-${batchIdx++}`;
+        merged.material = mat;
+        merged.isPickable = false;
+        merged.freezeWorldMatrix();
+        merged.parent = this.root;
+      }
+    });
+  }
+
   public update(dt: number): void {
     if (this.disposed) return;
     this.animTime += dt;
@@ -937,6 +1310,11 @@ export class CityInteriors3D {
     if (this.fireMat) {
       const f = 0.85 + Math.sin(this.animTime * 8.5) * 0.15 + Math.cos(this.animTime * 13.0) * 0.08;
       this.fireMat.emissiveColor = new Color3(f, f * 0.42, 0.06);
+    }
+    // Subtle sunlit shimmer on condominium pool & fountain water
+    if (this.waterMat) {
+      const w = 0.48 + Math.sin(this.animTime * 2.1) * 0.08;
+      this.waterMat.emissiveColor = new Color3(0.03 * w * 2, 0.38 * w * 1.4, 0.46 * w * 1.4);
     }
   }
 

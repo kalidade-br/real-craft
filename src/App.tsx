@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { FurnitureBar } from './components/FurnitureBar';
 import { FurnitureCatalogModal } from './components/FurnitureCatalogModal';
+import { GraphicsSettingsPanel } from './components/GraphicsSettingsPanel';
 import { ActiveStation, InteractiveBlockModal } from './components/InteractiveBlockModal';
 import { MobileHudControls } from './components/MobileHudControls';
 import { PaintBar, PAINT_PRESETS } from './components/PaintBar';
@@ -103,6 +104,11 @@ import { BlockRotation, BlockShape, BlockShapeType, NIB_SIZE_OPTIONS, NibSizeInd
 import { soundManager } from './game/sound';
 import { getBlockPreviewUrl } from './game/textures';
 import { ControlMode, ScreenYouTubeInfo, SeatedFurnitureInfo, TimeOfDay, TvRemoteInfo, VoxelEngine } from './game/VoxelEngine';
+import {
+  getDefaultGraphicsSettings,
+  GraphicsSettings,
+  sanitizeGraphicsSettings,
+} from './game/graphicsSettings';
 import type { NearbyVehicleInfo, VehicleHudInfo } from './game/vehicles3D';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -126,6 +132,7 @@ interface SavedPrefs {
   paintColor: string;
   hudHidden?: boolean;
   fillSpaceMode?: boolean;
+  graphics?: GraphicsSettings;
   toolsMigratedV2?: boolean;
   ceramicMigratedV3?: boolean;
   diagonalCeramicMigratedV4?: boolean;
@@ -147,6 +154,7 @@ function loadPrefs(): SavedPrefs {
     paintColor: '#f8fafc',
     hudHidden: false,
     fillSpaceMode: false,
+    graphics: getDefaultGraphicsSettings(),
     toolsMigratedV2: true,
     ceramicMigratedV3: true,
     diagonalCeramicMigratedV4: true,
@@ -256,6 +264,7 @@ function loadPrefs(): SavedPrefs {
       paintColor: validPaintColor,
       hudHidden: Boolean(parsed.hudHidden),
       fillSpaceMode: Boolean(parsed.fillSpaceMode),
+      graphics: sanitizeGraphicsSettings(parsed.graphics, defaults.graphics),
       toolsMigratedV2: true,
       ceramicMigratedV3: true,
       diagonalCeramicMigratedV4: true,
@@ -308,6 +317,9 @@ export default function App() {
   const [fillSpaceMode, setFillSpaceMode] = useState<boolean>(Boolean(initialPrefs.fillSpaceMode));
   const [paintColor, setPaintColor] = useState<string>(initialPrefs.paintColor);
   const [hudHidden, setHudHidden] = useState<boolean>(Boolean(initialPrefs.hudHidden));
+  const [graphicsSettings, setGraphicsSettings] = useState<GraphicsSettings>(
+    () => initialPrefs.graphics ?? getDefaultGraphicsSettings()
+  );
   const [furnitureCatalogOpen, setFurnitureCatalogOpen] = useState(false);
   const [heldFurnitureId, setHeldFurnitureId] = useState<string | null>(null);
   const [furnitureYaw, setFurnitureYaw] = useState(0);
@@ -423,6 +435,7 @@ export default function App() {
         paintColor,
         hudHidden,
         fillSpaceMode,
+        graphics: graphicsSettings,
         toolsMigratedV2: true,
         ceramicMigratedV3: true,
         diagonalCeramicMigratedV4: true,
@@ -431,7 +444,16 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-  }, [controlMode, hotbar, activeSlot, timeOfDay, muted, sculptShape, slabThin, slabCenter, sculptRotationMode, nibSideMode, nibSize, paintColor, hudHidden, fillSpaceMode]);
+  }, [controlMode, hotbar, activeSlot, timeOfDay, muted, sculptShape, slabThin, slabCenter, sculptRotationMode, nibSideMode, nibSize, paintColor, hudHidden, fillSpaceMode, graphicsSettings]);
+
+  const handleGraphicsSettingsChange = useCallback((next: GraphicsSettings) => {
+    setGraphicsSettings(next);
+    engineRef.current?.applyGraphicsSettings(next);
+  }, []);
+
+  const getChunkStats = useCallback(() => {
+    return engineRef.current?.getChunkRuntimeStats() ?? null;
+  }, []);
 
   const selectHotbarSlot = useCallback((slot: number) => {
     const clamped = ((slot % 9) + 9) % 9;
@@ -718,6 +740,7 @@ export default function App() {
     engine.registerTvOverlayElement(tvOverlayRef.current);
     engine.registerPcOverlayElement(pcOverlayRef.current);
     engine.setControlMode(initialPrefs.controlMode);
+    engine.applyGraphicsSettings(initialPrefs.graphics ?? getDefaultGraphicsSettings());
     engine.setTimeOfDay(initialPrefs.timeOfDay);
     engine.setSculptShape(initialPrefs.sculptShape);
     engine.setSlabThin(initialPrefs.slabThin ?? true);
@@ -2638,6 +2661,13 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {/* Chunk Rendering & Performance Optimization */}
+            <GraphicsSettingsPanel
+              settings={graphicsSettings}
+              onChange={handleGraphicsSettingsChange}
+              getStats={getChunkStats}
+            />
 
             {/* Portable HTML Map Backup (with live front photo + date + full map data) */}
             <div className="bg-slate-950/60 border border-white/10 rounded-xl p-3.5 mb-5">
