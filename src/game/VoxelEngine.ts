@@ -38,6 +38,8 @@ import { GRANITE_FRUTEIRA_IDS } from './graniteFruteiraSet';
 import { KITCHEN_SINK_5_IDS } from './kitchenSinkSet';
 import { FLORAL_CHAIR_ID, MARBLE_TABLE_ID } from './marbleFloralDiningSet';
 import { PARROT_CAGE_IDS } from './parrotCageSet';
+import { TV_RACK_CLUTTER_IDS } from './tvRackClutterSet';
+import { SANTA_FLOOR_RACK_IDS } from './santaShelfFloorRackSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
   AABB,
@@ -2582,6 +2584,28 @@ export class VoxelEngine {
         if (res.sound === 'pour') soundManager.playWaterPour();
         else if (res.sound === 'flower') soundManager.playFabricSway();
         else if (res.sound === 'glass') soundManager.playDishClatter();
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (TV_RACK_CLUTTER_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactTvRackPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'door') soundManager.playDoor(Boolean(res.flag));
+        else if (res.sound === 'crinkle') soundManager.playPlasticCrinkle();
+        else if (res.sound === 'fabric') soundManager.playFabricSway();
+        else if (res.sound === 'clatter') soundManager.playDishClatter();
+        else if (res.sound === 'snap') soundManager.playPlasticSnap(true);
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (SANTA_FLOOR_RACK_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactSantaFloorRackPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'jingle') soundManager.playNote(9);
+        else if (res.sound === 'crinkle') soundManager.playPlasticCrinkle();
+        else if (res.sound === 'fabric') soundManager.playFabricSway();
+        else if (res.sound === 'clatter') soundManager.playDishClatter();
+        else if (res.sound === 'snap') soundManager.playPlasticSnap(true);
         else soundManager.playSelect();
         this.callbacks.onToast?.(res.msg);
       }

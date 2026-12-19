@@ -1293,6 +1293,52 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     accentColor: '#e5e7eb',
     isProcedural: true,
   },
+  // =========================================================================
+  // RACK / PAINEL DE TV (3 BLOCOS, ALTO E FUNDO) C/ BAGUNÇA COMPLETA
+  // =========================================================================
+  {
+    id: 'rack_tv_bagunca_3b',
+    meshIndex: -1,
+    name: 'Rack de TV c/ Bagunça (3 blocos)',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [3.0, 2.52, 0.88],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#6e6253',
+    isProcedural: true,
+  },
+  // =========================================================================
+  // PRATELEIRA DE PAREDE C/ PAPAI NOEL & RACK DE CHÃO VERDE C/ BAGUNÇA
+  // =========================================================================
+  {
+    id: 'prateleira_canto_papai_noel',
+    meshIndex: -1,
+    name: 'Prateleira de Parede c/ Papai Noel',
+    category: 'Decoração & Lazer',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.46, 0.68, 0.34],
+    scale: 1,
+    frontYaw: 0,
+    wallMountable: true,
+    interactiveKind: 'wood',
+    accentColor: '#8b8a84',
+    isProcedural: true,
+  },
+  {
+    id: 'rack_chao_bagunca',
+    meshIndex: -1,
+    name: 'Rack de Chão Verde c/ Bagunça',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.62, 0.90, 0.82],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#7b9c80',
+    isProcedural: true,
+  },
 ];
 
 export const FURNITURE_BY_ID: Record<string, FurnitureDefinition> = Object.fromEntries(

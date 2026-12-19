@@ -134,6 +134,27 @@ import {
   MarbleDiningHandle,
   renderMarbleDiningPreviewDataUrl,
 } from './marbleFloralDiningSet';
+import {
+  attachTvRackParts,
+  buildTvRackCarcassMesh,
+  buildTvRackTemplateMesh,
+  renderTvRackPreviewDataUrl,
+  TV_RACK_CLUTTER_IDS,
+  TvRackHandle,
+} from './tvRackClutterSet';
+import {
+  attachFloorRackParts,
+  attachSantaShelfParts,
+  buildFloorRackCarcassMesh,
+  buildFloorRackTemplateMesh,
+  buildSantaShelfCarcassMesh,
+  buildSantaShelfTemplateMesh,
+  FLOOR_RACK_CLUTTER_ID,
+  renderSantaRackPreviewDataUrl,
+  SANTA_FLOOR_RACK_IDS,
+  SANTA_WALL_SHELF_ID,
+  SantaRackHandle,
+} from './santaShelfFloorRackSet';
 import { AABB } from './shapes';
 
 export interface FurnitureTemplate {
@@ -177,6 +198,8 @@ interface ActiveFurnitureInstance {
   fruteiraRig?: GraniteFruteiraHandle;
   kitchenSinkRig?: KitchenSinkHandle;
   marbleDiningRig?: MarbleDiningHandle;
+  tvRackRig?: TvRackHandle;
+  santaRackRig?: SantaRackHandle;
 }
 
 function linearToSrgbChannel(c: number): number {
@@ -421,6 +444,9 @@ export class FurnitureManager {
   private kitchenSinkCarcassMesh: Mesh | null = null;
   private marbleTableCarcassMesh: Mesh | null = null;
   private floralChairCarcassMesh: Mesh | null = null;
+  private tvRackCarcassMesh: Mesh | null = null;
+  private santaShelfCarcassMesh: Mesh | null = null;
+  private floorRackCarcassMesh: Mesh | null = null;
   private onCornerEventCallback?: (msg: string) => void;
   private onReadyCallback?: (previews: Record<string, string>) => void;
 
@@ -884,6 +910,54 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (TV_RACK_CLUTTER_IDS.has(def.id)) {
+          const fullMesh = buildTvRackTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildTvRackCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.tvRackCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderTvRackPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (SANTA_FLOOR_RACK_IDS.has(def.id)) {
+          const isShelf = def.id === SANTA_WALL_SHELF_ID;
+          const fullMesh = isShelf
+            ? buildSantaShelfTemplateMesh(this.scene, this.material)
+            : buildFloorRackTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = isShelf
+            ? buildSantaShelfCarcassMesh(this.scene, this.material)
+            : buildFloorRackCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          if (isShelf) this.santaShelfCarcassMesh = carcass;
+          else this.floorRackCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderSantaRackPreviewDataUrl(def.id);
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -949,6 +1023,8 @@ export class FurnitureManager {
       inst.fruteiraRig?.dispose();
       inst.kitchenSinkRig?.dispose();
       inst.marbleDiningRig?.dispose();
+      inst.tvRackRig?.dispose();
+      inst.santaRackRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -1034,6 +1110,8 @@ export class FurnitureManager {
     let fruteiraRig: GraniteFruteiraHandle | undefined;
     let kitchenSinkRig: KitchenSinkHandle | undefined;
     let marbleDiningRig: MarbleDiningHandle | undefined;
+    let tvRackRig: TvRackHandle | undefined;
+    let santaRackRig: SantaRackHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -1188,6 +1266,36 @@ export class FurnitureManager {
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
       marbleDiningRig = attachFloralChairParts(cloned, this.scene, item.uid);
       mesh = cloned;
+    } else if (TV_RACK_CLUTTER_IDS.has(item.furnitureId) && this.tvRackCarcassMesh) {
+      const cloned = this.tvRackCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      tvRackRig = attachTvRackParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (item.furnitureId === SANTA_WALL_SHELF_ID && this.santaShelfCarcassMesh) {
+      const cloned = this.santaShelfCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      santaRackRig = attachSantaShelfParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (item.furnitureId === FLOOR_RACK_CLUTTER_ID && this.floorRackCarcassMesh) {
+      const cloned = this.floorRackCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      santaRackRig = attachFloorRackParts(cloned, this.scene, item.uid);
+      mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -1244,6 +1352,8 @@ export class FurnitureManager {
       fruteiraRig,
       kitchenSinkRig,
       marbleDiningRig,
+      tvRackRig,
+      santaRackRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1418,6 +1528,24 @@ export class FurnitureManager {
     return inst.marbleDiningRig.interact(partKey);
   }
 
+  public interactTvRackPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<TvRackHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.tvRackRig) return null;
+    return inst.tvRackRig.interact(partKey);
+  }
+
+  public interactSantaFloorRackPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<SantaRackHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.santaRackRig) return null;
+    return inst.santaRackRig.interact(partKey);
+  }
+
   public updateAnimations(dt: number): void {
     const speed = Math.min(1, dt * 8.5);
     for (const inst of this.instances.values()) {
@@ -1522,6 +1650,8 @@ export class FurnitureManager {
       inst.fruteiraRig?.update(dt);
       inst.kitchenSinkRig?.update(dt);
       inst.marbleDiningRig?.update(dt);
+      inst.tvRackRig?.update(dt);
+      inst.santaRackRig?.update(dt);
     }
   }
 
@@ -2131,6 +2261,8 @@ export class FurnitureManager {
     inst.fruteiraRig?.dispose();
     inst.kitchenSinkRig?.dispose();
     inst.marbleDiningRig?.dispose();
+    inst.tvRackRig?.dispose();
+    inst.santaRackRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -2331,6 +2463,12 @@ export class FurnitureManager {
     this.marbleTableCarcassMesh = null;
     this.floralChairCarcassMesh?.dispose();
     this.floralChairCarcassMesh = null;
+    this.tvRackCarcassMesh?.dispose();
+    this.tvRackCarcassMesh = null;
+    this.santaShelfCarcassMesh?.dispose();
+    this.santaShelfCarcassMesh = null;
+    this.floorRackCarcassMesh?.dispose();
+    this.floorRackCarcassMesh = null;
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();
