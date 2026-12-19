@@ -36,6 +36,7 @@ import { LAUNDRY_CORNER_IDS } from './laundryCornerSet';
 import { MICROWAVE_CORNER_IDS } from './microwaveCornerSet';
 import { GRANITE_FRUTEIRA_IDS } from './graniteFruteiraSet';
 import { KITCHEN_SINK_5_IDS } from './kitchenSinkSet';
+import { FLORAL_CHAIR_ID, MARBLE_TABLE_ID } from './marbleFloralDiningSet';
 import { PARROT_CAGE_IDS } from './parrotCageSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
@@ -1738,7 +1739,7 @@ export class VoxelEngine {
       }
     }
 
-    if (this.heldFurnitureId === 'white_tubular_chair') {
+    if (this.heldFurnitureId === 'white_tubular_chair' || this.heldFurnitureId === FLORAL_CHAIR_ID) {
       const snap = this.furnitureManager.findGraniteTableSnap(px, py, pz);
       if (snap) {
         px = snap.x;
@@ -2572,6 +2573,15 @@ export class VoxelEngine {
         else if (res.sound === 'clatter') soundManager.playDishClatter();
         else if (res.sound === 'wash') soundManager.playDishWash();
         else if (res.sound === 'door') soundManager.playDoor(Boolean(res.flag));
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (def.id === MARBLE_TABLE_ID) {
+      const res = this.furnitureManager.interactMarbleDiningPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'pour') soundManager.playWaterPour();
+        else if (res.sound === 'flower') soundManager.playFabricSway();
+        else if (res.sound === 'glass') soundManager.playDishClatter();
         else soundManager.playSelect();
         this.callbacks.onToast?.(res.msg);
       }

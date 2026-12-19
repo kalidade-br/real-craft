@@ -117,6 +117,22 @@ import {
   KitchenSinkHandle,
   renderKitchenSinkPreviewDataUrl,
 } from './kitchenSinkSet';
+import {
+  attachFloralChairParts,
+  attachMarbleTableParts,
+  buildFloralChairCarcassMesh,
+  buildFloralChairTemplateMesh,
+  buildMarbleSetBundleTemplateMesh,
+  buildMarbleTableCarcassMesh,
+  buildMarbleTableTemplateMesh,
+  FLORAL_CHAIR_ID,
+  MARBLE_CHAIR_SNAP_DISTANCE,
+  MARBLE_DINING_IDS,
+  MARBLE_SET_4C_ID,
+  MARBLE_TABLE_ID,
+  MarbleDiningHandle,
+  renderMarbleDiningPreviewDataUrl,
+} from './marbleFloralDiningSet';
 import { AABB } from './shapes';
 
 export interface FurnitureTemplate {
@@ -159,6 +175,7 @@ interface ActiveFurnitureInstance {
   parrotRig?: ParrotCageHandle;
   fruteiraRig?: GraniteFruteiraHandle;
   kitchenSinkRig?: KitchenSinkHandle;
+  marbleDiningRig?: MarbleDiningHandle;
 }
 
 function linearToSrgbChannel(c: number): number {
@@ -401,6 +418,8 @@ export class FurnitureManager {
   private parrotCarcassMesh: Mesh | null = null;
   private fruteiraCarcassMesh: Mesh | null = null;
   private kitchenSinkCarcassMesh: Mesh | null = null;
+  private marbleTableCarcassMesh: Mesh | null = null;
+  private floralChairCarcassMesh: Mesh | null = null;
   private onCornerEventCallback?: (msg: string) => void;
   private onReadyCallback?: (previews: Record<string, string>) => void;
 
@@ -831,6 +850,39 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (MARBLE_DINING_IDS.has(def.id)) {
+          const fullMesh =
+            def.id === MARBLE_TABLE_ID
+              ? buildMarbleTableTemplateMesh(this.scene, this.material)
+              : def.id === FLORAL_CHAIR_ID
+                ? buildFloralChairTemplateMesh(this.scene, this.material)
+                : buildMarbleSetBundleTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          if (def.id === MARBLE_TABLE_ID) {
+            const c = buildMarbleTableCarcassMesh(this.scene, this.material);
+            c.isPickable = false;
+            c.setEnabled(false);
+            this.marbleTableCarcassMesh = c;
+          } else if (def.id === FLORAL_CHAIR_ID) {
+            const c = buildFloralChairCarcassMesh(this.scene, this.material);
+            c.isPickable = false;
+            c.setEnabled(false);
+            this.floralChairCarcassMesh = c;
+          }
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderMarbleDiningPreviewDataUrl(def.id);
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -895,6 +947,7 @@ export class FurnitureManager {
       inst.parrotRig?.dispose();
       inst.fruteiraRig?.dispose();
       inst.kitchenSinkRig?.dispose();
+      inst.marbleDiningRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -979,6 +1032,7 @@ export class FurnitureManager {
     let parrotRig: ParrotCageHandle | undefined;
     let fruteiraRig: GraniteFruteiraHandle | undefined;
     let kitchenSinkRig: KitchenSinkHandle | undefined;
+    let marbleDiningRig: MarbleDiningHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -1113,6 +1167,26 @@ export class FurnitureManager {
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
       kitchenSinkRig = attachKitchenSinkParts(cloned, this.scene, this.material, item.uid);
       mesh = cloned;
+    } else if (item.furnitureId === MARBLE_TABLE_ID && this.marbleTableCarcassMesh) {
+      const cloned = this.marbleTableCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      marbleDiningRig = attachMarbleTableParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (item.furnitureId === FLORAL_CHAIR_ID && this.floralChairCarcassMesh) {
+      const cloned = this.floralChairCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      marbleDiningRig = attachFloralChairParts(cloned, this.scene, item.uid);
+      mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -1168,6 +1242,7 @@ export class FurnitureManager {
       parrotRig,
       fruteiraRig,
       kitchenSinkRig,
+      marbleDiningRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1333,6 +1408,15 @@ export class FurnitureManager {
     return inst.kitchenSinkRig.interact(partKey);
   }
 
+  public interactMarbleDiningPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<MarbleDiningHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.marbleDiningRig) return null;
+    return inst.marbleDiningRig.interact(partKey);
+  }
+
   public updateAnimations(dt: number): void {
     const speed = Math.min(1, dt * 8.5);
     for (const inst of this.instances.values()) {
@@ -1436,6 +1520,7 @@ export class FurnitureManager {
       inst.parrotRig?.update(dt);
       inst.fruteiraRig?.update(dt);
       inst.kitchenSinkRig?.update(dt);
+      inst.marbleDiningRig?.update(dt);
     }
   }
 
@@ -1552,22 +1637,25 @@ export class FurnitureManager {
   ): { x: number; y: number; z: number; yaw: number } | null {
     let best: { x: number; y: number; z: number; yaw: number; dist: number } | null = null;
     for (const inst of this.instances.values()) {
-      if (inst.data.furnitureId !== GRANITE_TABLE_ID) continue;
+      const isGranite = inst.data.furnitureId === GRANITE_TABLE_ID;
+      const isMarble = inst.data.furnitureId === MARBLE_TABLE_ID;
+      if (!isGranite && !isMarble) continue;
       if (Math.abs(wy - inst.data.y) > 0.35) continue;
       const dx = wx - inst.data.x;
       const dz = wz - inst.data.z;
       const d = Math.hypot(dx, dz);
-      if (d > 1.25 || d < 0.01) continue;
+      if (d > 1.28 || d < 0.01) continue;
 
+      const snapDist = isMarble ? MARBLE_CHAIR_SNAP_DISTANCE : CHAIR_SNAP_DISTANCE;
       const tYaw = inst.data.yaw;
       const cos = Math.cos(tYaw);
       const sin = Math.sin(tYaw);
       // 4 sides in table local coords: +Z, -Z, +X, -X (chair front faces inward toward table center!)
       const sides: Array<{ lx: number; lz: number; yaw: number }> = [
-        { lx: 0, lz: CHAIR_SNAP_DISTANCE, yaw: tYaw + Math.PI },
-        { lx: 0, lz: -CHAIR_SNAP_DISTANCE, yaw: tYaw },
-        { lx: CHAIR_SNAP_DISTANCE, lz: 0, yaw: tYaw - Math.PI * 0.5 },
-        { lx: -CHAIR_SNAP_DISTANCE, lz: 0, yaw: tYaw + Math.PI * 0.5 },
+        { lx: 0, lz: snapDist, yaw: tYaw + Math.PI },
+        { lx: 0, lz: -snapDist, yaw: tYaw },
+        { lx: snapDist, lz: 0, yaw: tYaw - Math.PI * 0.5 },
+        { lx: -snapDist, lz: 0, yaw: tYaw + Math.PI * 0.5 },
       ];
       for (const s of sides) {
         const sx = inst.data.x + s.lx * cos + s.lz * sin;
@@ -1980,6 +2068,29 @@ export class FurnitureManager {
     yaw: number
   ): PlacedFurniture | null {
     if (!(furnitureId in FURNITURE_BY_ID)) return null;
+    if (furnitureId === MARBLE_SET_4C_ID) {
+      // Spawn the black marble table + 4 separate, independent, snappable floral chairs tucked in!
+      const table = this.placeFurniture(MARBLE_TABLE_ID, x, y, z, yaw);
+      const cos = Math.cos(yaw);
+      const sin = Math.sin(yaw);
+      const d = MARBLE_CHAIR_SNAP_DISTANCE;
+      const sides: Array<{ lx: number; lz: number; cyaw: number }> = [
+        { lx: 0, lz: d, cyaw: yaw + Math.PI },
+        { lx: 0, lz: -d, cyaw: yaw },
+        { lx: d, lz: 0, cyaw: yaw - Math.PI * 0.5 },
+        { lx: -d, lz: 0, cyaw: yaw + Math.PI * 0.5 },
+      ];
+      for (const s of sides) {
+        this.placeFurniture(
+          FLORAL_CHAIR_ID,
+          x + s.lx * cos + s.lz * sin,
+          y,
+          z - s.lx * sin + s.lz * cos,
+          s.cyaw
+        );
+      }
+      return table;
+    }
     const uid = `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     const item: PlacedFurniture = {
       uid,
@@ -2018,6 +2129,7 @@ export class FurnitureManager {
     inst.parrotRig?.dispose();
     inst.fruteiraRig?.dispose();
     inst.kitchenSinkRig?.dispose();
+    inst.marbleDiningRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -2214,6 +2326,10 @@ export class FurnitureManager {
     this.fruteiraCarcassMesh = null;
     this.kitchenSinkCarcassMesh?.dispose();
     this.kitchenSinkCarcassMesh = null;
+    this.marbleTableCarcassMesh?.dispose();
+    this.marbleTableCarcassMesh = null;
+    this.floralChairCarcassMesh?.dispose();
+    this.floralChairCarcassMesh = null;
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();

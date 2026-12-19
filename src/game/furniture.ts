@@ -1250,6 +1250,49 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     accentColor: '#6b4226',
     isProcedural: true,
   },
+  // =========================================================================
+  // CONJUNTO MESA DE MÁRMORE PRETO + 4 CADEIRAS TUBULARES FLORAIS (SEPARADAS!)
+  // =========================================================================
+  {
+    id: 'conjunto_mesa_marmore_4c',
+    meshIndex: -1,
+    name: 'Conjunto Mesa Mármore + 4 Cadeiras',
+    category: 'Mesas & Cadeiras',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.28, 1.05, 1.28],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#334155',
+    isProcedural: true,
+  },
+  {
+    id: 'mesa_marmore_preto',
+    meshIndex: -1,
+    name: 'Mesa de Mármore Preto (4 Pés Brancos)',
+    category: 'Mesas & Cadeiras',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.94, 1.05, 0.94],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'stone',
+    accentColor: '#1f2937',
+    isProcedural: true,
+  },
+  {
+    id: 'cadeira_floral_branca',
+    meshIndex: -1,
+    name: 'Cadeira Tubular Branca Floral',
+    category: 'Mesas & Cadeiras',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.42, 0.91, 0.44],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.05, forwardOffset: 0.08, label: 'Sentado na cadeira floral' },
+    accentColor: '#e5e7eb',
+    isProcedural: true,
+  },
 ];
 
 export const FURNITURE_BY_ID: Record<string, FurnitureDefinition> = Object.fromEntries(
