@@ -126,7 +126,8 @@ import {
   buildMarbleTableCarcassMesh,
   buildMarbleTableTemplateMesh,
   FLORAL_CHAIR_ID,
-  MARBLE_CHAIR_SNAP_DISTANCE,
+  MARBLE_CHAIR_SNAP_X,
+  MARBLE_CHAIR_SNAP_Z,
   MARBLE_DINING_IDS,
   MARBLE_SET_4C_ID,
   MARBLE_TABLE_ID,
@@ -1644,18 +1645,19 @@ export class FurnitureManager {
       const dx = wx - inst.data.x;
       const dz = wz - inst.data.z;
       const d = Math.hypot(dx, dz);
-      if (d > 1.28 || d < 0.01) continue;
+      if (d > (isMarble ? 1.85 : 1.28) || d < 0.01) continue;
 
-      const snapDist = isMarble ? MARBLE_CHAIR_SNAP_DISTANCE : CHAIR_SNAP_DISTANCE;
+      const snapX = isMarble ? MARBLE_CHAIR_SNAP_X : CHAIR_SNAP_DISTANCE;
+      const snapZ = isMarble ? MARBLE_CHAIR_SNAP_Z : CHAIR_SNAP_DISTANCE;
       const tYaw = inst.data.yaw;
       const cos = Math.cos(tYaw);
       const sin = Math.sin(tYaw);
       // 4 sides in table local coords: +Z, -Z, +X, -X (chair front faces inward toward table center!)
       const sides: Array<{ lx: number; lz: number; yaw: number }> = [
-        { lx: 0, lz: snapDist, yaw: tYaw + Math.PI },
-        { lx: 0, lz: -snapDist, yaw: tYaw },
-        { lx: snapDist, lz: 0, yaw: tYaw - Math.PI * 0.5 },
-        { lx: -snapDist, lz: 0, yaw: tYaw + Math.PI * 0.5 },
+        { lx: 0, lz: snapZ, yaw: tYaw + Math.PI },
+        { lx: 0, lz: -snapZ, yaw: tYaw },
+        { lx: snapX, lz: 0, yaw: tYaw - Math.PI * 0.5 },
+        { lx: -snapX, lz: 0, yaw: tYaw + Math.PI * 0.5 },
       ];
       for (const s of sides) {
         const sx = inst.data.x + s.lx * cos + s.lz * sin;
@@ -2073,12 +2075,11 @@ export class FurnitureManager {
       const table = this.placeFurniture(MARBLE_TABLE_ID, x, y, z, yaw);
       const cos = Math.cos(yaw);
       const sin = Math.sin(yaw);
-      const d = MARBLE_CHAIR_SNAP_DISTANCE;
       const sides: Array<{ lx: number; lz: number; cyaw: number }> = [
-        { lx: 0, lz: d, cyaw: yaw + Math.PI },
-        { lx: 0, lz: -d, cyaw: yaw },
-        { lx: d, lz: 0, cyaw: yaw - Math.PI * 0.5 },
-        { lx: -d, lz: 0, cyaw: yaw + Math.PI * 0.5 },
+        { lx: 0, lz: MARBLE_CHAIR_SNAP_Z, cyaw: yaw + Math.PI },
+        { lx: 0, lz: -MARBLE_CHAIR_SNAP_Z, cyaw: yaw },
+        { lx: MARBLE_CHAIR_SNAP_X, lz: 0, cyaw: yaw - Math.PI * 0.5 },
+        { lx: -MARBLE_CHAIR_SNAP_X, lz: 0, cyaw: yaw + Math.PI * 0.5 },
       ];
       for (const s of sides) {
         this.placeFurniture(

@@ -20,9 +20,12 @@ export const MARBLE_DINING_IDS = new Set<string>([
   MARBLE_SET_4C_ID,
 ]);
 
-export const MARBLE_TABLE_SIZE = 0.94;
-export const MARBLE_TABLE_TOP_Y = 0.76;
-export const MARBLE_CHAIR_SNAP_DISTANCE = 0.45; // tucks floral cushion cleanly under all 4 sides!
+export const MARBLE_TABLE_W = 1.48;
+export const MARBLE_TABLE_D = 0.96;
+export const MARBLE_SLAB_H = 0.088;
+export const MARBLE_TABLE_TOP_Y = 0.78;
+export const MARBLE_CHAIR_SNAP_X = 0.73; // short-end chair snap (left/right along rectangle)
+export const MARBLE_CHAIR_SNAP_Z = 0.47; // long-side chair snap (front/back along rectangle)
 
 export type MarbleDiningSoundKind = 'pour' | 'flower' | 'glass' | 'stone' | 'click';
 
@@ -178,20 +181,21 @@ function mulberry32(seed: number): () => number {
  * faithfully matching the user's photo!
  */
 function createBlackMarbleTexture(scene: Scene, uid: string): DynamicTexture {
-  const S = 512;
-  const tex = new DynamicTexture(`md_mrb_${uid}`, { width: S, height: S }, scene, false);
+  const W = 768;
+  const H = 512;
+  const tex = new DynamicTexture(`md_mrb_${uid}`, { width: W, height: H }, scene, false);
   const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
   const rnd = mulberry32(424242);
 
   // Dark slate-black marble base
   ctx.fillStyle = '#24292e';
-  ctx.fillRect(0, 0, S, S);
+  ctx.fillRect(0, 0, W, H);
 
   // Soft grey & obsidian stone clouds
-  for (let i = 0; i < 420; i++) {
-    const x = rnd() * S;
-    const y = rnd() * S;
-    const rx = 14 + rnd() * 44;
+  for (let i = 0; i < 600; i++) {
+    const x = rnd() * W;
+    const y = rnd() * H;
+    const rx = 16 + rnd() * 52;
     const ry = 8 + rnd() * 28;
     const v = 32 + Math.floor(rnd() * 58);
     ctx.fillStyle = `rgba(${v},${v + 2},${v + 4},0.28)`;
@@ -202,35 +206,35 @@ function createBlackMarbleTexture(scene: Scene, uid: string): DynamicTexture {
 
   // Dramatic wide diagonal warm grey-beige mineral band (signature feature from photo!)
   ctx.save();
-  ctx.fillStyle = 'rgba(176,170,152,0.52)';
+  ctx.fillStyle = 'rgba(176,170,152,0.54)';
   ctx.beginPath();
-  ctx.moveTo(220, 512);
-  ctx.lineTo(310, 410);
-  ctx.lineTo(430, 340);
-  ctx.lineTo(512, 285);
-  ctx.lineTo(512, 355);
-  ctx.lineTo(420, 425);
-  ctx.lineTo(295, 512);
+  ctx.moveTo(330, 512);
+  ctx.lineTo(465, 405);
+  ctx.lineTo(645, 335);
+  ctx.lineTo(768, 280);
+  ctx.lineTo(768, 360);
+  ctx.lineTo(630, 428);
+  ctx.lineTo(445, 512);
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = 'rgba(235,230,214,0.68)';
-  ctx.lineWidth = 7;
+  ctx.strokeStyle = 'rgba(235,230,214,0.7)';
+  ctx.lineWidth = 8;
   ctx.stroke();
   ctx.restore();
 
   // Sharp fine crystalline white calcite veins crossing organically
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 32; i++) {
     ctx.strokeStyle =
       i % 3 === 0
         ? `rgba(240,242,245,${0.48 + rnd() * 0.3})`
         : `rgba(195,200,204,${0.25 + rnd() * 0.3})`;
-    ctx.lineWidth = i % 5 === 0 ? 3.2 : 1.1 + rnd() * 1.6;
+    ctx.lineWidth = i % 5 === 0 ? 3.4 : 1.2 + rnd() * 1.6;
     ctx.beginPath();
-    let x = rnd() * S;
-    let y = rnd() * S;
+    let x = rnd() * W;
+    let y = rnd() * H;
     ctx.moveTo(x, y);
     for (let s = 0; s < 6; s++) {
-      x += (rnd() - 0.3) * 95;
+      x += (rnd() - 0.3) * 115;
       y += (rnd() - 0.5) * 65;
       ctx.lineTo(x, y);
     }
@@ -238,9 +242,9 @@ function createBlackMarbleTexture(scene: Scene, uid: string): DynamicTexture {
   }
 
   // Fine mineral grain speckles
-  for (let i = 0; i < 2200; i++) {
-    const x = rnd() * S;
-    const y = rnd() * S;
+  for (let i = 0; i < 3200; i++) {
+    const x = rnd() * W;
+    const y = rnd() * H;
     const bright = rnd() > 0.5;
     ctx.fillStyle = bright
       ? `rgba(220,224,228,${0.12 + rnd() * 0.16})`
@@ -368,19 +372,23 @@ export function buildMarbleTableTemplateMesh(
   material: StandardMaterial
 ): Mesh {
   const b = new GeomBuilder();
-  const s = MARBLE_TABLE_SIZE;
-  b.addBox(0, MARBLE_TABLE_TOP_Y - 0.018, 0, s, 0.036, s, '#262b30');
-  const lo = s * 0.39;
+  const w = MARBLE_TABLE_W;
+  const d = MARBLE_TABLE_D;
+  const h = MARBLE_SLAB_H;
+  b.addBox(0, MARBLE_TABLE_TOP_Y - h * 0.5, 0, w, h, d, '#262b30');
+  const lox = w * 0.5 - 0.11;
+  const loz = d * 0.5 - 0.10;
+  const legH = MARBLE_TABLE_TOP_Y - h;
   [
-    [lo, lo],
-    [-lo, lo],
-    [lo, -lo],
-    [-lo, -lo],
+    [lox, loz],
+    [-lox, loz],
+    [lox, -loz],
+    [-lox, -loz],
   ].forEach(([lx, lz]) => {
-    b.addBox(lx, (MARBLE_TABLE_TOP_Y - 0.036) * 0.5, lz, 0.068, MARBLE_TABLE_TOP_Y - 0.036, 0.068, '#eef2f6');
+    b.addBox(lx, legH * 0.5, lz, 0.08, legH, 0.08, '#eef2f6');
   });
   // Vase height silhouette so bounding box fits props cleanly
-  b.addBox(0, MARBLE_TABLE_TOP_Y + 0.14, 0, 0.2, 0.28, 0.2, '#facc15');
+  b.addBox(0.18, MARBLE_TABLE_TOP_Y + 0.14, -0.06, 0.2, 0.28, 0.2, '#facc15');
   return b.toMesh('tpl_mesa_marmore_preto', scene, material);
 }
 
@@ -389,8 +397,16 @@ export function buildMarbleTableCarcassMesh(
   material: StandardMaterial
 ): Mesh {
   const b = new GeomBuilder();
-  // Thin structural frame apron tucked underneath the marble slab
-  b.addBox(0, MARBLE_TABLE_TOP_Y - 0.05, 0, MARBLE_TABLE_SIZE - 0.22, 0.028, MARBLE_TABLE_SIZE - 0.22, '#cbd5e1');
+  // Thin structural frame apron tucked underneath the thick marble slab
+  b.addBox(
+    0,
+    MARBLE_TABLE_TOP_Y - MARBLE_SLAB_H - 0.014,
+    0,
+    MARBLE_TABLE_W - 0.26,
+    0.028,
+    MARBLE_TABLE_D - 0.24,
+    '#cbd5e1'
+  );
   return b.toMesh('carcass_mesa_marmore_preto', scene, material);
 }
 
@@ -418,30 +434,31 @@ export function attachMarbleTableParts(
   blackFootMat.diffuseColor = new Color3(0.09, 0.1, 0.12);
   disposables.push(blackFootMat);
 
-  // Glossy black veined marble slab
+  // Thick glossy rectangular black veined marble stone slab
   const topSlab = MeshBuilder.CreateBox(
     `md_top_${uid}`,
-    { width: MARBLE_TABLE_SIZE, height: 0.036, depth: MARBLE_TABLE_SIZE },
+    { width: MARBLE_TABLE_W, height: MARBLE_SLAB_H, depth: MARBLE_TABLE_D },
     scene
   );
   topSlab.parent = parent;
-  topSlab.position.set(0, MARBLE_TABLE_TOP_Y - 0.018, 0);
+  topSlab.position.set(0, MARBLE_TABLE_TOP_Y - MARBLE_SLAB_H * 0.5, 0);
   topSlab.material = marbleMat;
   tagPickable(topSlab, uid, MARBLE_TABLE_ID, 'table', 'Tampo de Mármore Preto');
   disposables.push(topSlab);
 
-  // 4 chunky round white tubular corner legs with black rubber floor caps (matches photo!)
-  const lo = MARBLE_TABLE_SIZE * 0.39;
-  const legH = MARBLE_TABLE_TOP_Y - 0.036;
+  // 4 sturdy round white tubular corner legs with black rubber floor caps (matches photo!)
+  const lox = MARBLE_TABLE_W * 0.5 - 0.11;
+  const loz = MARBLE_TABLE_D * 0.5 - 0.10;
+  const legH = MARBLE_TABLE_TOP_Y - MARBLE_SLAB_H;
   [
-    [lo, lo],
-    [-lo, lo],
-    [lo, -lo],
-    [-lo, -lo],
+    [lox, loz],
+    [-lox, loz],
+    [lox, -loz],
+    [-lox, -loz],
   ].forEach(([lx, lz], idx) => {
     const leg = MeshBuilder.CreateCylinder(
       `md_leg_${uid}_${idx}`,
-      { diameter: 0.07, height: legH - 0.014, tessellation: 16 },
+      { diameter: 0.08, height: legH - 0.014, tessellation: 16 },
       scene
     );
     leg.parent = parent;
@@ -452,7 +469,7 @@ export function attachMarbleTableParts(
 
     const foot = MeshBuilder.CreateCylinder(
       `md_ft_${uid}_${idx}`,
-      { diameter: 0.072, height: 0.018, tessellation: 16 },
+      { diameter: 0.082, height: 0.018, tessellation: 16 },
       scene
     );
     foot.parent = parent;
@@ -472,7 +489,7 @@ export function attachMarbleTableParts(
 
   const thermosPivot = new TransformNode(`md_thp_${uid}`, scene);
   thermosPivot.parent = parent;
-  thermosPivot.position.set(-0.08, MARBLE_TABLE_TOP_Y, 0.16);
+  thermosPivot.position.set(-0.18, MARBLE_TABLE_TOP_Y, 0.14);
   disposables.push(thermosPivot);
 
   const thBody = MeshBuilder.CreateCylinder(
@@ -530,7 +547,7 @@ export function attachMarbleTableParts(
 
   const glassPivot = new TransformNode(`md_glp_${uid}`, scene);
   glassPivot.parent = parent;
-  glassPivot.position.set(-0.22, MARBLE_TABLE_TOP_Y, 0.11);
+  glassPivot.position.set(-0.36, MARBLE_TABLE_TOP_Y, 0.09);
   disposables.push(glassPivot);
 
   const glass = MeshBuilder.CreateCylinder(
@@ -560,7 +577,7 @@ export function attachMarbleTableParts(
 
   const vasePivot = new TransformNode(`md_vp_${uid}`, scene);
   vasePivot.parent = parent;
-  vasePivot.position.set(0.06, MARBLE_TABLE_TOP_Y, -0.06);
+  vasePivot.position.set(0.18, MARBLE_TABLE_TOP_Y, -0.06);
   disposables.push(vasePivot);
 
   const vase = MeshBuilder.CreateCylinder(
@@ -826,26 +843,31 @@ export function buildMarbleSetBundleTemplateMesh(
   material: StandardMaterial
 ): Mesh {
   const b = new GeomBuilder();
-  const s = MARBLE_TABLE_SIZE;
-  // Center marble table ghost
-  b.addBox(0, MARBLE_TABLE_TOP_Y - 0.018, 0, s, 0.036, s, '#262b30');
-  const lo = s * 0.39;
+  const w = MARBLE_TABLE_W;
+  const d = MARBLE_TABLE_D;
+  const h = MARBLE_SLAB_H;
+  // Center thick rectangular marble table ghost
+  b.addBox(0, MARBLE_TABLE_TOP_Y - h * 0.5, 0, w, h, d, '#262b30');
+  const lox = w * 0.5 - 0.11;
+  const loz = d * 0.5 - 0.10;
+  const legH = MARBLE_TABLE_TOP_Y - h;
   [
-    [lo, lo],
-    [-lo, lo],
-    [lo, -lo],
-    [-lo, -lo],
+    [lox, loz],
+    [-lox, loz],
+    [lox, -loz],
+    [-lox, -loz],
   ].forEach(([lx, lz]) => {
-    b.addBox(lx, (MARBLE_TABLE_TOP_Y - 0.036) * 0.5, lz, 0.068, MARBLE_TABLE_TOP_Y - 0.036, 0.068, '#eef2f6');
+    b.addBox(lx, legH * 0.5, lz, 0.08, legH, 0.08, '#eef2f6');
   });
-  // 4 tucked chair backrest ghosts around all 4 sides
-  const d = MARBLE_CHAIR_SNAP_DISTANCE + 0.16;
-  b.addBox(0, 0.65, d, 0.36, 0.46, 0.04, '#e5e7eb');
-  b.addBox(0, 0.65, -d, 0.36, 0.46, 0.04, '#e5e7eb');
-  b.addBox(d, 0.65, 0, 0.04, 0.46, 0.36, '#e5e7eb');
-  b.addBox(-d, 0.65, 0, 0.04, 0.46, 0.36, '#e5e7eb');
+  // 4 tucked chair backrest ghosts around all 4 sides of the rectangle
+  const dx = MARBLE_CHAIR_SNAP_X + 0.16;
+  const dz = MARBLE_CHAIR_SNAP_Z + 0.16;
+  b.addBox(0, 0.65, dz, 0.36, 0.46, 0.04, '#e5e7eb');
+  b.addBox(0, 0.65, -dz, 0.36, 0.46, 0.04, '#e5e7eb');
+  b.addBox(dx, 0.65, 0, 0.04, 0.46, 0.36, '#e5e7eb');
+  b.addBox(-dx, 0.65, 0, 0.04, 0.46, 0.36, '#e5e7eb');
   // Vase preview
-  b.addBox(0, MARBLE_TABLE_TOP_Y + 0.14, 0, 0.18, 0.28, 0.18, '#facc15');
+  b.addBox(0.18, MARBLE_TABLE_TOP_Y + 0.14, -0.06, 0.18, 0.28, 0.18, '#facc15');
   return b.toMesh('tpl_conjunto_mesa_marmore_4c', scene, material);
 }
 
@@ -894,42 +916,44 @@ export function renderMarbleDiningPreviewDataUrl(id: string): string {
     ctx.fillRect(68, 64, 8, 5);
     ctx.fillRect(86, 65, 9, 4);
   } else {
-    // Black marble table with diagonal vein
+    // Wider rectangular black marble table with thicker stone slab & diagonal vein
     ctx.fillStyle = '#f1f5f9';
-    ctx.fillRect(42, 60, 8, 42);
-    ctx.fillRect(110, 60, 8, 42);
+    ctx.fillRect(30, 62, 10, 40);
+    ctx.fillRect(120, 62, 10, 40);
     if (id === MARBLE_SET_4C_ID) {
       // Back & side floral chair arches peeking nicely
       ctx.strokeStyle = '#f8fafc';
       ctx.lineWidth = 3;
-      [52, 108].forEach((cx) => {
+      [48, 112].forEach((cx) => {
         ctx.beginPath();
-        ctx.moveTo(cx - 12, 60);
+        ctx.moveTo(cx - 12, 62);
         ctx.lineTo(cx - 12, 36);
         ctx.arc(cx, 36, 12, Math.PI, 0, false);
-        ctx.lineTo(cx + 12, 60);
+        ctx.lineTo(cx + 12, 62);
         ctx.stroke();
       });
     }
     ctx.fillStyle = '#272c32';
-    ctx.fillRect(32, 54, 96, 11);
+    ctx.fillRect(18, 49, 124, 18);
+    ctx.fillStyle = '#1b2025';
+    ctx.fillRect(18, 63, 124, 4);
     ctx.strokeStyle = '#d6d3c4';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(86, 65);
-    ctx.lineTo(120, 54);
+    ctx.moveTo(92, 66);
+    ctx.lineTo(132, 49);
     ctx.stroke();
     // Red thermos + yellow rose vase
     ctx.fillStyle = '#b91c1c';
     ctx.beginPath();
-    ctx.roundRect(54, 34, 14, 20, 4);
+    ctx.roundRect(48, 29, 14, 20, 4);
     ctx.fill();
     ctx.fillStyle = '#15803d';
-    ctx.fillRect(82, 30, 18, 12);
+    ctx.fillRect(88, 25, 18, 12);
     ctx.fillStyle = '#facc15';
     ctx.beginPath();
-    ctx.arc(88, 28, 5, 0, Math.PI * 2);
-    ctx.arc(96, 30, 4.5, 0, Math.PI * 2);
+    ctx.arc(94, 23, 5, 0, Math.PI * 2);
+    ctx.arc(102, 25, 4.5, 0, Math.PI * 2);
     ctx.fill();
   }
 
