@@ -43,8 +43,18 @@ import { PcFocusHud } from './components/PcFocusHud';
 import { PcWindowsDesktop, PcWindowsDesktopHandle } from './components/PcWindowsDesktop';
 import { WiringGameModal } from './components/WiringGameModal';
 import { YouTubeTvModal } from './components/YouTubeTvModal';
+import { GamepadSettingsModal } from './components/GamepadSettingsModal';
 import { MinecraftLobby } from './components/MinecraftLobby';
 import { MultiplayerChat } from './components/MultiplayerChat';
+import {
+  GamepadAction,
+  GamepadConfig,
+  getConnectedGamepads,
+  loadGamepadConfig,
+  sampleGamepad,
+  saveGamepadConfig,
+  triggerGamepadRumble,
+} from './game/gamepad';
 import { MultiplayerClient } from './game/multiplayerClient';
 import type {
   AccountProfile,
@@ -324,6 +334,15 @@ export default function App() {
 
   // Lobby, Account (session token in memory only), Skin & WebSocket Multiplayer
   const [lobbyOpen, setLobbyOpen] = useState(true);
+  // USB / Bluetooth Gamepad Controller state
+  const [gamepadConfig, setGamepadConfig] = useState<GamepadConfig>(() => loadGamepadConfig());
+  const [gamepadModalOpen, setGamepadModalOpen] = useState(false);
+  const [gamepadConnected, setGamepadConnected] = useState<boolean>(() => getConnectedGamepads().length > 0);
+  const gamepadConfigRef = useRef(gamepadConfig);
+  gamepadConfigRef.current = gamepadConfig;
+  const gpPrevPressedRef = useRef<Map<GamepadAction, boolean>>(new Map());
+  const gpBreakRepeatRef = useRef(0);
+  const gpPlaceRepeatRef = useRef(0);
   const [account, setAccount] = useState<AccountProfile | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [guestName, setGuestName] = useState<string>(() => {
@@ -840,6 +859,196 @@ export default function App() {
     paintColor,
     showActionToast,
     handleToggleHud,
+  ]);
+
+  const handleGamepadConfigChange = useCallback((next: GamepadConfig) => {
+    setGamepadConfig(next);
+    saveGamepadConfig(next);
+  }, []);
+
+  // USB / Bluetooth Gamepad connection events + live gameplay polling loop
+  useEffect(() => {
+    const syncConnected = () => setGamepadConnected(getConnectedGamepads().length > 0);
+    const onConnect = (e: GamepadEvent) => {
+      syncConnected();
+      showActionToast(`Controle conectado: ${e.gamepad.id.slice(0, 28)}`);
+    };
+    const onDisconnect = () => {
+      syncConnected();
+      engineRef.current?.setGamepadInput(0, 0, false, false, false, false);
+      showActionToast('Controle USB desconectado');
+    };
+    window.addEventListener('gamepadconnected', onConnect);
+    window.addEventListener('gamepaddisconnected', onDisconnect);
+    syncConnected();
+
+    let rafId = 0;
+    let lastTs = performance.now();
+    let prevConnected = getConnectedGamepads().length > 0;
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+
+      const engine = engineRef.current;
+      const gp = getConnectedGamepads()[0] ?? null;
+      const nowConnected = Boolean(gp);
+      if (nowConnected !== prevConnected) {
+        prevConnected = nowConnected;
+        setGamepadConnected(nowConnected);
+      }
+
+      const isModalOpen =
+        lobbyOpen ||
+        gamepadModalOpen ||
+        catalogOpen ||
+        furnitureCatalogOpen ||
+        Boolean(activeStation) ||
+        Boolean(wiringPrompt) ||
+        youtubeOpen;
+
+      if (!started || !engine || !gp || gamepadModalOpen || lobbyOpen) {
+        engine?.setGamepadInput(0, 0, false, false, false, false);
+        gpPrevPressedRef.current.clear();
+        gpBreakRepeatRef.current = 0;
+        gpPlaceRepeatRef.current = 0;
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      const sample = sampleGamepad(gp, gamepadConfigRef.current, dt, gpPrevPressedRef.current);
+
+      if (sample.justPressed.togglePause) {
+        soundManager.playSelect();
+        if (furnitureCatalogOpen) {
+          setFurnitureCatalogOpen(false);
+          engine.setModalOpen(paused);
+        } else if (catalogOpen) {
+          setCatalogOpen(false);
+          engine.setModalOpen(paused);
+        } else {
+          setPaused((prev) => {
+            const next = !prev;
+            engine.setModalOpen(next);
+            return next;
+          });
+        }
+      }
+
+      if (paused || isModalOpen) {
+        engine.setGamepadInput(0, 0, false, false, false, false);
+        gpBreakRepeatRef.current = 0;
+        gpPlaceRepeatRef.current = 0;
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      engine.setGamepadInput(
+        sample.fwd,
+        sample.strafe,
+        sample.jump,
+        sample.descend,
+        sample.sprint,
+        sample.activeInput
+      );
+      if (sample.lookYaw !== 0 || sample.lookPitch !== 0) {
+        engine.addLookDelta(sample.lookYaw, sample.lookPitch);
+      }
+
+      if (sample.justPressed.toggleFly) {
+        soundManager.playSelect();
+        engine.toggleFlyMode();
+      }
+      if (sample.justPressed.hotbarPrev) {
+        selectHotbarSlot((activeSlotRef.current + 8) % 9);
+      }
+      if (sample.justPressed.hotbarNext) {
+        selectHotbarSlot((activeSlotRef.current + 1) % 9);
+      }
+      if (sample.justPressed.pickBlock) {
+        engine.triggerPick();
+      }
+      if (sample.justPressed.openCatalog) {
+        soundManager.playSelect();
+        setFurnitureCatalogOpen(false);
+        setCatalogOpen(true);
+        engine.setModalOpen(true);
+      }
+      if (sample.justPressed.openFurniture) {
+        soundManager.playSelect();
+        setCatalogOpen(false);
+        setFurnitureCatalogOpen(true);
+        engine.setModalOpen(true);
+      }
+      if (sample.justPressed.rotateItem) {
+        if (heldFurnitureId !== null) {
+          const nextYaw = engine.rotateHeldFurniture(Math.PI / 4);
+          setFurnitureYaw(nextYaw);
+          soundManager.playSelect();
+          const deg = Math.round((((nextYaw * 180) / Math.PI) % 360 + 360) % 360);
+          showActionToast(`Ângulo do móvel: ${deg}°`);
+        } else if (activeBlockId === BlockId.PAINT_ROLLER) {
+          const curIdx = PAINT_PRESETS.findIndex((p) => p.hex.toLowerCase() === paintColor.toLowerCase());
+          const nextPreset = PAINT_PRESETS[(curIdx + 1) % PAINT_PRESETS.length];
+          setPaintColor(nextPreset.hex);
+          engine.setPaintColor(nextPreset.hex);
+          soundManager.playSelect();
+          showActionToast(`Cor da tinta: ${nextPreset.name}`);
+        }
+      }
+
+      if (sample.justPressed.breakBlock) {
+        engine.triggerBreak();
+        triggerGamepadRumble(60, 0.25, 0.15);
+        gpBreakRepeatRef.current = 0.26;
+      } else if (sample.breakHeld) {
+        gpBreakRepeatRef.current -= dt;
+        if (gpBreakRepeatRef.current <= 0) {
+          engine.triggerBreak();
+          gpBreakRepeatRef.current = 0.2;
+        }
+      } else {
+        gpBreakRepeatRef.current = 0;
+      }
+
+      if (sample.justPressed.placeBlock) {
+        engine.triggerPlace();
+        gpPlaceRepeatRef.current = 0.28;
+      } else if (sample.placeHeld) {
+        gpPlaceRepeatRef.current -= dt;
+        if (gpPlaceRepeatRef.current <= 0) {
+          engine.triggerPlace();
+          gpPlaceRepeatRef.current = 0.22;
+        }
+      } else {
+        gpPlaceRepeatRef.current = 0;
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('gamepadconnected', onConnect);
+      window.removeEventListener('gamepaddisconnected', onDisconnect);
+      engineRef.current?.setGamepadInput(0, 0, false, false, false, false);
+    };
+  }, [
+    started,
+    paused,
+    lobbyOpen,
+    gamepadModalOpen,
+    catalogOpen,
+    furnitureCatalogOpen,
+    activeStation,
+    wiringPrompt,
+    youtubeOpen,
+    heldFurnitureId,
+    activeBlockId,
+    paintColor,
+    selectHotbarSlot,
+    showActionToast,
   ]);
 
   const handleEnterGame = () => {
@@ -1474,6 +1683,28 @@ export default function App() {
                 >
                   <Smartphone className="w-4 h-4" />
                   <span className="hidden md:inline">iPhone</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    setGamepadModalOpen(true);
+                    engineRef.current?.setModalOpen(true);
+                    if (document.pointerLockElement) document.exitPointerLock?.();
+                  }}
+                  aria-label="Configurar Controle USB"
+                  title={gamepadConnected ? 'Controle USB conectado — configurar' : 'Configurar Controle USB'}
+                  className={`min-w-[40px] h-9 px-2 rounded-md flex items-center justify-center relative transition-colors ${
+                    gamepadConnected
+                      ? 'bg-emerald-500/20 text-lime-300 border border-emerald-400/40'
+                      : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  <Gamepad2 className="w-4 h-4" />
+                  {gamepadConnected && (
+                    <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-lime-400" />
+                  )}
                 </button>
 
                 <button
@@ -2479,6 +2710,22 @@ export default function App() {
                   {hudHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                   <span>{hudHidden ? 'Mostrar Formatos' : 'Ocultar Formatos'}</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    setGamepadModalOpen(true);
+                  }}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                    gamepadConnected
+                      ? 'bg-emerald-500/15 text-lime-300 border border-emerald-400/35 hover:bg-emerald-500/25'
+                      : 'text-slate-300 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  <Gamepad2 className="w-3.5 h-3.5" />
+                  <span>{gamepadConnected ? 'Controle USB (ON)' : 'Controle USB'}</span>
+                </button>
               </div>
 
               <div className="flex items-center gap-2">
@@ -2550,6 +2797,9 @@ export default function App() {
         wsStatus={wsStatus}
         pingMs={pingMs}
         onlinePlayersCount={remotePlayers.length + (wsStatus === 'connected' ? 1 : 0)}
+        gamepadConfig={gamepadConfig}
+        gamepadConnected={gamepadConnected}
+        onGamepadConfigChange={handleGamepadConfigChange}
         onClose={() => {
           setLobbyOpen(false);
           setPaused(false);
@@ -2658,6 +2908,20 @@ export default function App() {
             previewImage: snap.previewImage,
             timeOfDay: engine.getCurrentTimeOfDay(),
           };
+        }}
+      />
+
+      {/* Standalone USB/Bluetooth Controller Configuration Modal */}
+      <GamepadSettingsModal
+        open={gamepadModalOpen}
+        config={gamepadConfig}
+        onChange={handleGamepadConfigChange}
+        onClose={() => {
+          setGamepadModalOpen(false);
+          engineRef.current?.setModalOpen(paused || lobbyOpen);
+          if (!paused && !lobbyOpen && controlMode === 'pc') {
+            engineRef.current?.requestLock();
+          }
         }}
       />
     </div>

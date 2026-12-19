@@ -316,6 +316,13 @@ export class VoxelEngine {
   private virtualJump = false;
   private virtualDescend = false;
   private virtualSprint = false;
+  // USB / Bluetooth Gamepad input
+  private gpFwd = 0;
+  private gpStrafe = 0;
+  private gpJump = false;
+  private gpDescend = false;
+  private gpSprint = false;
+  private gpActive = false;
   private activeTouchId: number | null = null;
   private touchStartX = 0;
   private touchStartY = 0;
@@ -953,6 +960,33 @@ export class VoxelEngine {
 
   public setVirtualSprint(sprinting: boolean): void {
     this.virtualSprint = sprinting;
+  }
+
+  public setGamepadInput(
+    fwd: number,
+    strafe: number,
+    jump: boolean,
+    descend: boolean,
+    sprint: boolean,
+    active: boolean
+  ): void {
+    this.gpFwd = fwd;
+    this.gpStrafe = strafe;
+    this.gpJump = jump;
+    this.gpDescend = descend;
+    this.gpSprint = sprint;
+    this.gpActive = active;
+  }
+
+  public addLookDelta(yawDelta: number, pitchDelta: number): void {
+    if (!this.started || this.modalOpen) return;
+    if (yawDelta === 0 && pitchDelta === 0) return;
+    const zoomScale = this.tvZoomLevel === 2 ? 0.45 : this.tvZoomLevel === 1 ? 0.68 : 1;
+    this.yaw += yawDelta * zoomScale;
+    this.pitch += pitchDelta * zoomScale;
+    const maxPitch = 1.52;
+    if (this.pitch > maxPitch) this.pitch = maxPitch;
+    if (this.pitch < -maxPitch) this.pitch = -maxPitch;
   }
 
   public triggerBreak(): void {
@@ -4891,11 +4925,14 @@ export class VoxelEngine {
       }
     }
 
-    const canAcceptInput = this.pointerLocked || (this.controlMode === 'mobile' && !this.modalOpen);
+    const canAcceptInput =
+      this.pointerLocked ||
+      this.gpActive ||
+      (this.controlMode === 'mobile' && !this.modalOpen);
 
-    // Movement input (Keyboard + Mobile Virtual D-Pad)
-    let fwd = this.controlMode === 'mobile' ? this.virtualFwd : 0;
-    let strafe = this.controlMode === 'mobile' ? this.virtualStrafe : 0;
+    // Movement input (Keyboard + Mobile Virtual D-Pad + USB Gamepad)
+    let fwd = (this.controlMode === 'mobile' ? this.virtualFwd : 0) + (this.modalOpen ? 0 : this.gpFwd);
+    let strafe = (this.controlMode === 'mobile' ? this.virtualStrafe : 0) + (this.modalOpen ? 0 : this.gpStrafe);
     if (canAcceptInput) {
       if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwd += 1;
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fwd -= 1;
@@ -4917,7 +4954,8 @@ export class VoxelEngine {
     const sprinting =
       this.keys.has('ShiftLeft') ||
       this.keys.has('ShiftRight') ||
-      (this.controlMode === 'mobile' && this.virtualSprint);
+      (this.controlMode === 'mobile' && this.virtualSprint) ||
+      (!this.modalOpen && this.gpSprint);
 
     let eyePos: Vector3;
     let lookDir: Vector3;
@@ -4931,7 +4969,7 @@ export class VoxelEngine {
         const wantsStand =
           this.seated.seatLockTimer <= 0 &&
           canAcceptInput &&
-          (len > 0.28 || this.keys.has('Space') || this.virtualJump);
+          (len > 0.28 || this.keys.has('Space') || this.virtualJump || this.gpJump);
         if (wantsStand) {
           this.standUpFromFurniture();
         }
@@ -4960,8 +4998,8 @@ export class VoxelEngine {
         this.vel.z = moveZ * speed;
         let vert = 0;
         if (canAcceptInput) {
-          if (this.keys.has('Space') || this.virtualJump) vert += 1;
-          if (this.keys.has('ShiftLeft') || this.keys.has('KeyC') || this.virtualDescend) vert -= 1;
+          if (this.keys.has('Space') || this.virtualJump || this.gpJump) vert += 1;
+          if (this.keys.has('ShiftLeft') || this.keys.has('KeyC') || this.virtualDescend || this.gpDescend) vert -= 1;
         }
         this.vel.y = vert * speed * 0.85;
         this.onGround = false;
@@ -4972,7 +5010,7 @@ export class VoxelEngine {
         this.vel.y += GRAVITY * dt;
         if (this.vel.y < -35) this.vel.y = -35;
 
-        if (canAcceptInput && (this.keys.has('Space') || this.virtualJump) && this.onGround) {
+        if (canAcceptInput && (this.keys.has('Space') || this.virtualJump || this.gpJump) && this.onGround) {
           this.vel.y = JUMP_VEL;
           this.onGround = false;
         }

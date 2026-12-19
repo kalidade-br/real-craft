@@ -590,12 +590,17 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
         .orderBy(desc(worlds.updatedAt))
         .limit(60);
 
-      const mapped = rows.map((r) => ({
-        ...r,
-        timeOfDay: sanitizeTimeOfDay(r.timeOfDay),
-        onlineCount: rooms.get(r.id)?.clients.size ?? 0,
-        updatedAt: r.updatedAt.toISOString(),
-      }));
+      const mapped = rows
+        .map((r) => ({
+          ...r,
+          timeOfDay: sanitizeTimeOfDay(r.timeOfDay),
+          onlineCount: rooms.get(r.id)?.clients.size ?? 0,
+          updatedAt: r.updatedAt.toISOString(),
+        }))
+        .sort((a, b) => {
+          if (b.onlineCount !== a.onlineCount) return b.onlineCount - a.onlineCount;
+          return b.updatedAt.localeCompare(a.updatedAt);
+        });
 
       res.json({ worlds: mapped });
     } catch (err) {
