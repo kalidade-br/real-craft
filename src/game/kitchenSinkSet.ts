@@ -29,19 +29,19 @@ export interface KitchenSinkHandle {
 // Full 5-block wide kitchen sink ensemble (meters)
 // Viewer standing at +Z looking toward 0: LEFT = +X (+2.5), CENTER = 0, RIGHT = -X (-2.5)
 const TOTAL_W = 4.94;
-const CAB_D = 0.58;
+const CAB_D = 0.9; // Nearly 1 full voxel block deep!
 const CAB_H = 0.88;
 const TOP_H = 0.04;
 const TOP_Y = CAB_H + TOP_H; // 0.92m countertop surface
 
 const SINK_CX = -0.08;
-const SINK_W = 0.78;
-const SINK_D = 0.42;
-const SINK_DEPTH = 0.17;
-const SINK_FLOOR_Y = TOP_Y - SINK_DEPTH; // 0.75m
+const SINK_W = 0.88;
+const SINK_D = 0.54;
+const SINK_DEPTH = 0.18;
+const SINK_FLOOR_Y = TOP_Y - SINK_DEPTH; // 0.74m
 
 const RACK_CX = -1.48;
-const RACK_CZ = -0.03;
+const RACK_CZ = -0.02;
 
 const MAX_DISHES = 8;
 
@@ -298,8 +298,8 @@ function addCabinetCarcass(b: SinkGeomBuilder): void {
   b.addBox(SINK_CX, SINK_FLOOR_Y + 0.015, -0.04, 0.056, 0.006, 0.056, '#cbd5e1');
 
   // Subtle green floor mat in front of center door (just like photo!)
-  b.addBox(-0.15, 0.007, 0.44, 0.72, 0.014, 0.34, '#2c6e49');
-  b.addBox(-0.15, 0.012, 0.44, 0.64, 0.006, 0.28, '#388557');
+  b.addBox(-0.15, 0.007, CAB_D * 0.5 + 0.22, 0.78, 0.014, 0.36, '#2c6e49');
+  b.addBox(-0.15, 0.012, CAB_D * 0.5 + 0.22, 0.68, 0.006, 0.29, '#388557');
 }
 
 function addTiledBacksplash(b: SinkGeomBuilder): void {
@@ -338,28 +338,28 @@ function addLeftCounterDecorAndShelves(b: SinkGeomBuilder): void {
   b.addBox(1.66, 1.58, backZ + 0.1, 0.094, 0.024, 0.094, '#ec4899');
   b.addBox(1.48, 1.5, backZ + 0.1, 0.09, 0.1, 0.09, '#f1f5f9');
 
-  // Countertop LEFT iconic items from photo:
+  // Countertop LEFT iconic items from photo (spread nicely across deeper 0.90m counter):
   // Red plastic wash basin (bacia vermelha)
-  b.addBox(1.78, TOP_Y + 0.1, 0.06, 0.34, 0.2, 0.34, '#b91c1c');
-  b.addBox(1.78, TOP_Y + 0.205, 0.06, 0.38, 0.026, 0.38, '#dc2626');
-  b.addBox(1.78, TOP_Y + 0.19, 0.06, 0.31, 0.02, 0.31, '#7f1d1d');
+  b.addBox(1.78, TOP_Y + 0.1, 0.12, 0.4, 0.2, 0.4, '#b91c1c');
+  b.addBox(1.78, TOP_Y + 0.205, 0.12, 0.44, 0.026, 0.44, '#dc2626');
+  b.addBox(1.78, TOP_Y + 0.19, 0.12, 0.36, 0.02, 0.36, '#7f1d1d');
 
   // Red blender (liquidificador vermelho)
-  b.addBox(1.18, TOP_Y + 0.085, -0.05, 0.16, 0.17, 0.16, '#dc2626');
-  b.addBox(1.18, TOP_Y + 0.25, -0.05, 0.15, 0.2, 0.15, '#e2e8f0');
-  b.addBox(1.18, TOP_Y + 0.36, -0.05, 0.16, 0.03, 0.16, '#1f2937');
-  b.addBox(1.09, TOP_Y + 0.25, -0.05, 0.04, 0.15, 0.03, '#1f2937');
+  b.addBox(1.18, TOP_Y + 0.085, -0.1, 0.18, 0.17, 0.18, '#dc2626');
+  b.addBox(1.18, TOP_Y + 0.25, -0.1, 0.16, 0.2, 0.16, '#e2e8f0');
+  b.addBox(1.18, TOP_Y + 0.36, -0.1, 0.17, 0.03, 0.17, '#1f2937');
+  b.addBox(1.09, TOP_Y + 0.25, -0.1, 0.04, 0.15, 0.03, '#1f2937');
 
   // Wooden cutting/knife holder on far left
-  b.addBox(2.22, TOP_Y + 0.11, -0.04, 0.11, 0.22, 0.16, '#a47148');
+  b.addBox(2.22, TOP_Y + 0.11, -0.14, 0.12, 0.22, 0.18, '#a47148');
 
   // Dark pot resting near left edge of sink
-  b.addBox(1.32, TOP_Y + 0.06, 0.15, 0.24, 0.12, 0.24, '#1f2937');
-  b.addBox(1.32, TOP_Y + 0.12, 0.15, 0.25, 0.016, 0.25, '#94a3b8');
+  b.addBox(1.28, TOP_Y + 0.06, 0.24, 0.28, 0.12, 0.28, '#1f2937');
+  b.addBox(1.28, TOP_Y + 0.12, 0.24, 0.29, 0.016, 0.29, '#94a3b8');
 
   // Stainless cutlery holder + pink tumbler behind sink
-  b.addBox(0.54, TOP_Y + 0.085, -0.14, 0.11, 0.17, 0.11, '#94a3b8');
-  b.addBox(0.54, TOP_Y + 0.21, -0.14, 0.045, 0.11, 0.035, '#e2e8f0');
+  b.addBox(0.58, TOP_Y + 0.085, -0.26, 0.12, 0.17, 0.12, '#94a3b8');
+  b.addBox(0.58, TOP_Y + 0.21, -0.26, 0.05, 0.11, 0.04, '#e2e8f0');
 
   // Small white power outlet strip on right wall (detail from photo!)
   b.addBox(-1.45, 1.24, backZ + 0.015, 0.26, 0.09, 0.04, '#f1f5f9');
@@ -383,7 +383,7 @@ function addUpperWhiteHangingPotRack(b: SinkGeomBuilder): void {
   const rackCX = (minX + maxX) * 0.5;
   const yLow = 1.98;
   const yTop = 2.26;
-  const d = 0.34;
+  const d = 0.48;
 
   // Left, middle, and right white vertical wall support posts
   [minX, rackCX, maxX].forEach((px) => {
@@ -654,13 +654,13 @@ export function attachKitchenSinkParts(
   tagPickable(escutcheon, uid, 'faucet', 'Torneira da Pia');
   disposables.push(escutcheon);
 
-  // Sculpted curved gooseneck spout
+  // Sculpted curved gooseneck spout reaching cleanly out over the deeper sink basin
   const spoutPath: Vector3[] = [
     new Vector3(SINK_CX, faucetBaseY, faucetBaseZ + 0.02),
-    new Vector3(SINK_CX, faucetBaseY + 0.08, faucetBaseZ + 0.08),
-    new Vector3(SINK_CX, faucetBaseY + 0.18, faucetBaseZ + 0.16),
-    new Vector3(SINK_CX, faucetBaseY + 0.16, faucetBaseZ + 0.24),
-    new Vector3(SINK_CX, faucetBaseY + 0.04, faucetBaseZ + 0.26),
+    new Vector3(SINK_CX, faucetBaseY + 0.09, faucetBaseZ + 0.12),
+    new Vector3(SINK_CX, faucetBaseY + 0.19, faucetBaseZ + 0.24),
+    new Vector3(SINK_CX, faucetBaseY + 0.17, faucetBaseZ + 0.37),
+    new Vector3(SINK_CX, faucetBaseY + 0.04, faucetBaseZ + 0.4),
   ];
   const spout = MeshBuilder.CreateTube(
     `ks_spout_${uid}`,
@@ -711,11 +711,11 @@ export function attachKitchenSinkParts(
 
   const waterJet = MeshBuilder.CreateCylinder(
     `ks_wjet_${uid}`,
-    { diameterTop: 0.02, diameterBottom: 0.032, height: 0.56, tessellation: 12 },
+    { diameterTop: 0.022, diameterBottom: 0.036, height: 0.58, tessellation: 12 },
     scene
   );
   waterJet.parent = parent;
-  waterJet.position.set(SINK_CX, SINK_FLOOR_Y + 0.28, faucetBaseZ + 0.26);
+  waterJet.position.set(SINK_CX, SINK_FLOOR_Y + 0.29, faucetBaseZ + 0.4);
   waterJet.material = waterMat;
   waterJet.isPickable = false;
   waterJet.setEnabled(false);
@@ -767,7 +767,7 @@ export function attachKitchenSinkParts(
     scene
   );
   cloth.parent = parent;
-  cloth.position.set(SINK_CX - 0.32, TOP_Y + 0.014, 0.2);
+  cloth.position.set(SINK_CX - 0.36, TOP_Y + 0.014, 0.32);
   cloth.rotation.y = 0.18;
   cloth.material = clothMat;
   tagPickable(cloth, uid, 'sponge', 'Paninho & Esponja (Lavar Louça)');
@@ -778,11 +778,11 @@ export function attachKitchenSinkParts(
   disposables.push(spongeMat);
   const sponge = MeshBuilder.CreateBox(
     `ks_sp_${uid}`,
-    { width: 0.11, height: 0.04, depth: 0.075 },
+    { width: 0.12, height: 0.044, depth: 0.085 },
     scene
   );
   sponge.parent = parent;
-  sponge.position.set(SINK_CX - 0.3, TOP_Y + 0.036, 0.18);
+  sponge.position.set(SINK_CX - 0.34, TOP_Y + 0.038, 0.3);
   sponge.rotation.y = -0.25;
   sponge.material = spongeMat;
   tagPickable(sponge, uid, 'sponge', 'Esponja (Lavar e Organizar)');
@@ -790,8 +790,8 @@ export function attachKitchenSinkParts(
 
   // === 3. CHROME WIRE DISH DRAINER RACK (escorredor — click to DIRTY dishes step-by-step!) ===
   const rb = new SinkGeomBuilder();
-  const rw = 0.9;
-  const rd = 0.36;
+  const rw = 0.96;
+  const rd = 0.5;
   const rh = 0.34;
   const rhx = rw * 0.5;
   const rhz = rd * 0.5;

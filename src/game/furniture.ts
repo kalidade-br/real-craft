@@ -1243,7 +1243,7 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     name: 'Pia + Paneleiro Completo (5 blocos)',
     category: 'Cozinha & Banho',
     rawCtr: [0, 0, 0],
-    rawSize: [5.0, 2.38, 0.72],
+    rawSize: [5.0, 2.38, 0.96],
     scale: 1,
     frontYaw: 0,
     interactiveKind: 'water',
