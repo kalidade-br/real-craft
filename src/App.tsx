@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Armchair,
+  ArrowUpFromLine,
   Box,
   Compass,
   Download,
+  Droplets,
   Eye,
   EyeOff,
   Feather,
@@ -30,8 +32,11 @@ import { FurnitureBar } from './components/FurnitureBar';
 import { FurnitureCatalogModal } from './components/FurnitureCatalogModal';
 import { ActiveStation, InteractiveBlockModal } from './components/InteractiveBlockModal';
 import { MobileHudControls } from './components/MobileHudControls';
-import { PAINT_PRESETS, PaintBar } from './components/PaintBar';
+import { PaintBar, PAINT_PRESETS } from './components/PaintBar';
 import { NibSideMode, RotationMode, ShapeBar } from './components/ShapeBar';
+import { TvRemoteBar } from './components/TvRemoteBar';
+import { WiringGameModal } from './components/WiringGameModal';
+import { YouTubeTvModal } from './components/YouTubeTvModal';
 import {
   BLOCKS,
   BlockId,
@@ -64,7 +69,9 @@ import {
 import { BlockRotation, BlockShape, BlockShapeType, NIB_SIZE_OPTIONS, NibSizeIndex } from './game/shapes';
 import { soundManager } from './game/sound';
 import { getBlockPreviewUrl } from './game/textures';
-import { ControlMode, TimeOfDay, VoxelEngine } from './game/VoxelEngine';
+import { ControlMode, ScreenYouTubeInfo, SeatedFurnitureInfo, TimeOfDay, TvRemoteInfo, VoxelEngine } from './game/VoxelEngine';
+
+const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 type CatalogFilter = 'Todos' | 'Arquitetura' | 'Construção' | 'Interativo' | 'Natural' | 'Especial';
 
@@ -247,6 +254,7 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [breakRing, setBreakRing] = useState({ progress: 0, x: 0, y: 0 });
   const [activeStation, setActiveStation] = useState<ActiveStation | null>(null);
+  const [wiringPrompt, setWiringPrompt] = useState<{ switchKey: string; lampKey: string } | null>(null);
   const [entities, setEntities] = useState<PersistedEntities>(() => loadPersistedEntities());
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [sculptShape, setSculptShape] = useState<BlockShapeType>(initialPrefs.sculptShape);
@@ -262,6 +270,13 @@ export default function App() {
   const [furnitureYaw, setFurnitureYaw] = useState(0);
   const [furniturePreviews, setFurniturePreviews] = useState<Record<string, string>>({});
   const [furnitureSizes, setFurnitureSizes] = useState<Record<string, [number, number, number]>>({});
+  const [seatedInfo, setSeatedInfo] = useState<SeatedFurnitureInfo | null>(null);
+  const [tvRemote, setTvRemote] = useState<TvRemoteInfo | null>(null);
+  const [screenYt, setScreenYt] = useState<ScreenYouTubeInfo | null>(null);
+  const [youtubeOpen, setYoutubeOpen] = useState(false);
+  const [youtubeStartFullscreen, setYoutubeStartFullscreen] = useState(false);
+  const [interactWithTv, setInteractWithTv] = useState(false);
+  const tvOverlayRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const activeBlockId = hotbar[activeSlot];
@@ -503,9 +518,30 @@ export default function App() {
         setCanUndo(undoAvail);
         setCanRedo(redoAvail);
       },
+      onWiringPrompt: (info) => {
+        if (document.pointerLockElement) {
+          document.exitPointerLock();
+        }
+        engineRef.current?.setModalOpen(true);
+        setWiringPrompt(info);
+      },
+      onSeatChange: (seat) => setSeatedInfo(seat),
+      onTvRemoteChange: (remote) => {
+        setTvRemote(remote);
+        if (!remote) {
+          setInteractWithTv(false);
+        }
+      },
+      onScreenYouTubeChange: (info) => {
+        setScreenYt(info);
+        if (!info) {
+          setInteractWithTv(false);
+        }
+      },
     });
 
     engineRef.current = engine;
+    engine.registerTvOverlayElement(tvOverlayRef.current);
     engine.setControlMode(initialPrefs.controlMode);
     engine.setTimeOfDay(initialPrefs.timeOfDay);
     engine.setSculptShape(initialPrefs.sculptShape);
@@ -518,6 +554,7 @@ export default function App() {
     soundManager.setMuted(initialPrefs.muted);
 
     return () => {
+      engine.registerTvOverlayElement(null);
       engine.dispose();
       engineRef.current = null;
     };
@@ -564,7 +601,14 @@ export default function App() {
           return next;
         });
       } else if (e.code === 'Escape') {
-        if (activeStation) {
+        if (youtubeOpen) {
+          setYoutubeOpen(false);
+          setYoutubeStartFullscreen(false);
+          engineRef.current?.setModalOpen(paused);
+          if (!paused && controlMode === 'pc') {
+            engineRef.current?.requestLock();
+          }
+        } else if (activeStation) {
           if (activeStation.type === 'chest') soundManager.playChestOpen(false);
           setActiveStation(null);
           engineRef.current?.setModalOpen(paused);
@@ -580,6 +624,7 @@ export default function App() {
         } else if (controlMode === 'mobile') {
           setPaused((prev) => {
             const next = !prev;
+            if (next) setInteractWithTv(false);
             engineRef.current?.setModalOpen(next);
             return next;
           });
@@ -645,6 +690,7 @@ export default function App() {
     furnitureCatalogOpen,
     heldFurnitureId,
     activeStation,
+    youtubeOpen,
     paused,
     controlMode,
     activeBlockId,
@@ -669,6 +715,9 @@ export default function App() {
     setCatalogOpen(false);
     setFurnitureCatalogOpen(false);
     setActiveStation(null);
+    setYoutubeOpen(false);
+    setYoutubeStartFullscreen(false);
+    setInteractWithTv(false);
     engineRef.current?.setModalOpen(true);
   };
 
@@ -902,7 +951,13 @@ export default function App() {
   const showPauseOverlay =
     (!started ||
       paused ||
-      (controlMode === 'pc' && !pointerLocked && !catalogOpen && !furnitureCatalogOpen && !activeStation)) &&
+      (controlMode === 'pc' &&
+        !pointerLocked &&
+        !catalogOpen &&
+        !furnitureCatalogOpen &&
+        !activeStation &&
+        !wiringPrompt &&
+        !youtubeOpen)) &&
     !contextLost;
 
   const isActivelyPlaying =
@@ -911,8 +966,21 @@ export default function App() {
     !catalogOpen &&
     !furnitureCatalogOpen &&
     !activeStation &&
+    !wiringPrompt &&
+    !youtubeOpen &&
     !contextLost &&
     (controlMode === 'mobile' || pointerLocked);
+
+  const shouldRenderScreenYtIframe =
+    Boolean(screenYt && YT_ID_RE.test(screenYt.videoId)) &&
+    started &&
+    !youtubeOpen &&
+    !paused &&
+    !catalogOpen &&
+    !furnitureCatalogOpen &&
+    !activeStation &&
+    !wiringPrompt &&
+    !contextLost;
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-slate-950 touch-none select-none">
@@ -924,6 +992,31 @@ export default function App() {
         }`}
         aria-label="Mundo 3D estilo Minecraft em Babylon.js"
       />
+
+      {/* 3D Perspective-Projected Real YouTube Screen Overlay */}
+      <div
+        ref={tvOverlayRef}
+        className="w-[640px] h-[360px] origin-top-left fixed left-0 top-0 z-[5] bg-black overflow-hidden rounded-[2px]"
+        style={{
+          opacity: 0,
+          visibility: 'hidden',
+          pointerEvents: interactWithTv && shouldRenderScreenYtIframe ? 'auto' : 'none',
+          willChange: 'transform',
+        }}
+      >
+        {shouldRenderScreenYtIframe && screenYt && (
+          <iframe
+            key={`${screenYt.uid}:${screenYt.videoId}`}
+            src={`https://www.youtube-nocookie.com/embed/${screenYt.videoId}?autoplay=1&rel=0&modestbranding=1`}
+            title={screenYt.title || 'YouTube na TV 3D'}
+            className="w-full h-full border-0 block"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allowFullScreen
+            referrerPolicy="strict-origin-when-cross-origin"
+            sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+          />
+        )}
+      </div>
 
       {/* WebGL Context Lost Fallback */}
       {contextLost && (
@@ -1161,8 +1254,73 @@ export default function App() {
             />
           )}
 
-          {/* Bottom-Center: Furniture Bar OR Block Shape Selector + Classic Stone-Framed Hotbar + [...] + [Móveis] */}
+          {/* Bottom-Center: Seated Bar / TV Remote / Furniture Bar / Block Shape Selector + Hotbar */}
           <div className="flex flex-col items-center gap-1.5 pb-0.5">
+            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && tvRemote && (
+              <TvRemoteBar
+                remote={tvRemote}
+                interactWithTv={interactWithTv}
+                onToggleInteractTv={() => setInteractWithTv((v) => !v)}
+                onTogglePower={() => engineRef.current?.toggleActiveTvPower()}
+                onSelectChannel={(ch) => engineRef.current?.selectActiveTvChannel(ch)}
+                onCycleChannel={(dir) => engineRef.current?.cycleActiveTvChannel(dir)}
+                onAdjustVolume={(d) => engineRef.current?.adjustActiveTvVolume(d)}
+                onCycleLed={() => engineRef.current?.cycleActiveTvLed()}
+                onOpenYouTube={() => {
+                  setInteractWithTv(false);
+                  setYoutubeStartFullscreen(false);
+                  if (document.pointerLockElement) {
+                    document.exitPointerLock();
+                  }
+                  engineRef.current?.setModalOpen(true);
+                  setYoutubeOpen(true);
+                }}
+                onOpenYouTubeFullscreen={() => {
+                  setInteractWithTv(false);
+                  setYoutubeStartFullscreen(true);
+                  if (document.pointerLockElement) {
+                    document.exitPointerLock();
+                  }
+                  engineRef.current?.setModalOpen(true);
+                  setYoutubeOpen(true);
+                }}
+                onClose={() => {
+                  setInteractWithTv(false);
+                  engineRef.current?.closeTvRemote();
+                }}
+              />
+            )}
+
+            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && seatedInfo && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                className="pointer-events-auto flex items-center gap-2 rounded-xl bg-slate-950/88 backdrop-blur-md border border-white/20 px-3 py-2 shadow-2xl"
+              >
+                <span className="text-xs font-semibold text-white whitespace-nowrap">
+                  {seatedInfo.label}
+                </span>
+                {(seatedInfo.kind === 'toilet' || seatedInfo.kind === 'bath') && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.triggerSeatedAction()}
+                    className="flex items-center gap-1.5 rounded-lg bg-sky-500/90 hover:bg-sky-400 active:scale-95 px-2.5 py-1.5 text-xs font-semibold text-white transition-all cursor-pointer"
+                  >
+                    <Droplets className="w-3.5 h-3.5" />
+                    <span>{seatedInfo.kind === 'toilet' ? 'Dar Descarga' : 'Água'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.standUpFromFurniture()}
+                  className="flex items-center gap-1.5 rounded-lg bg-emerald-500/90 hover:bg-emerald-400 active:scale-95 px-2.5 py-1.5 text-xs font-semibold text-slate-950 transition-all cursor-pointer"
+                >
+                  <ArrowUpFromLine className="w-3.5 h-3.5" />
+                  <span>Levantar</span>
+                </button>
+              </div>
+            )}
+
             {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && heldFurnitureId && (
               <FurnitureBar
                 furnitureId={heldFurnitureId}
@@ -1484,6 +1642,56 @@ export default function App() {
               ...prev,
               furnaces: { ...prev.furnaces, [stationKey]: nextState },
             }));
+          }}
+        />
+      )}
+
+      {/* Electrical Wiring Prompt & 3-Wire Mini-Game Modal */}
+      {wiringPrompt && (
+        <WiringGameModal
+          onComplete={() => {
+            const key = wiringPrompt.switchKey;
+            setWiringPrompt(null);
+            engineRef.current?.completeSwitchWiring(key);
+            engineRef.current?.setModalOpen(paused);
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+          onCancel={() => {
+            setWiringPrompt(null);
+            engineRef.current?.setModalOpen(paused);
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+        />
+      )}
+
+      {/* Smart TV Real YouTube Cinema Modal */}
+      {youtubeOpen && tvRemote && (
+        <YouTubeTvModal
+          tvName={tvRemote.name}
+          initialVideoId={tvRemote.youtubeId}
+          initialVideoTitle={tvRemote.youtubeTitle}
+          startInFullscreen={youtubeStartFullscreen}
+          onWatchOnTv3D={(id, title) => {
+            engineRef.current?.setActiveTvYouTube(id, title);
+            setYoutubeOpen(false);
+            setYoutubeStartFullscreen(false);
+            setInteractWithTv(false);
+            engineRef.current?.setModalOpen(paused);
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+          onClose={() => {
+            setYoutubeOpen(false);
+            setYoutubeStartFullscreen(false);
+            engineRef.current?.setModalOpen(paused);
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
           }}
         />
       )}

@@ -9,6 +9,7 @@ import { soundManager } from '../game/sound';
 
 const FURNITURE_CATEGORIES: FurnitureCategory[] = [
   'Todos',
+  'TV & Painéis',
   'Sala & Sofás',
   'Cozinha & Banho',
   'Quartos',
@@ -102,7 +103,7 @@ export function FurnitureCatalogModal({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Buscar sofá, cama, geladeira, piano, planta..."
+              placeholder="Buscar TV smart, painel, rack, sofá, cama, soundbar..."
               className="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-950/75 border border-white/15 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
             />
           </div>

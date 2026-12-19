@@ -191,6 +191,88 @@ class SoundManager {
     this.playFilteredNoise(0.09, 2100, 1150, 0.09, 'bandpass');
     this.playTone(480, 560, 0.045, 'sine', 0.04);
   }
+
+  public playSwitchToggle(on: boolean): void {
+    // Crisp tactile Brazilian rocker switch snap
+    if (on) {
+      this.playFilteredNoise(0.028, 3600, 1900, 0.14, 'highpass');
+      this.playTone(1380, 620, 0.028, 'square', 0.065);
+    } else {
+      this.playFilteredNoise(0.028, 2900, 1400, 0.13, 'highpass');
+      this.playTone(980, 440, 0.028, 'square', 0.06);
+    }
+  }
+
+  public playWireConnect(): void {
+    this.playFilteredNoise(0.045, 2200, 1200, 0.08, 'bandpass');
+    this.playTone(540, 820, 0.085, 'triangle', 0.09);
+  }
+
+  public playWireError(): void {
+    this.playFilteredNoise(0.09, 1800, 600, 0.12, 'bandpass');
+    this.playTone(190, 120, 0.16, 'sawtooth', 0.09);
+  }
+
+  public playCircuitComplete(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.playSwitchToggle(true);
+    window.setTimeout(() => {
+      this.playTone(523.25, 659.25, 0.11, 'triangle', 0.09);
+    }, 55);
+    window.setTimeout(() => {
+      this.playTone(783.99, 1046.5, 0.18, 'sine', 0.11);
+    }, 135);
+  }
+
+  public playSitDown(): void {
+    this.playFilteredNoise(0.09, 460, 180, 0.09, 'lowpass');
+    this.playTone(170, 105, 0.08, 'triangle', 0.07);
+  }
+
+  public playToiletFlush(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    // Initial lever clack
+    this.playTone(680, 290, 0.05, 'triangle', 0.08);
+    // Swirling rushing water
+    this.playFilteredNoise(1.45, 920, 320, 0.20, 'bandpass');
+    window.setTimeout(() => {
+      this.playFilteredNoise(0.85, 1650, 520, 0.13, 'lowpass');
+    }, 320);
+    window.setTimeout(() => {
+      // Tank refill trickle
+      this.playFilteredNoise(0.65, 2200, 1400, 0.05, 'bandpass');
+    }, 1150);
+  }
+
+  public playWaterPour(): void {
+    this.playFilteredNoise(0.45, 1800, 950, 0.10, 'bandpass');
+    this.playTone(420, 620, 0.16, 'sine', 0.04);
+  }
+
+  public playApplianceBeep(): void {
+    this.playTone(1960, 1960, 0.09, 'sine', 0.07);
+  }
+
+  public playTvPower(on: boolean): void {
+    if (on) {
+      this.playTone(392, 523.25, 0.11, 'sine', 0.08);
+      window.setTimeout(() => {
+        this.playTone(659.25, 783.99, 0.15, 'sine', 0.06);
+      }, 85);
+    } else {
+      this.playTone(523.25, 220, 0.14, 'sine', 0.07);
+    }
+  }
+
+  public playTvChannel(): void {
+    this.playTone(1240, 980, 0.045, 'triangle', 0.06);
+  }
+
+  public playLedToggle(): void {
+    this.playTone(880, 1320, 0.06, 'sine', 0.05);
+  }
 }
 
 export const soundManager = new SoundManager();

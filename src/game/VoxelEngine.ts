@@ -10,14 +10,27 @@ import {
   Matrix,
   Mesh,
   MeshBuilder,
+  PointLight,
+  RenderTargetTexture,
   Scene,
   ShaderMaterial,
+  ShadowGenerator,
   StandardMaterial,
   Vector3,
+  Viewport,
 } from '@babylonjs/core';
 import { BLOCKS, BlockId, BlockIdType, InteractiveType } from './blocks';
-import { FURNITURE_BY_ID, FurnitureSaveData } from './furniture';
+import {
+  clearElectricalCircuits,
+  ElectricalCircuit,
+  loadElectricalCircuits,
+  makeBlockKey,
+  parseBlockKey,
+  saveElectricalCircuits,
+} from './electrical';
+import { FURNITURE_BY_ID, FurnitureSaveData, TV_CHANNELS, TvLedMode } from './furniture';
 import { FurnitureManager, FurnitureRaycastHit } from './FurnitureManager';
+import { computeHomographyMatrix3d } from './homography';
 import { NOTE_NAMES } from './interactions';
 import {
   AABB,
@@ -57,6 +70,34 @@ import {
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type ControlMode = 'mobile' | 'pc';
 
+export interface SeatedFurnitureInfo {
+  uid: string;
+  furnitureId: string;
+  name: string;
+  kind: 'sit' | 'toilet' | 'lie' | 'bath';
+  label: string;
+}
+
+export interface TvRemoteInfo {
+  uid: string;
+  furnitureId: string;
+  name: string;
+  tvOn: boolean;
+  channel: number;
+  volume: number;
+  hasLed: boolean;
+  ledMode: TvLedMode;
+  youtubeId?: string;
+  youtubeTitle?: string;
+}
+
+export interface ScreenYouTubeInfo {
+  uid: string;
+  name: string;
+  videoId: string;
+  title: string;
+}
+
 export interface EngineCallbacks {
   onTargetChange?: (blockName: string | null) => void;
   onPositionChange?: (x: number, y: number, z: number) => void;
@@ -76,6 +117,10 @@ export interface EngineCallbacks {
   onBlockBroken?: (bx: number, by: number, bz: number, prevId: BlockIdType) => void;
   onToast?: (message: string) => void;
   onHistoryChange?: (canUndo: boolean, canRedo: boolean) => void;
+  onWiringPrompt?: (info: { switchKey: string; lampKey: string }) => void;
+  onSeatChange?: (seat: SeatedFurnitureInfo | null) => void;
+  onTvRemoteChange?: (remote: TvRemoteInfo | null) => void;
+  onScreenYouTubeChange?: (info: ScreenYouTubeInfo | null) => void;
 }
 
 type CombinedTarget =
@@ -150,6 +195,15 @@ export class VoxelEngine {
   private clouds: { mesh: Mesh; offsetX: number; offsetZ: number; y: number; speed: number }[] = [];
   private particles: BreakParticle[] = [];
   private activeTnts: ActiveTnt[] = [];
+  private circuits: Map<string, ElectricalCircuit> = new Map();
+  private activeLampLights = new Map<
+    string,
+    { light: PointLight; sg: ShadowGenerator; bulbGlow: Mesh; x: number; z: number; dirty: boolean }
+  >();
+  private lampGlowMat: StandardMaterial | null = null;
+  private readonly isMobileGpu: boolean;
+  private shadowCastersDirty = true;
+  private lampSyncThrottle = 0;
 
   private callbacks: EngineCallbacks;
 
@@ -193,6 +247,19 @@ export class VoxelEngine {
   private heldFurnitureId: string | null = null;
   private furnitureYaw = 0;
   private furnitureNoteIdx = 0;
+  private seated: (SeatedFurnitureInfo & {
+    eyeX: number;
+    eyeY: number;
+    eyeZ: number;
+    standX: number;
+    standY: number;
+    standZ: number;
+    facingYaw: number;
+    seatLockTimer: number;
+  }) | null = null;
+  private activeTvUid: string | null = null;
+  private tvOverlayEl: HTMLDivElement | null = null;
+  private lastScreenYtKey: string | null = null;
 
   // Virtual Mobile HUD & Touch Mechanics
   private virtualFwd = 0;
@@ -241,6 +308,10 @@ export class VoxelEngine {
   constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks = {}) {
     this.canvas = canvas;
     this.callbacks = callbacks;
+    this.isMobileGpu =
+      typeof window !== 'undefined' &&
+      (Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
 
     this.engine = new Engine(canvas, true, {
       preserveDrawingBuffer: false,
@@ -271,7 +342,9 @@ export class VoxelEngine {
     this.opaqueMat.diffuseTexture = atlasTex;
     this.opaqueMat.specularColor = new Color3(0.03, 0.03, 0.03);
     this.opaqueMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
+    const maxLights = this.isMobileGpu ? 5 : 7;
     this.opaqueMat.ambientColor = new Color3(0.55, 0.55, 0.55);
+    this.opaqueMat.maxSimultaneousLights = maxLights;
     this.opaqueMat.backFaceCulling = true;
 
     this.cutoutMat = new StandardMaterial('voxel-cutout-mat', this.scene);
@@ -279,6 +352,7 @@ export class VoxelEngine {
     this.cutoutMat.specularColor = new Color3(0.02, 0.02, 0.02);
     this.cutoutMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
     this.cutoutMat.ambientColor = new Color3(0.55, 0.55, 0.55);
+    this.cutoutMat.maxSimultaneousLights = maxLights;
     this.cutoutMat.backFaceCulling = true;
     this.cutoutMat.useAlphaFromDiffuseTexture = true;
     this.cutoutMat.transparencyMode = StandardMaterial.MATERIAL_ALPHATEST;
@@ -289,6 +363,7 @@ export class VoxelEngine {
     this.transparentMat.specularColor = new Color3(0.08, 0.08, 0.08);
     this.transparentMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
     this.transparentMat.ambientColor = new Color3(0.55, 0.55, 0.55);
+    this.transparentMat.maxSimultaneousLights = maxLights;
     this.transparentMat.backFaceCulling = true;
     this.transparentMat.useAlphaFromDiffuseTexture = true;
     this.transparentMat.transparencyMode = StandardMaterial.MATERIAL_ALPHABLEND;
@@ -393,6 +468,29 @@ export class VoxelEngine {
       this.grassMat
     );
     this.world.onVoxelWillChange = (wx, wy, wz) => this.captureVoxelBefore(wx, wy, wz);
+    this.world.onChunkMeshesChanged = (cx, cz) => {
+      const chunkMinX = cx * 16;
+      const chunkMaxX = chunkMinX + 16;
+      const chunkMinZ = cz * 16;
+      const chunkMaxZ = chunkMinZ + 16;
+      const pad = 16;
+      let anyAffected = false;
+      for (const entry of this.activeLampLights.values()) {
+        if (
+          entry.x >= chunkMinX - pad &&
+          entry.x <= chunkMaxX + pad &&
+          entry.z >= chunkMinZ - pad &&
+          entry.z <= chunkMaxZ + pad
+        ) {
+          entry.dirty = true;
+          anyAffected = true;
+        }
+      }
+      if (anyAffected) {
+        this.shadowCastersDirty = true;
+      }
+    };
+    this.circuits = loadElectricalCircuits();
     if (this.world.savedPlayer) {
       const sp = this.world.savedPlayer;
       this.pos.set(sp.x, Math.max(2, Math.min(WORLD_SIZE_Y - 1, sp.y)), sp.z);
@@ -406,6 +504,7 @@ export class VoxelEngine {
     }
     this.camera.position.copyFrom(this.pos);
     this.world.ensureInitialChunksAround(this.pos.x, this.pos.z);
+    this.syncLampLights(true);
 
     this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
     this.callbacks.onPositionChange?.(Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z));
@@ -592,6 +691,10 @@ export class VoxelEngine {
       this.handMesh.scaling.set(1.0, 0.72, 1.0);
     } else if (def.specialShape === 'wall_ramp_low') {
       this.handMesh.scaling.set(1.0, 0.45, 1.0);
+    } else if (def.specialShape === 'ceiling_lamp') {
+      this.handMesh.scaling.set(0.45, 0.52, 0.45);
+    } else if (def.specialShape === 'wall_switch') {
+      this.handMesh.scaling.set(0.50, 0.72, 0.14);
     } else if (def.specialShape === 'ceramic' || def.specialShape === 'asphalt') {
       this.handMesh.scaling.set(1.0, 0.18, 1.0);
     } else if (def.isTool && def.alphaCutout) {
@@ -818,28 +921,37 @@ export class VoxelEngine {
       this.dirLight.intensity = 0.92;
       this.dirLight.direction = new Vector3(-0.45, -1, -0.35);
       (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.96, 0.76);
+      this.opaqueMat.emissiveColor = new Color3(0.09, 0.09, 0.09);
+      this.cutoutMat.emissiveColor = new Color3(0.09, 0.09, 0.09);
+      this.transparentMat.emissiveColor = new Color3(0.09, 0.09, 0.09);
     } else if (tod === 'sunset') {
       const sky = new Color4(0.88, 0.54, 0.42, 1);
       this.scene.clearColor = sky;
       this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
       this.hemiLight.diffuse = new Color3(1.0, 0.80, 0.64);
       this.hemiLight.groundColor = new Color3(0.48, 0.36, 0.38);
-      this.hemiLight.intensity = 0.92;
+      this.hemiLight.intensity = 0.62;
       this.dirLight.diffuse = new Color3(1.0, 0.68, 0.38);
-      this.dirLight.intensity = 0.98;
+      this.dirLight.intensity = 0.72;
       this.dirLight.direction = new Vector3(-0.85, -0.35, -0.25);
       (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.58, 0.28);
+      this.opaqueMat.emissiveColor = new Color3(0.04, 0.035, 0.04);
+      this.cutoutMat.emissiveColor = new Color3(0.04, 0.035, 0.04);
+      this.transparentMat.emissiveColor = new Color3(0.04, 0.035, 0.04);
     } else {
-      const sky = new Color4(0.08, 0.12, 0.22, 1);
+      const sky = new Color4(0.04, 0.06, 0.13, 1);
       this.scene.clearColor = sky;
       this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
-      this.hemiLight.diffuse = new Color3(0.42, 0.52, 0.78);
-      this.hemiLight.groundColor = new Color3(0.16, 0.20, 0.28);
-      this.hemiLight.intensity = 0.62;
-      this.dirLight.diffuse = new Color3(0.64, 0.76, 1.0);
-      this.dirLight.intensity = 0.52;
+      this.hemiLight.diffuse = new Color3(0.28, 0.36, 0.58);
+      this.hemiLight.groundColor = new Color3(0.08, 0.10, 0.16);
+      this.hemiLight.intensity = 0.30;
+      this.dirLight.diffuse = new Color3(0.48, 0.60, 0.88);
+      this.dirLight.intensity = 0.24;
       this.dirLight.direction = new Vector3(0.4, -0.8, 0.3);
       (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(0.90, 0.94, 1);
+      this.opaqueMat.emissiveColor = new Color3(0.015, 0.015, 0.025);
+      this.cutoutMat.emissiveColor = new Color3(0.015, 0.015, 0.025);
+      this.transparentMat.emissiveColor = new Color3(0.015, 0.015, 0.025);
     }
     this.grassMat.setColor3('hemiDiffuse', this.hemiLight.diffuse.scale(this.hemiLight.intensity));
     this.grassMat.setColor3('hemiGround', this.hemiLight.groundColor.scale(this.hemiLight.intensity));
@@ -848,7 +960,150 @@ export class VoxelEngine {
     this.grassMat.setFloat('fogStart', this.scene.fogStart);
     this.grassMat.setFloat('fogEnd', this.scene.fogEnd);
     this.furnitureManager?.setTimeOfDayLighting(tod);
+    this.syncLampLights(false);
     this.updateSunPosition();
+  }
+
+  private getLampLightIntensity(): number {
+    if (this.timeOfDay === 'night') return 3.8;
+    if (this.timeOfDay === 'sunset') return 2.9;
+    return 2.3;
+  }
+
+  private getLampGlowMaterial(): StandardMaterial {
+    if (!this.lampGlowMat) {
+      this.lampGlowMat = new StandardMaterial('lamp_glow_shared_mat', this.scene);
+      this.lampGlowMat.emissiveColor = new Color3(1.0, 0.95, 0.78);
+      this.lampGlowMat.diffuseColor = new Color3(1.0, 0.97, 0.85);
+      this.lampGlowMat.disableLighting = true;
+    }
+    return this.lampGlowMat;
+  }
+
+  private clearAllLampLights(): void {
+    for (const entry of this.activeLampLights.values()) {
+      entry.sg.dispose();
+      entry.light.dispose();
+      entry.bulbGlow.dispose();
+    }
+    this.activeLampLights.clear();
+  }
+
+  private refreshLampShadowMap(entry: {
+    light: PointLight;
+    sg: ShadowGenerator;
+    x: number;
+    z: number;
+    dirty: boolean;
+  }): void {
+    const sm = entry.sg.getShadowMap();
+    if (!sm) return;
+    sm.renderList = this.world.getShadowCasterMeshesNear(entry.x + 0.5, entry.z + 0.5, entry.light.range + 2);
+    // Bake once in GPU VRAM; re-bake only when a door/wall near this lamp changes
+    sm.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+    sm.resetRefreshCounter();
+    entry.dirty = false;
+  }
+
+  private syncLampLights(forceRebuildShadowList = false): void {
+    const allLamps = this.world.getCeilingLampStates();
+    const maxActive = this.isMobileGpu ? 2 : 3;
+    const shadowSize = this.isMobileGpu ? 256 : 512;
+    const activeCandidates = allLamps
+      .filter((l) => l.on)
+      .map((l) => ({
+        ...l,
+        dist2:
+          (l.x + 0.5 - this.pos.x) ** 2 +
+          (l.mountY - 0.5 - this.pos.y) ** 2 +
+          (l.z + 0.5 - this.pos.z) ** 2,
+      }))
+      .sort((a, b) => a.dist2 - b.dist2)
+      .slice(0, maxActive);
+
+    const wantedKeys = new Set(activeCandidates.map((l) => l.key));
+
+    // Remove lights that turned off, broke, or moved out of active cap
+    for (const [key, entry] of this.activeLampLights.entries()) {
+      if (!wantedKeys.has(key)) {
+        entry.sg.dispose();
+        entry.light.dispose();
+        entry.bulbGlow.dispose();
+        this.activeLampLights.delete(key);
+      }
+    }
+
+    const intensity = this.getLampLightIntensity();
+    const glowMat = activeCandidates.length > 0 ? this.getLampGlowMaterial() : null;
+
+    for (const lamp of activeCandidates) {
+      let entry = this.activeLampLights.get(lamp.key);
+      const lightPos = new Vector3(lamp.x + 0.5, lamp.mountY - 0.36, lamp.z + 0.5);
+      if (!entry) {
+        const light = new PointLight(`lamp_pt_${lamp.key}`, lightPos, this.scene);
+        light.diffuse = new Color3(1.0, 0.91, 0.72);
+        light.specular = new Color3(0.32, 0.27, 0.18);
+        light.range = this.isMobileGpu ? 14 : 16;
+        light.intensity = intensity;
+        light.shadowMinZ = 0.24;
+        light.shadowMaxZ = light.range;
+
+        const sg = new ShadowGenerator(shadowSize, light);
+        sg.usePoissonSampling = false;
+        sg.usePercentageCloserFiltering = false;
+        sg.useExponentialShadowMap = false;
+        sg.useBlurExponentialShadowMap = false;
+        sg.bias = this.isMobileGpu ? 0.012 : 0.008;
+        sg.normalBias = this.isMobileGpu ? 0.05 : 0.04;
+        sg.darkness = 0.0; // Solid walls & closed doors block 100% of light
+
+        const bulbGlow = MeshBuilder.CreateSphere(
+          `lamp_glow_${lamp.key}`,
+          { diameter: 0.22, segments: 8 },
+          this.scene
+        );
+        bulbGlow.position.set(lamp.x + 0.5, lamp.mountY - 0.25, lamp.z + 0.5);
+        bulbGlow.isPickable = false;
+        bulbGlow.material = glowMat;
+
+        entry = { light, sg, bulbGlow, x: lamp.x, z: lamp.z, dirty: true };
+        this.refreshLampShadowMap(entry);
+        this.activeLampLights.set(lamp.key, entry);
+      } else {
+        entry.light.position.copyFrom(lightPos);
+        entry.light.intensity = intensity;
+        entry.bulbGlow.position.set(lamp.x + 0.5, lamp.mountY - 0.25, lamp.z + 0.5);
+        if (forceRebuildShadowList || entry.dirty) {
+          this.refreshLampShadowMap(entry);
+        }
+      }
+    }
+
+    this.shadowCastersDirty = false;
+  }
+
+  public completeSwitchWiring(switchKey: string): void {
+    const circuit = this.circuits.get(switchKey);
+    if (!circuit) return;
+    circuit.wired = true;
+    circuit.on = true;
+    saveElectricalCircuits(this.circuits);
+
+    const [sx, sy, sz] = parseBlockKey(switchKey);
+    if (this.world.getBlock(sx, sy, sz) === BlockId.WALL_SWITCH) {
+      const sm = unpackMeta(this.world.getBlockMeta(sx, sy, sz));
+      this.world.setBlockMetaAndUpdate(sx, sy, sz, packMeta(BlockShape.FULL, sm.rot, true, true));
+    }
+
+    const [lx, ly, lz] = parseBlockKey(circuit.lampKey);
+    if (this.world.getBlock(lx, ly, lz) === BlockId.CEILING_LAMP) {
+      this.world.setBlockMetaAndUpdate(lx, ly, lz, packMeta(BlockShape.FULL, 0, true, false));
+    }
+
+    this.syncLampLights(false);
+    soundManager.playCircuitComplete();
+    this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+    this.callbacks.onToast?.('Fiação concluída! Lâmpada acesa!');
   }
 
   private updateSunPosition(): void {
@@ -874,7 +1129,12 @@ export class VoxelEngine {
   }
 
   public resetWorld(): void {
+    this.clearSeatState();
+    this.closeTvRemote();
     this.clearActiveTnts();
+    this.clearAllLampLights();
+    this.circuits.clear();
+    clearElectricalCircuits();
     this.world.resetWorld();
     this.furnitureManager.resetToDefaults();
     this.pos.set(TOWN_SPAWN.x, TOWN_SPAWN.y, TOWN_SPAWN.z);
@@ -1072,6 +1332,8 @@ export class VoxelEngine {
   }
 
   public importMapBackupSnapshot(worldData: WorldSaveData, furnitureData: FurnitureSaveData): void {
+    this.clearSeatState();
+    this.closeTvRemote();
     this.clearActiveTnts();
     this.world.importSaveData(worldData);
     this.furnitureManager.importSaveData(furnitureData);
@@ -1334,9 +1596,22 @@ export class VoxelEngine {
   } | null {
     if (!this.heldFurnitureId || target.kind === 'none') return null;
 
+    const heldDef = FURNITURE_BY_ID[this.heldFurnitureId];
+    const isWallMount = Boolean(heldDef?.wallMountable);
+    const isTvPanel =
+      this.heldFurnitureId === 'tv_panel_ripado' ||
+      this.heldFurnitureId === 'tv_panel_marmore' ||
+      this.heldFurnitureId === 'tv_home_theater' ||
+      this.heldFurnitureId === 'tv_rack_moderno';
+    const isTabletopItem =
+      Boolean(heldDef?.tabletop) ||
+      this.heldFurnitureId === 'microwave' ||
+      this.heldFurnitureId === 'speaker_box';
+
     let px = 0;
     let py = 0;
     let pz = 0;
+    let placeYaw = this.furnitureYaw;
 
     if (target.kind === 'furniture') {
       const f = target.furn;
@@ -1345,15 +1620,22 @@ export class VoxelEngine {
         py = f.hitY;
         pz = f.hitZ;
       } else {
+        if (isWallMount && Math.hypot(f.nx, f.nz) > 0.25) {
+          placeYaw = Math.atan2(f.nx, f.nz);
+        }
         const off = this.furnitureManager.getSupportOffsetAlongNormal(
           this.heldFurnitureId,
           f.nx,
           f.nz,
-          this.furnitureYaw
+          placeYaw
         );
         px = f.hitX + f.nx * off;
         pz = f.hitZ + f.nz * off;
-        py = f.worldBox.minY;
+        if (isWallMount && heldDef) {
+          py = Math.max(f.worldBox.minY + 0.15, f.hitY - heldDef.rawSize[1] * 0.5);
+        } else {
+          py = f.worldBox.minY;
+        }
       }
     } else {
       const h = target.voxel;
@@ -1365,29 +1647,48 @@ export class VoxelEngine {
           ? h.by
           : h.hitY;
       } else {
+        if ((isWallMount || isTvPanel) && Math.hypot(h.nx, h.nz) > 0.25) {
+          placeYaw = Math.atan2(h.nx, h.nz);
+        }
         const hx = h.hitX ?? h.bx + 0.5 + h.nx * 0.5;
         const hz = h.hitZ ?? h.bz + 0.5 + h.nz * 0.5;
         const off = this.furnitureManager.getSupportOffsetAlongNormal(
           this.heldFurnitureId,
           h.nx,
           h.nz,
-          this.furnitureYaw
+          placeYaw
         );
         px = hx + h.nx * off;
         pz = hz + h.nz * off;
-        const cellX = Math.floor(px);
-        const cellZ = Math.floor(pz);
-        py = h.by;
-        const baseSt = this.world.getBlockState(cellX, h.by, cellZ);
-        const baseSpecial = BLOCKS[baseSt.id]?.specialShape;
-        if (baseSpecial === 'ceramic') {
-          py = h.by + 0.082;
-        } else if (baseSpecial === 'asphalt') {
-          py = h.by + 0.05;
-        } else if (baseSt.id !== BlockId.AIR && BLOCKS[baseSt.id]?.solid) {
-          const cols = this.world.getBlockColliders(cellX, h.by, cellZ);
-          if (cols.length > 0) {
-            py = Math.max(...cols.map((c) => c.maxY));
+
+        if (isWallMount && heldDef) {
+          const hitY = h.hitY ?? h.by + 0.5;
+          py = hitY - heldDef.rawSize[1] * 0.5;
+        } else {
+          const cellX = Math.floor(px);
+          const cellZ = Math.floor(pz);
+          py = h.by;
+          const maxScanDown = isTabletopItem ? 0 : 4;
+          for (let dy = 0; dy <= maxScanDown; dy++) {
+            const scanY = h.by - dy;
+            if (scanY < 0) break;
+            const baseSt = this.world.getBlockState(cellX, scanY, cellZ);
+            const baseSpecial = BLOCKS[baseSt.id]?.specialShape;
+            if (baseSpecial === 'ceramic') {
+              py = scanY + 0.082;
+              break;
+            }
+            if (baseSpecial === 'asphalt') {
+              py = scanY + 0.05;
+              break;
+            }
+            if (baseSt.id !== BlockId.AIR && BLOCKS[baseSt.id]?.solid) {
+              const cols = this.world.getBlockColliders(cellX, scanY, cellZ);
+              if (cols.length > 0) {
+                py = Math.max(...cols.map((c) => c.maxY));
+                break;
+              }
+            }
           }
         }
       }
@@ -1398,7 +1699,7 @@ export class VoxelEngine {
       px,
       py,
       pz,
-      this.furnitureYaw
+      placeYaw
     );
     let valid = Boolean(box);
     if (box) {
@@ -1420,7 +1721,282 @@ export class VoxelEngine {
       }
     }
 
-    return { x: px, y: py, z: pz, yaw: this.furnitureYaw, valid };
+    return { x: px, y: py, z: pz, yaw: placeYaw, valid };
+  }
+
+  private clearSeatState(): void {
+    if (!this.seated) return;
+    this.seated = null;
+    this.callbacks.onSeatChange?.(null);
+  }
+
+  private sitOnFurniture(uid: string): void {
+    if (this.seated && this.seated.uid === uid) {
+      this.standUpFromFurniture();
+      return;
+    }
+    const pose = this.furnitureManager.getSeatPose(uid);
+    if (!pose) return;
+
+    this.seated = {
+      uid: pose.uid,
+      furnitureId: pose.furnitureId,
+      name: pose.name,
+      kind: pose.kind,
+      label: pose.label,
+      eyeX: pose.eyeX,
+      eyeY: pose.eyeY,
+      eyeZ: pose.eyeZ,
+      standX: pose.standX,
+      standY: pose.standY,
+      standZ: pose.standZ,
+      facingYaw: pose.facingYaw,
+      seatLockTimer: 0.3,
+    };
+    this.vel.set(0, 0, 0);
+    this.onGround = true;
+    this.yaw = pose.facingYaw;
+    this.pitch = pose.kind === 'lie' ? 0.28 : pose.kind === 'bath' ? -0.14 : -0.05;
+    this.walkBobPhase = 0;
+    soundManager.playSitDown();
+    this.callbacks.onSeatChange?.({
+      uid: pose.uid,
+      furnitureId: pose.furnitureId,
+      name: pose.name,
+      kind: pose.kind,
+      label: pose.label,
+    });
+    this.callbacks.onToast?.(pose.label);
+  }
+
+  public standUpFromFurniture(): void {
+    if (!this.seated) return;
+    const s = this.seated;
+    this.seated = null;
+
+    const sideX = Math.cos(s.facingYaw);
+    const sideZ = -Math.sin(s.facingYaw);
+    const candidates: [number, number, number][] = [
+      [s.standX, s.standY, s.standZ],
+      [s.eyeX + sideX * 0.78, s.standY, s.eyeZ + sideZ * 0.78],
+      [s.eyeX - sideX * 0.78, s.standY, s.eyeZ - sideZ * 0.78],
+      [s.eyeX, s.standY + 0.65, s.eyeZ],
+    ];
+    let placed = false;
+    for (const [cx, cy, cz] of candidates) {
+      if (!this.collidesAt(cx, cy, cz)) {
+        this.pos.set(cx, cy, cz);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      this.pos.set(s.eyeX, Math.max(s.standY, this.pos.y + 0.35), s.eyeZ);
+    }
+
+    this.vel.set(0, 0, 0);
+    this.pitch = -0.08;
+    soundManager.playSelect();
+    this.callbacks.onSeatChange?.(null);
+  }
+
+  public triggerSeatedAction(): void {
+    if (!this.seated) return;
+    if (this.seated.kind === 'toilet') {
+      soundManager.playToiletFlush();
+      this.callbacks.onToast?.('Descarga acionada!');
+    } else if (this.seated.kind === 'bath') {
+      soundManager.playWaterPour();
+      this.callbacks.onToast?.('Água quentinha na banheira!');
+    }
+  }
+
+  private emitTvRemoteState(uid: string): void {
+    const info = this.furnitureManager.getMediaState(uid);
+    if (!info) {
+      this.closeTvRemote();
+      return;
+    }
+    const hitDef = this.lastActiveTvDef(uid);
+    if (!hitDef) {
+      this.closeTvRemote();
+      return;
+    }
+    this.callbacks.onTvRemoteChange?.({
+      uid,
+      furnitureId: hitDef.id,
+      name: hitDef.name,
+      tvOn: info.tvOn,
+      channel: info.channel,
+      volume: info.volume,
+      hasLed: Boolean(hitDef.hasLed),
+      ledMode: info.ledMode,
+      youtubeId: info.youtubeId,
+      youtubeTitle: info.youtubeTitle,
+    });
+  }
+
+  public registerTvOverlayElement(el: HTMLDivElement | null): void {
+    this.tvOverlayEl = el;
+  }
+
+  private hideTvOverlay(): void {
+    if (this.tvOverlayEl) {
+      this.tvOverlayEl.style.opacity = '0';
+      this.tvOverlayEl.style.visibility = 'hidden';
+    }
+  }
+
+  private updateTvScreenProjection(): void {
+    const active = this.furnitureManager.getActiveYouTubeTv(this.activeTvUid);
+    const nextKey = active ? `${active.uid}:${active.videoId}` : null;
+    if (nextKey !== this.lastScreenYtKey) {
+      this.lastScreenYtKey = nextKey;
+      this.callbacks.onScreenYouTubeChange?.(active);
+    }
+
+    const el = this.tvOverlayEl;
+    if (!el) return;
+
+    if (!active || !this.started || this.modalOpen) {
+      this.hideTvOverlay();
+      return;
+    }
+
+    const quad = this.furnitureManager.getTvScreenWorldQuad(active.uid);
+    if (!quad) {
+      this.hideTvOverlay();
+      return;
+    }
+
+    const camPos = this.camera.position;
+    const toCamX = camPos.x - quad.center.x;
+    const toCamY = camPos.y - quad.center.y;
+    const toCamZ = camPos.z - quad.center.z;
+    const dist = Math.hypot(toCamX, toCamY, toCamZ);
+    const dotFront = toCamX * quad.normal.x + toCamY * quad.normal.y + toCamZ * quad.normal.z;
+
+    if (dist > 16 || dotFront <= 0.08) {
+      this.hideTvOverlay();
+      return;
+    }
+
+    const cw = this.canvas.clientWidth;
+    const ch = this.canvas.clientHeight;
+    if (cw <= 0 || ch <= 0) {
+      this.hideTvOverlay();
+      return;
+    }
+
+    const vp = new Viewport(0, 0, cw, ch);
+    const viewProj = this.camera.getViewMatrix().multiply(this.camera.getProjectionMatrix());
+    const ident = Matrix.Identity();
+
+    const pTL = Vector3.Project(quad.tl, ident, viewProj, vp);
+    const pTR = Vector3.Project(quad.tr, ident, viewProj, vp);
+    const pBR = Vector3.Project(quad.br, ident, viewProj, vp);
+    const pBL = Vector3.Project(quad.bl, ident, viewProj, vp);
+
+    if (
+      pTL.z < 0 || pTL.z > 1 ||
+      pTR.z < 0 || pTR.z > 1 ||
+      pBR.z < 0 || pBR.z > 1 ||
+      pBL.z < 0 || pBL.z > 1
+    ) {
+      this.hideTvOverlay();
+      return;
+    }
+
+    // Reject if quad is completely outside viewport bounds
+    const minX = Math.min(pTL.x, pTR.x, pBR.x, pBL.x);
+    const maxX = Math.max(pTL.x, pTR.x, pBR.x, pBL.x);
+    const minY = Math.min(pTL.y, pTR.y, pBR.y, pBL.y);
+    const maxY = Math.max(pTL.y, pTR.y, pBR.y, pBL.y);
+    if (maxX < 0 || minX > cw || maxY < 0 || minY > ch) {
+      this.hideTvOverlay();
+      return;
+    }
+
+    const matrix = computeHomographyMatrix3d(
+      640,
+      360,
+      [pTL.x, pTL.y],
+      [pTR.x, pTR.y],
+      [pBR.x, pBR.y],
+      [pBL.x, pBL.y]
+    );
+    if (!matrix) {
+      this.hideTvOverlay();
+      return;
+    }
+
+    el.style.visibility = 'visible';
+    el.style.opacity = '1';
+    el.style.transform = matrix;
+  }
+
+  public setActiveTvYouTube(videoId: string, title: string): void {
+    if (!this.activeTvUid) return;
+    const st = this.furnitureManager.setTvYouTube(this.activeTvUid, videoId, title);
+    if (!st) return;
+    this.emitTvRemoteState(this.activeTvUid);
+    this.updateTvScreenProjection();
+  }
+
+  private lastActiveTvDefMap = new Map<string, string>();
+
+  private lastActiveTvDef(uid: string) {
+    const fid = this.lastActiveTvDefMap.get(uid);
+    return fid ? FURNITURE_BY_ID[fid] : undefined;
+  }
+
+  public closeTvRemote(): void {
+    if (!this.activeTvUid) return;
+    this.activeTvUid = null;
+    this.callbacks.onTvRemoteChange?.(null);
+  }
+
+  public toggleActiveTvPower(): void {
+    if (!this.activeTvUid) return;
+    const st = this.furnitureManager.toggleTvPower(this.activeTvUid);
+    if (!st) return;
+    soundManager.playTvPower(st.tvOn);
+    this.callbacks.onToast?.(st.tvOn ? `Smart TV ligada • ${TV_CHANNELS[st.channel]?.name ?? ''}` : 'Smart TV desligada');
+    this.emitTvRemoteState(this.activeTvUid);
+  }
+
+  public selectActiveTvChannel(channel: number): void {
+    if (!this.activeTvUid) return;
+    const st = this.furnitureManager.setTvChannel(this.activeTvUid, channel);
+    if (!st) return;
+    soundManager.playTvChannel();
+    this.callbacks.onToast?.(`Canal: ${TV_CHANNELS[st.channel]?.name ?? ''}`);
+    this.emitTvRemoteState(this.activeTvUid);
+  }
+
+  public cycleActiveTvChannel(dir: 1 | -1): void {
+    if (!this.activeTvUid) return;
+    const curr = this.furnitureManager.getMediaState(this.activeTvUid);
+    if (!curr) return;
+    this.selectActiveTvChannel(curr.channel + dir);
+  }
+
+  public adjustActiveTvVolume(delta: number): void {
+    if (!this.activeTvUid) return;
+    const st = this.furnitureManager.adjustTvVolume(this.activeTvUid, delta);
+    if (!st) return;
+    soundManager.playSelect();
+    this.callbacks.onToast?.(`Volume: ${st.volume}%`);
+    this.emitTvRemoteState(this.activeTvUid);
+  }
+
+  public cycleActiveTvLed(): void {
+    if (!this.activeTvUid) return;
+    const res = this.furnitureManager.cyclePanelLed(this.activeTvUid);
+    if (!res) return;
+    soundManager.playLedToggle();
+    this.callbacks.onToast?.(res.label);
+    this.emitTvRemoteState(this.activeTvUid);
   }
 
   private interactWithFurniture(hit: FurnitureRaycastHit): void {
@@ -1428,6 +2004,38 @@ export class VoxelEngine {
     if (!def) return;
 
     this.swingTimer = 0.7;
+    if (def.seat) {
+      this.sitOnFurniture(hit.uid);
+      return;
+    }
+
+    if (def.hasScreen) {
+      this.lastActiveTvDefMap.set(hit.uid, def.id);
+      const prev = this.furnitureManager.getMediaState(hit.uid);
+      if (this.activeTvUid === hit.uid && prev?.tvOn) {
+        this.toggleActiveTvPower();
+      } else {
+        this.furnitureManager.ensureTvOn(hit.uid);
+        this.activeTvUid = hit.uid;
+        soundManager.playTvPower(true);
+        const st = this.furnitureManager.getMediaState(hit.uid);
+        this.callbacks.onToast?.(
+          `${def.name} • ${TV_CHANNELS[st?.channel ?? 0]?.name ?? 'Smart Home'}`
+        );
+        this.emitTvRemoteState(hit.uid);
+      }
+      return;
+    }
+
+    if (def.hasLed) {
+      const res = this.furnitureManager.cyclePanelLed(hit.uid);
+      if (res) {
+        soundManager.playLedToggle();
+        this.callbacks.onToast?.(`${def.name}: ${res.label}`);
+      }
+      return;
+    }
+
     if (def.interactiveKind === 'note') {
       const idx = this.furnitureNoteIdx % NOTE_NAMES.length;
       this.furnitureNoteIdx = (this.furnitureNoteIdx + 1) % NOTE_NAMES.length;
@@ -1437,8 +2045,20 @@ export class VoxelEngine {
       soundManager.playClick();
       this.callbacks.onToast?.(`💡 ${def.name}`);
     } else if (def.interactiveKind === 'water') {
-      soundManager.playPlaster();
-      this.callbacks.onToast?.(`💧 ${def.name}`);
+      soundManager.playWaterPour();
+      this.callbacks.onToast?.(
+        def.id === 'water_cooler' ? 'Água gelada servida!' : `💧 ${def.name}`
+      );
+    } else if (def.interactiveKind === 'appliance') {
+      soundManager.playApplianceBeep();
+      const applianceMsg: Record<string, string> = {
+        fridge: 'Geladeira aberta!',
+        stove: 'Fogão ligado!',
+        microwave: 'Micro-ondas ligado: bip!',
+        washer: 'Máquina de lavar ligada!',
+        game_console: 'Console ligado! Pronto para jogar',
+      };
+      this.callbacks.onToast?.(applianceMsg[def.id] ?? `${def.name} acionado!`);
     } else {
       soundManager.playSelect();
       this.callbacks.onToast?.(`${def.name} (Segurar: remover · Shift+Dir: girar)`);
@@ -1727,6 +2347,79 @@ export class VoxelEngine {
         return true;
 
       case 'lamp': {
+        if (blockId === BlockId.WALL_SWITCH) {
+          const switchKey = makeBlockKey(bx, by, bz);
+          let circuit = this.circuits.get(switchKey);
+          if (!circuit) {
+            const nearest = this.world.findNearestCeilingLamp(bx + 0.5, by + 0.5, bz + 0.5);
+            if (!nearest) {
+              soundManager.playClick();
+              this.callbacks.onToast?.('Primeiro coloque uma Lâmpada de Teto!');
+              return true;
+            }
+            circuit = {
+              switchKey,
+              lampKey: makeBlockKey(nearest[0], nearest[1], nearest[2]),
+              wired: false,
+              on: false,
+            };
+            this.circuits.set(switchKey, circuit);
+            saveElectricalCircuits(this.circuits);
+          }
+
+          // Check if linked lamp still exists
+          const [lx, ly, lz] = parseBlockKey(circuit.lampKey);
+          if (this.world.getBlock(lx, ly, lz) !== BlockId.CEILING_LAMP) {
+            const replacement = this.world.findNearestCeilingLamp(bx + 0.5, by + 0.5, bz + 0.5);
+            if (!replacement) {
+              soundManager.playClick();
+              this.callbacks.onToast?.('Nenhuma Lâmpada de Teto encontrada! Coloque uma no teto.');
+              return true;
+            }
+            circuit.lampKey = makeBlockKey(replacement[0], replacement[1], replacement[2]);
+            circuit.wired = false;
+            circuit.on = false;
+            saveElectricalCircuits(this.circuits);
+            const sm = unpackMeta(this.world.getBlockMeta(bx, by, bz));
+            this.world.setBlockMetaAndUpdate(bx, by, bz, packMeta(BlockShape.FULL, sm.rot, false, false));
+          }
+
+          if (!circuit.wired) {
+            soundManager.playClick();
+            this.callbacks.onWiringPrompt?.({ switchKey, lampKey: circuit.lampKey });
+            return true;
+          }
+
+          const nextOn = !circuit.on;
+          circuit.on = nextOn;
+          saveElectricalCircuits(this.circuits);
+
+          const sm = unpackMeta(this.world.getBlockMeta(bx, by, bz));
+          this.world.setBlockMetaAndUpdate(bx, by, bz, packMeta(BlockShape.FULL, sm.rot, nextOn, true));
+          const [clx, cly, clz] = parseBlockKey(circuit.lampKey);
+          if (this.world.getBlock(clx, cly, clz) === BlockId.CEILING_LAMP) {
+            this.world.setBlockMetaAndUpdate(clx, cly, clz, packMeta(BlockShape.FULL, 0, nextOn, false));
+          }
+
+          this.syncLampLights(false);
+          soundManager.playSwitchToggle(nextOn);
+          this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+          this.callbacks.onToast?.(nextOn ? 'Lâmpada acesa' : 'Lâmpada apagada');
+          return true;
+        }
+
+        if (blockId === BlockId.CEILING_LAMP) {
+          soundManager.playClick();
+          const lampKey = makeBlockKey(bx, by, bz);
+          const hasSwitch = Array.from(this.circuits.values()).some((c) => c.lampKey === lampKey && c.wired);
+          this.callbacks.onToast?.(
+            hasSwitch
+              ? 'Use o Interruptor na parede para acender/apagar'
+              : 'Coloque um Interruptor c/ Tomada na parede para ligar!'
+          );
+          return true;
+        }
+
         const nextId = blockId === BlockId.LAMP_OFF ? BlockId.LAMP_ON : BlockId.LAMP_OFF;
         if (this.world.setBlockAndUpdate(bx, by, bz, nextId)) {
           soundManager.playClick();
@@ -1897,6 +2590,13 @@ export class VoxelEngine {
     }
     try {
       if (target.kind === 'furniture') {
+        if (this.seated && this.seated.uid === target.furn.uid) {
+          this.standUpFromFurniture();
+        }
+        if (this.activeTvUid === target.furn.uid) {
+          this.closeTvRemote();
+        }
+        this.lastActiveTvDefMap.delete(target.furn.uid);
         this.captureFurnitureBefore();
         const def = this.furnitureManager.removeFurniture(target.furn.uid);
         if (def) {
@@ -1966,6 +2666,36 @@ export class VoxelEngine {
           this.world.setBlockAndUpdate(bx, partnerY, bz, BlockId.AIR);
         }
       }
+      if (blockId === BlockId.WALL_SWITCH) {
+        const sKey = makeBlockKey(bx, by, bz);
+        const c = this.circuits.get(sKey);
+        if (c) {
+          const [lx, ly, lz] = parseBlockKey(c.lampKey);
+          if (this.world.getBlock(lx, ly, lz) === BlockId.CEILING_LAMP) {
+            this.world.setBlockMetaAndUpdate(lx, ly, lz, packMeta(BlockShape.FULL, 0, false, false));
+          }
+          this.circuits.delete(sKey);
+          saveElectricalCircuits(this.circuits);
+          this.syncLampLights(false);
+        }
+      } else if (blockId === BlockId.CEILING_LAMP) {
+        const lKey = makeBlockKey(bx, by, bz);
+        let changed = false;
+        for (const [sKey, c] of this.circuits.entries()) {
+          if (c.lampKey === lKey) {
+            const [sx, sy, sz] = parseBlockKey(sKey);
+            if (this.world.getBlock(sx, sy, sz) === BlockId.WALL_SWITCH) {
+              const sm = unpackMeta(this.world.getBlockMeta(sx, sy, sz));
+              this.world.setBlockMetaAndUpdate(sx, sy, sz, packMeta(BlockShape.FULL, sm.rot, false, false));
+            }
+            this.circuits.delete(sKey);
+            changed = true;
+          }
+        }
+        if (changed) saveElectricalCircuits(this.circuits);
+        this.syncLampLights(false);
+      }
+
       this.swingTimer = 1.0;
       soundManager.playBreak(blockId);
       this.spawnBreakParticles(bx, by, bz, BLOCKS[blockId].particleColor);
@@ -2502,6 +3232,54 @@ export class VoxelEngine {
         this.swingTimer = 1.0;
         soundManager.playPlace(this.selectedBlock);
         this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      }
+      return;
+    }
+
+    // Special Ceiling Lamp placement (hangs from ceiling / sloped roof underside)
+    if (def.specialShape === 'ceiling_lamp') {
+      if (this.world.getBlock(tx, ty, tz) !== BlockId.AIR) {
+        this.callbacks.onToast?.('Já existe um bloco nesse espaço');
+        return;
+      }
+      const metaVal = packMeta(BlockShape.FULL, 0, false, false);
+      if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, metaVal)) {
+        this.swingTimer = 1.0;
+        soundManager.playPlace(this.selectedBlock);
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+        this.callbacks.onToast?.('Lâmpada instalada! Agora coloque o Interruptor na parede.');
+      }
+      return;
+    }
+
+    // Special Wall Switch + NBR 14136 3-pin Outlet placement (requires ceiling lamp first!)
+    if (def.specialShape === 'wall_switch') {
+      const nearestLamp = this.world.findNearestCeilingLamp(tx + 0.5, ty + 0.5, tz + 0.5);
+      if (!nearestLamp) {
+        soundManager.playWireError();
+        this.callbacks.onToast?.('Primeiro coloque uma Lâmpada de Teto!');
+        return;
+      }
+      if (this.world.getBlock(tx, ty, tz) !== BlockId.AIR) {
+        this.callbacks.onToast?.('Já existe um bloco nesse espaço');
+        return;
+      }
+      let rot: BlockRotation = yawToRotation(this.yaw);
+      if (hit.nz > 0.5) rot = 0;
+      else if (hit.nx > 0.5) rot = 1;
+      else if (hit.nz < -0.5) rot = 2;
+      else if (hit.nx < -0.5) rot = 3;
+
+      const metaVal = packMeta(BlockShape.FULL, rot, false, false);
+      if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, metaVal)) {
+        const switchKey = makeBlockKey(tx, ty, tz);
+        const lampKey = makeBlockKey(nearestLamp[0], nearestLamp[1], nearestLamp[2]);
+        this.circuits.set(switchKey, { switchKey, lampKey, wired: false, on: false });
+        saveElectricalCircuits(this.circuits);
+        this.swingTimer = 1.0;
+        soundManager.playPlace(this.selectedBlock);
+        this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+        this.callbacks.onWiringPrompt?.({ switchKey, lampKey });
       }
       return;
     }
@@ -3059,90 +3837,125 @@ export class VoxelEngine {
       this.keys.has('ShiftRight') ||
       (this.controlMode === 'mobile' && this.virtualSprint);
 
-    if (this.flyMode) {
-      const speed = FLY_SPEED;
-      this.vel.x = moveX * speed;
-      this.vel.z = moveZ * speed;
-      let vert = 0;
-      if (canAcceptInput) {
-        if (this.keys.has('Space') || this.virtualJump) vert += 1;
-        if (this.keys.has('ShiftLeft') || this.keys.has('KeyC') || this.virtualDescend) vert -= 1;
-      }
-      this.vel.y = vert * speed * 0.85;
-      this.onGround = false;
-    } else {
-      const speed = sprinting && fwd > 0 ? SPRINT_SPEED : WALK_SPEED;
-      this.vel.x = moveX * speed;
-      this.vel.z = moveZ * speed;
-      this.vel.y += GRAVITY * dt;
-      if (this.vel.y < -35) this.vel.y = -35;
+    let eyePos: Vector3;
+    let lookDir: Vector3;
 
-      if (canAcceptInput && (this.keys.has('Space') || this.virtualJump) && this.onGround) {
-        this.vel.y = JUMP_VEL;
-        this.onGround = false;
-      }
-    }
-
-    // Smooth FOV sprint cue
-    const targetFov = sprinting && len > 0 && !this.flyMode ? BASE_FOV + 0.08 : BASE_FOV;
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
-
-    // Axis-separated AABB collision resolution + smooth stair/ramp auto-step
-    const nextX = this.pos.x + this.vel.x * dt;
-    this.tryMoveWithAutoStep(nextX, this.pos.z);
-
-    const nextZ = this.pos.z + this.vel.z * dt;
-    this.tryMoveWithAutoStep(this.pos.x, nextZ);
-
-    const nextY = this.pos.y + this.vel.y * dt;
-    const yBounds = this.getCollisionVerticalBounds(this.pos.x, nextY, this.pos.z);
-    if (!yBounds) {
-      this.pos.y = Math.max(1.05, Math.min(WORLD_SIZE_Y - 1.5, nextY));
-      this.onGround = false;
-    } else {
-      if (this.vel.y < 0) {
-        this.pos.y = yBounds.maxY + 0.0002;
-        this.onGround = true;
-      }
-      this.vel.y = 0;
-    }
-
-    // Head bob & footstep audio
-    const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
-    if (this.onGround && horizSpeed > 0.5 && len > 0) {
-      this.walkBobPhase += dt * horizSpeed * 2.2;
-      this.stepDistAccum += horizSpeed * dt;
-      if (this.stepDistAccum >= 2.2) {
-        this.stepDistAccum = 0;
-        const underId = this.world.getBlock(
-          Math.floor(this.pos.x),
-          Math.floor(this.pos.y - 0.2),
-          Math.floor(this.pos.z)
-        );
-        if (underId !== BlockId.AIR) {
-          soundManager.playStep(underId);
+    if (this.seated) {
+      const stillValid = this.furnitureManager.getSeatPose(this.seated.uid);
+      if (!stillValid) {
+        this.standUpFromFurniture();
+      } else {
+        this.seated.seatLockTimer = Math.max(0, this.seated.seatLockTimer - dt);
+        const wantsStand =
+          this.seated.seatLockTimer <= 0 &&
+          canAcceptInput &&
+          (len > 0.28 || this.keys.has('Space') || this.virtualJump);
+        if (wantsStand) {
+          this.standUpFromFurniture();
         }
       }
-    } else {
+    }
+
+    if (this.seated) {
+      this.vel.set(0, 0, 0);
+      this.onGround = true;
       this.walkBobPhase = 0;
+      this.camera.fov += (BASE_FOV - this.camera.fov) * Math.min(1, dt * 10);
+      eyePos = new Vector3(this.seated.eyeX, this.seated.eyeY, this.seated.eyeZ);
+      this.camera.position.copyFrom(eyePos);
+      lookDir = this.getLookDirection();
+      this.camera.setTarget(eyePos.add(lookDir));
+      if (this.swingTimer > 0) {
+        this.swingTimer = Math.max(0, this.swingTimer - dt * 5.2);
+      }
+      this.handMesh.position.set(0.42, -0.58, 0.68);
+      this.handMesh.rotation.set(0.25, -0.55, 0.08);
+    } else {
+      if (this.flyMode) {
+        const speed = FLY_SPEED;
+        this.vel.x = moveX * speed;
+        this.vel.z = moveZ * speed;
+        let vert = 0;
+        if (canAcceptInput) {
+          if (this.keys.has('Space') || this.virtualJump) vert += 1;
+          if (this.keys.has('ShiftLeft') || this.keys.has('KeyC') || this.virtualDescend) vert -= 1;
+        }
+        this.vel.y = vert * speed * 0.85;
+        this.onGround = false;
+      } else {
+        const speed = sprinting && fwd > 0 ? SPRINT_SPEED : WALK_SPEED;
+        this.vel.x = moveX * speed;
+        this.vel.z = moveZ * speed;
+        this.vel.y += GRAVITY * dt;
+        if (this.vel.y < -35) this.vel.y = -35;
+
+        if (canAcceptInput && (this.keys.has('Space') || this.virtualJump) && this.onGround) {
+          this.vel.y = JUMP_VEL;
+          this.onGround = false;
+        }
+      }
+
+      // Smooth FOV sprint cue
+      const targetFov = sprinting && len > 0 && !this.flyMode ? BASE_FOV + 0.08 : BASE_FOV;
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
+
+      // Axis-separated AABB collision resolution + smooth stair/ramp auto-step
+      const nextX = this.pos.x + this.vel.x * dt;
+      this.tryMoveWithAutoStep(nextX, this.pos.z);
+
+      const nextZ = this.pos.z + this.vel.z * dt;
+      this.tryMoveWithAutoStep(this.pos.x, nextZ);
+
+      const nextY = this.pos.y + this.vel.y * dt;
+      const yBounds = this.getCollisionVerticalBounds(this.pos.x, nextY, this.pos.z);
+      if (!yBounds) {
+        this.pos.y = Math.max(1.05, Math.min(WORLD_SIZE_Y - 1.5, nextY));
+        this.onGround = false;
+      } else {
+        if (this.vel.y < 0) {
+          this.pos.y = yBounds.maxY + 0.0002;
+          this.onGround = true;
+        }
+        this.vel.y = 0;
+      }
+
+      // Head bob & footstep audio
+      const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
+      if (this.onGround && horizSpeed > 0.5 && len > 0) {
+        this.walkBobPhase += dt * horizSpeed * 2.2;
+        this.stepDistAccum += horizSpeed * dt;
+        if (this.stepDistAccum >= 2.2) {
+          this.stepDistAccum = 0;
+          const underId = this.world.getBlock(
+            Math.floor(this.pos.x),
+            Math.floor(this.pos.y - 0.2),
+            Math.floor(this.pos.z)
+          );
+          if (underId !== BlockId.AIR) {
+            soundManager.playStep(underId);
+          }
+        }
+      } else {
+        this.walkBobPhase = 0;
+      }
+
+      const bobY = this.onGround ? Math.sin(this.walkBobPhase) * 0.038 : 0;
+      eyePos = new Vector3(this.pos.x, this.pos.y + PLAYER_EYE_H + bobY, this.pos.z);
+      this.camera.position.copyFrom(eyePos);
+
+      lookDir = this.getLookDirection();
+      this.camera.setTarget(eyePos.add(lookDir));
+
+      // Hand block swing & bob animation
+      if (this.swingTimer > 0) {
+        this.swingTimer = Math.max(0, this.swingTimer - dt * 5.2);
+      }
+      const swing = Math.sin(this.swingTimer * Math.PI);
+      const handBobX = this.onGround ? Math.cos(this.walkBobPhase * 0.5) * 0.015 : 0;
+      const handBobY = this.onGround ? Math.abs(Math.sin(this.walkBobPhase * 0.5)) * 0.018 : 0;
+      this.handMesh.position.set(0.42 + handBobX - swing * 0.14, -0.34 - handBobY + swing * 0.06, 0.68 - swing * 0.12);
+      this.handMesh.rotation.set(0.15 - swing * 0.65, -0.55 + swing * 0.2, 0.08 + swing * 0.25);
     }
-
-    const bobY = this.onGround ? Math.sin(this.walkBobPhase) * 0.038 : 0;
-    const eyePos = new Vector3(this.pos.x, this.pos.y + PLAYER_EYE_H + bobY, this.pos.z);
-    this.camera.position.copyFrom(eyePos);
-
-    const lookDir = this.getLookDirection();
-    this.camera.setTarget(eyePos.add(lookDir));
-
-    // Hand block swing & bob animation
-    if (this.swingTimer > 0) {
-      this.swingTimer = Math.max(0, this.swingTimer - dt * 5.2);
-    }
-    const swing = Math.sin(this.swingTimer * Math.PI);
-    const handBobX = this.onGround ? Math.cos(this.walkBobPhase * 0.5) * 0.015 : 0;
-    const handBobY = this.onGround ? Math.abs(Math.sin(this.walkBobPhase * 0.5)) * 0.018 : 0;
-    this.handMesh.position.set(0.42 + handBobX - swing * 0.14, -0.34 - handBobY + swing * 0.06, 0.68 - swing * 0.12);
-    this.handMesh.rotation.set(0.15 - swing * 0.65, -0.55 + swing * 0.2, 0.08 + swing * 0.25);
 
     // Raycast for targeted block or furniture (screen touch point when holding in Mobile mode, or center look ray)
     const isTouchHolding =
@@ -3225,7 +4038,21 @@ export class VoxelEngine {
     }
 
     if (target.kind === 'furniture') {
-      const furnName = FURNITURE_BY_ID[target.furn.furnitureId]?.name ?? 'Móvel';
+      const fDef = FURNITURE_BY_ID[target.furn.furnitureId];
+      let furnName = fDef?.name ?? 'Móvel';
+      if (fDef?.seat) {
+        const hint =
+          fDef.seat.kind === 'lie'
+            ? 'Deitar'
+            : fDef.seat.kind === 'bath'
+              ? 'Relaxar'
+              : 'Sentar';
+        furnName = `${furnName} (${hint})`;
+      } else if (fDef?.hasScreen) {
+        furnName = `${furnName} (Controle)`;
+      } else if (fDef?.hasLed) {
+        furnName = `${furnName} (LED)`;
+      }
       if (furnName !== this.lastTargetName) {
         this.lastTargetName = furnName;
         this.callbacks.onTargetChange?.(furnName);
@@ -3380,7 +4207,14 @@ export class VoxelEngine {
     }
 
     this.updatePlayer(dt);
+    this.updateTvScreenProjection();
     this.grassMat.setVector3('cameraPos', this.camera.position);
+
+    this.lampSyncThrottle += dt;
+    if (this.shadowCastersDirty || this.lampSyncThrottle >= 0.8) {
+      this.lampSyncThrottle = 0;
+      this.syncLampLights(false);
+    }
   }
 
   public dispose(): void {
@@ -3405,7 +4239,12 @@ export class VoxelEngine {
       document.exitPointerLock();
     }
     this.persistPlayerNow();
+    this.clearSeatState();
+    this.closeTvRemote();
     this.clearActiveTnts();
+    this.clearAllLampLights();
+    this.lampGlowMat?.dispose();
+    this.lampGlowMat = null;
     this.furnitureManager.dispose();
     this.world.dispose();
     this.scene.dispose();

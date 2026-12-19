@@ -4,6 +4,7 @@ import {
   InstancedMesh,
   Matrix,
   Mesh,
+  PointLight,
   Ray,
   Scene,
   SceneLoader,
@@ -13,15 +14,29 @@ import {
 } from '@babylonjs/core';
 import {
   clearFurnitureSave,
+  clearMediaStates,
   FURNITURE_BY_ID,
   FURNITURE_CATALOG,
   FurnitureDefinition,
   FurnitureSaveData,
   getDefaultTownFurniture,
+  LED_MODES,
   loadFurnitureSave,
+  loadMediaStates,
+  MediaInstanceState,
   PlacedFurniture,
   saveFurnitureSave,
+  saveMediaStates,
+  TV_CHANNELS,
+  TvLedMode,
 } from './furniture';
+import {
+  attachMediaChildren,
+  buildMediaMesh,
+  createMediaMaterials,
+  MediaMaterials,
+  renderMediaPreviewDataUrl,
+} from './mediaFurniture';
 import { AABB } from './shapes';
 
 export interface FurnitureTemplate {
@@ -49,8 +64,10 @@ export interface FurnitureRaycastHit {
 
 interface ActiveFurnitureInstance {
   data: PlacedFurniture;
-  mesh: InstancedMesh;
+  mesh: InstancedMesh | Mesh;
   worldBox: AABB;
+  screenMesh?: Mesh;
+  ledMesh?: Mesh;
 }
 
 function linearToSrgbChannel(c: number): number {
@@ -276,6 +293,10 @@ export class FurnitureManager {
   private instances = new Map<string, ActiveFurnitureInstance>();
   private removedDefaults = new Set<string>();
   private userPlaced: PlacedFurniture[] = [];
+  private mediaStates: Record<string, MediaInstanceState> = {};
+  private mediaMats: MediaMaterials | null = null;
+  private tvGlowLights = new Map<string, PointLight>();
+  private readonly maxTvGlowLights: number;
   private loaded = false;
   private ghostMesh: Mesh | null = null;
   private ghostFurnitureId: string | null = null;
@@ -285,11 +306,17 @@ export class FurnitureManager {
     this.scene = scene;
     this.onReadyCallback = onReady;
 
+    const isMobile =
+      typeof window !== 'undefined' &&
+      (Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
+
     this.material = new StandardMaterial('furniture-shared-mat', scene);
     this.material.diffuseColor = new Color3(1, 1, 1);
     this.material.specularColor = new Color3(0.08, 0.08, 0.08);
-    this.material.emissiveColor = new Color3(0.18, 0.18, 0.18);
-    this.material.ambientColor = new Color3(0.58, 0.58, 0.58);
+    this.material.emissiveColor = new Color3(0.14, 0.14, 0.14);
+    this.material.ambientColor = new Color3(0.55, 0.55, 0.55);
+    this.material.maxSimultaneousLights = isMobile ? 5 : 7;
     this.material.backFaceCulling = false;
 
     this.ghostMaterial = new StandardMaterial('furniture-ghost-mat', scene);
@@ -299,9 +326,11 @@ export class FurnitureManager {
     this.ghostMaterial.alpha = 0.52;
     this.ghostMaterial.backFaceCulling = false;
 
+    this.maxTvGlowLights = isMobile ? 1 : 2;
     const save = loadFurnitureSave();
     this.removedDefaults = new Set(save.removedDefaults);
     this.userPlaced = save.placed;
+    this.mediaStates = loadMediaStates();
   }
 
   public isLoaded(): boolean {
@@ -310,14 +339,14 @@ export class FurnitureManager {
 
   public setTimeOfDayLighting(tod: 'day' | 'sunset' | 'night'): void {
     if (tod === 'day') {
-      this.material.emissiveColor = new Color3(0.18, 0.18, 0.18);
-      this.material.ambientColor = new Color3(0.58, 0.58, 0.58);
+      this.material.emissiveColor = new Color3(0.14, 0.14, 0.14);
+      this.material.ambientColor = new Color3(0.55, 0.55, 0.55);
     } else if (tod === 'sunset') {
-      this.material.emissiveColor = new Color3(0.16, 0.13, 0.11);
-      this.material.ambientColor = new Color3(0.52, 0.44, 0.40);
+      this.material.emissiveColor = new Color3(0.08, 0.06, 0.06);
+      this.material.ambientColor = new Color3(0.42, 0.36, 0.34);
     } else {
-      this.material.emissiveColor = new Color3(0.09, 0.11, 0.15);
-      this.material.ambientColor = new Color3(0.32, 0.36, 0.48);
+      this.material.emissiveColor = new Color3(0.025, 0.028, 0.04);
+      this.material.ambientColor = new Color3(0.18, 0.22, 0.32);
     }
   }
 
@@ -348,12 +377,13 @@ export class FurnitureManager {
         return { mesh, wm, sx, sy, sz, cx, cy, cz };
       });
 
-      // Global greedy 1-to-1 matching between loaded meshes and FURNITURE_CATALOG
+      // Global greedy 1-to-1 matching between loaded meshes and non-procedural GLB catalog items
       const candidates: { mi: number; di: number; score: number }[] = [];
       for (let mi = 0; mi < meshMetrics.length; mi++) {
         const mm = meshMetrics[mi];
         for (let di = 0; di < FURNITURE_CATALOG.length; di++) {
           const def = FURNITURE_CATALOG[di];
+          if (def.isProcedural) continue;
           const [rsx, rsy, rsz] = def.rawSize;
           const [rcx, rcy, rcz] = def.rawCtr;
           const sizeErr = Math.hypot(mm.sx - rsx, mm.sy - rsy, mm.sz - rsz);
@@ -460,6 +490,33 @@ export class FurnitureManager {
         }
       }
 
+      // Register procedural Smart TVs, TV panels, racks, soundbar, and console
+      this.mediaMats = createMediaMaterials(this.scene);
+      for (const def of FURNITURE_CATALOG) {
+        if (!def.isProcedural) continue;
+        const mesh = buildMediaMesh(def.id, this.scene, this.material);
+        mesh.isPickable = false;
+        mesh.setEnabled(false);
+        const normBi = mesh.getBoundingInfo();
+        const localMin = normBi.boundingBox.minimum.clone();
+        const localMax = normBi.boundingBox.maximum.clone();
+        const size: [number, number, number] = [
+          Number((localMax.x - localMin.x).toFixed(2)),
+          Number((localMax.y - localMin.y).toFixed(2)),
+          Number((localMax.z - localMin.z).toFixed(2)),
+        ];
+        const previewUrl = renderMediaPreviewDataUrl(def.id);
+        previews[def.id] = previewUrl;
+        this.templates.set(def.id, {
+          def,
+          mesh,
+          localMin,
+          localMax,
+          size,
+          previewUrl,
+        });
+      }
+
       this.loaded = true;
       this.spawnAllSavedAndDefaults();
       this.onReadyCallback?.(previews);
@@ -485,22 +542,119 @@ export class FurnitureManager {
   }
 
   private clearAllInstances(): void {
+    for (const gl of this.tvGlowLights.values()) {
+      gl.dispose();
+    }
+    this.tvGlowLights.clear();
     for (const inst of this.instances.values()) {
+      inst.screenMesh?.dispose();
+      inst.ledMesh?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
+  }
+
+  private getOrInitMediaState(uid: string, furnitureId: string): MediaInstanceState {
+    if (!this.mediaStates[uid]) {
+      const def = FURNITURE_BY_ID[furnitureId];
+      this.mediaStates[uid] = {
+        tvOn: false,
+        channel: 0,
+        volume: 60,
+        ledMode: def?.hasLed ? 'warm' : 'off',
+      };
+    }
+    return this.mediaStates[uid];
+  }
+
+  private applyMediaVisuals(inst: ActiveFurnitureInstance): void {
+    if (!this.mediaMats) return;
+    const def = FURNITURE_BY_ID[inst.data.furnitureId];
+    if (!def) return;
+    const st = this.getOrInitMediaState(inst.data.uid, inst.data.furnitureId);
+
+    if (inst.screenMesh) {
+      inst.screenMesh.material = st.tvOn
+        ? this.mediaMats.channelMats[st.channel] ?? this.mediaMats.channelMats[0]
+        : this.mediaMats.screenOffMat;
+    }
+    if (inst.ledMesh) {
+      if (st.ledMode === 'off') {
+        inst.ledMesh.setEnabled(false);
+      } else {
+        inst.ledMesh.material = this.mediaMats.ledMats[st.ledMode];
+        inst.ledMesh.setEnabled(true);
+      }
+    }
+
+    // Soft non-shadow-casting TV ambient glow light (capped for mobile FPS)
+    const existing = this.tvGlowLights.get(inst.data.uid);
+    if (def.hasScreen && st.tvOn && def.screenLocal) {
+      const chInfo = TV_CHANNELS[st.channel] ?? TV_CHANNELS[0];
+      const glowColor = Color3.FromHexString(chInfo.glowHex);
+      const frontX = Math.sin(inst.data.yaw);
+      const frontZ = Math.cos(inst.data.yaw);
+      const lx = inst.data.x + frontX * (def.screenLocal.z + 0.55);
+      const ly = inst.data.y + def.screenLocal.y;
+      const lz = inst.data.z + frontZ * (def.screenLocal.z + 0.55);
+
+      if (existing) {
+        existing.position.set(lx, ly, lz);
+        existing.diffuse = glowColor;
+        existing.specular = glowColor.scale(0.3);
+      } else if (this.tvGlowLights.size < this.maxTvGlowLights) {
+        const pl = new PointLight(`tv-glow-${inst.data.uid}`, new Vector3(lx, ly, lz), this.scene);
+        pl.diffuse = glowColor;
+        pl.specular = glowColor.scale(0.3);
+        pl.intensity = 1.65;
+        pl.range = 6.2;
+        pl.falloffType = PointLight.FALLOFF_PHYSICAL;
+        this.tvGlowLights.set(inst.data.uid, pl);
+      }
+    } else if (existing) {
+      existing.dispose();
+      this.tvGlowLights.delete(inst.data.uid);
+    }
   }
 
   private spawnInstance(item: PlacedFurniture): ActiveFurnitureInstance | null {
     const tpl = this.templates.get(item.furnitureId);
     if (!tpl) return null;
 
-    const inst = tpl.mesh.createInstance(`furn_${item.uid}`);
-    inst.position.set(item.x, item.y, item.z);
-    inst.rotation.set(0, item.yaw, 0);
-    inst.isPickable = true;
-    inst.setEnabled(true);
-    inst.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+    let mesh: InstancedMesh | Mesh;
+    let screenMesh: Mesh | undefined;
+    let ledMesh: Mesh | undefined;
+
+    if (tpl.def.isProcedural) {
+      const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      const children = attachMediaChildren(
+        cloned,
+        this.scene,
+        item.uid,
+        item.furnitureId,
+        tpl.def.screenLocal,
+        tpl.def.ledLocal,
+        this.mediaMats ?? undefined
+      );
+      mesh = cloned;
+      screenMesh = children.screenMesh;
+      ledMesh = children.ledMesh;
+    } else {
+      const inst = tpl.mesh.createInstance(`furn_${item.uid}`);
+      inst.position.set(item.x, item.y, item.z);
+      inst.rotation.set(0, item.yaw, 0);
+      inst.isPickable = true;
+      inst.receiveShadows = true;
+      inst.setEnabled(true);
+      inst.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      mesh = inst;
+    }
 
     const worldBox = computeRotatedAABB(
       tpl.localMin,
@@ -513,11 +667,209 @@ export class FurnitureManager {
 
     const record: ActiveFurnitureInstance = {
       data: { ...item },
-      mesh: inst,
+      mesh,
       worldBox,
+      screenMesh,
+      ledMesh,
     };
     this.instances.set(item.uid, record);
+    if (tpl.def.hasScreen || tpl.def.hasLed) {
+      this.applyMediaVisuals(record);
+    }
     return record;
+  }
+
+  public getMediaState(uid: string): MediaInstanceState | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    return { ...this.getOrInitMediaState(uid, inst.data.furnitureId) };
+  }
+
+  public toggleTvPower(uid: string): MediaInstanceState | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const st = this.getOrInitMediaState(uid, inst.data.furnitureId);
+    st.tvOn = !st.tvOn;
+    saveMediaStates(this.mediaStates);
+    this.applyMediaVisuals(inst);
+    return { ...st };
+  }
+
+  public ensureTvOn(uid: string): MediaInstanceState | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const st = this.getOrInitMediaState(uid, inst.data.furnitureId);
+    if (!st.tvOn) {
+      st.tvOn = true;
+      saveMediaStates(this.mediaStates);
+      this.applyMediaVisuals(inst);
+    }
+    return { ...st };
+  }
+
+  public setTvChannel(uid: string, channel: number): MediaInstanceState | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const st = this.getOrInitMediaState(uid, inst.data.furnitureId);
+    st.channel = ((Math.floor(channel) % TV_CHANNELS.length) + TV_CHANNELS.length) % TV_CHANNELS.length;
+    st.tvOn = true;
+    saveMediaStates(this.mediaStates);
+    this.applyMediaVisuals(inst);
+    return { ...st };
+  }
+
+  public adjustTvVolume(uid: string, delta: number): MediaInstanceState | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const st = this.getOrInitMediaState(uid, inst.data.furnitureId);
+    st.volume = Math.max(0, Math.min(100, st.volume + delta));
+    saveMediaStates(this.mediaStates);
+    return { ...st };
+  }
+
+  public setTvYouTube(uid: string, videoId: string, title: string): MediaInstanceState | null {
+    const inst = this.instances.get(uid);
+    if (!inst || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+    const st = this.getOrInitMediaState(uid, inst.data.furnitureId);
+    st.youtubeId = videoId;
+    st.youtubeTitle = title.slice(0, 140);
+    st.tvOn = true;
+    saveMediaStates(this.mediaStates);
+    this.applyMediaVisuals(inst);
+    return { ...st };
+  }
+
+  public cyclePanelLed(uid: string): { mode: TvLedMode; label: string } | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const def = FURNITURE_BY_ID[inst.data.furnitureId];
+    if (!def?.hasLed) return null;
+    const st = this.getOrInitMediaState(uid, inst.data.furnitureId);
+    const idx = LED_MODES.findIndex((m) => m.id === st.ledMode);
+    const next = LED_MODES[(idx + 1) % LED_MODES.length];
+    st.ledMode = next.id;
+    saveMediaStates(this.mediaStates);
+    this.applyMediaVisuals(inst);
+    return { mode: next.id, label: next.label };
+  }
+
+  public getTvScreenWorldQuad(uid: string): {
+    tl: Vector3;
+    tr: Vector3;
+    br: Vector3;
+    bl: Vector3;
+    center: Vector3;
+    normal: Vector3;
+  } | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const def = FURNITURE_BY_ID[inst.data.furnitureId];
+    if (!def?.hasScreen || !def.screenLocal) return null;
+
+    const { w, h, y, z } = def.screenLocal;
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const zFront = z + 0.008;
+    const yaw = inst.data.yaw;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+
+    const toWorld = (lx: number, ly: number, lz: number): Vector3 =>
+      new Vector3(
+        inst.data.x + lx * cos + lz * sin,
+        inst.data.y + ly,
+        inst.data.z - lx * sin + lz * cos
+      );
+
+    // Facing +Z from the sofa: viewer LEFT is +X, viewer RIGHT is -X
+    const tl = toWorld(hw, y + hh, zFront);
+    const tr = toWorld(-hw, y + hh, zFront);
+    const br = toWorld(-hw, y - hh, zFront);
+    const bl = toWorld(hw, y - hh, zFront);
+    const center = toWorld(0, y, zFront);
+    const normal = new Vector3(sin, 0, cos);
+
+    return { tl, tr, br, bl, center, normal };
+  }
+
+  public getActiveYouTubeTv(preferredUid: string | null): {
+    uid: string;
+    name: string;
+    videoId: string;
+    title: string;
+  } | null {
+    const check = (uid: string) => {
+      const inst = this.instances.get(uid);
+      if (!inst) return null;
+      const def = FURNITURE_BY_ID[inst.data.furnitureId];
+      if (!def?.hasScreen) return null;
+      const st = this.mediaStates[uid];
+      if (!st?.tvOn || !st.youtubeId) return null;
+      return {
+        uid,
+        name: def.name,
+        videoId: st.youtubeId,
+        title: st.youtubeTitle || 'Vídeo do YouTube',
+      };
+    };
+
+    if (preferredUid) {
+      const pref = check(preferredUid);
+      if (pref) return pref;
+    }
+
+    for (const uid of this.instances.keys()) {
+      const found = check(uid);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  public getSeatPose(uid: string): {
+    uid: string;
+    furnitureId: string;
+    name: string;
+    kind: 'sit' | 'toilet' | 'lie' | 'bath';
+    label: string;
+    eyeX: number;
+    eyeY: number;
+    eyeZ: number;
+    standX: number;
+    standY: number;
+    standZ: number;
+    facingYaw: number;
+  } | null {
+    const inst = this.instances.get(uid);
+    if (!inst) return null;
+    const def = FURNITURE_BY_ID[inst.data.furnitureId];
+    if (!def?.seat) return null;
+
+    const frontX = Math.sin(inst.data.yaw);
+    const frontZ = Math.cos(inst.data.yaw);
+    const eyeX = inst.data.x + frontX * def.seat.forwardOffset;
+    const eyeY = inst.data.y + def.seat.eyeOffsetY;
+    const eyeZ = inst.data.z + frontZ * def.seat.forwardOffset;
+
+    const box = inst.worldBox;
+    const frontExtent =
+      Math.abs(frontX) * ((box.maxX - box.minX) * 0.5) +
+      Math.abs(frontZ) * ((box.maxZ - box.minZ) * 0.5);
+    const standDist = frontExtent + 0.38;
+
+    return {
+      uid: inst.data.uid,
+      furnitureId: def.id,
+      name: def.name,
+      kind: def.seat.kind,
+      label: def.seat.label,
+      eyeX,
+      eyeY,
+      eyeZ,
+      standX: inst.data.x + frontX * standDist,
+      standY: inst.data.y + 0.02,
+      standZ: inst.data.z + frontZ * standDist,
+      facingYaw: inst.data.yaw,
+    };
   }
 
   public getTemplate(furnitureId: string): FurnitureTemplate | undefined {
@@ -642,8 +994,19 @@ export class FurnitureManager {
     const def = FURNITURE_BY_ID[inst.data.furnitureId] ?? null;
     const wasDefault = Boolean(inst.data.isTownDefault);
 
+    const gl = this.tvGlowLights.get(uid);
+    if (gl) {
+      gl.dispose();
+      this.tvGlowLights.delete(uid);
+    }
+    inst.screenMesh?.dispose();
+    inst.ledMesh?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
+    if (this.mediaStates[uid]) {
+      delete this.mediaStates[uid];
+      saveMediaStates(this.mediaStates);
+    }
 
     this.userPlaced = this.userPlaced.filter((p) => p.uid !== uid);
     if (wasDefault) {
@@ -670,6 +1033,9 @@ export class FurnitureManager {
       inst.data.z,
       nextYaw
     );
+    if (tpl.def.hasScreen || tpl.def.hasLed) {
+      this.applyMediaVisuals(inst);
+    }
 
     const existingIdx = this.userPlaced.findIndex((p) => p.uid === uid);
     if (existingIdx !== -1) {
@@ -761,6 +1127,8 @@ export class FurnitureManager {
 
   public resetToDefaults(): void {
     clearFurnitureSave();
+    clearMediaStates();
+    this.mediaStates = {};
     this.removedDefaults.clear();
     this.userPlaced = [];
     if (this.loaded) {
@@ -805,6 +1173,8 @@ export class FurnitureManager {
       tpl.mesh.dispose();
     }
     this.templates.clear();
+    this.mediaMats?.dispose();
+    this.mediaMats = null;
     this.material.dispose();
     this.ghostMaterial.dispose();
   }

@@ -373,6 +373,10 @@ export class VoxelWorld {
   private openPostigos = new Set<string>();
   private chunkDeltaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in deltas
   private chunkMetaIndex = new Map<string, string[]>(); // chunkKey -> list of world block keys in metaDeltas
+  private chunkLampIndex = new Map<
+    string,
+    { key: string; x: number; y: number; z: number; on: boolean; mountY: number }[]
+  >();
   private scene: Scene;
   private opaqueMat: StandardMaterial;
   private transparentMat: StandardMaterial;
@@ -384,6 +388,7 @@ export class VoxelWorld {
   public modifiedCount = 0;
   public savedPlayer: SavedPlayerState | null = null;
   public onVoxelWillChange: ((wx: number, wy: number, wz: number) => void) | null = null;
+  public onChunkMeshesChanged: ((cx: number, cz: number) => void) | null = null;
   private pendingPlayerState: SavedPlayerState | null = null;
 
   constructor(
@@ -2308,6 +2313,7 @@ export class VoxelWorld {
     const startZ = chunk.cz * CHUNK_SIZE;
 
     const woodFaces = this.makeUniformFaces(TileIndex.PLANKS);
+    const chunkLamps: { key: string; x: number; y: number; z: number; on: boolean; mountY: number }[] = [];
 
     for (let y = 0; y < WORLD_SIZE_Y; y++) {
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
@@ -2383,6 +2389,24 @@ export class VoxelWorld {
             def.specialShape === 'roof_gentle'
           ) {
             this.emitColonialRoofBlock(opBuf, wx, y, wz, def.specialShape, rot, open, topHalf);
+            continue;
+          }
+
+          if (def.specialShape === 'ceiling_lamp') {
+            this.emitCeilingLamp(opBuf, wx, y, wz, open);
+            chunkLamps.push({
+              key: this.blockKey(wx, y, wz),
+              x: wx,
+              y,
+              z: wz,
+              on: open,
+              mountY: this.getCeilingLampMountY(wx, y, wz),
+            });
+            continue;
+          }
+
+          if (def.specialShape === 'wall_switch') {
+            this.emitWallSwitch(opBuf, wx, y, wz, rot, open, topHalf);
             continue;
           }
 
@@ -2577,6 +2601,7 @@ export class VoxelWorld {
       vd.applyToMesh(mesh);
       mesh.material = this.opaqueMat;
       mesh.isPickable = false;
+      mesh.receiveShadows = true;
       mesh.freezeWorldMatrix();
       chunk.opaqueMesh = mesh;
     }
@@ -2592,6 +2617,7 @@ export class VoxelWorld {
       vd.applyToMesh(mesh);
       mesh.material = this.cutoutMat;
       mesh.isPickable = false;
+      mesh.receiveShadows = true;
       mesh.freezeWorldMatrix();
       chunk.cutoutMesh = mesh;
     }
@@ -2607,6 +2633,7 @@ export class VoxelWorld {
       vd.applyToMesh(mesh);
       mesh.material = this.transparentMat;
       mesh.isPickable = false;
+      mesh.receiveShadows = true;
       mesh.freezeWorldMatrix();
       chunk.transparentMesh = mesh;
     }
@@ -2625,6 +2652,208 @@ export class VoxelWorld {
       mesh.freezeWorldMatrix();
       chunk.grassMesh = mesh;
     }
+
+    if (chunkLamps.length > 0) {
+      this.chunkLampIndex.set(chunk.key, chunkLamps);
+    } else {
+      this.chunkLampIndex.delete(chunk.key);
+    }
+
+    this.onChunkMeshesChanged?.(chunk.cx, chunk.cz);
+  }
+
+  public getShadowCasterMeshes(): Mesh[] {
+    const casters: Mesh[] = [];
+    for (const chunk of this.chunks.values()) {
+      if (chunk.opaqueMesh) casters.push(chunk.opaqueMesh);
+    }
+    return casters;
+  }
+
+  public getShadowCasterMeshesNear(x: number, z: number, radius: number): Mesh[] {
+    const minCx = Math.floor((x - radius) / CHUNK_SIZE);
+    const maxCx = Math.floor((x + radius) / CHUNK_SIZE);
+    const minCz = Math.floor((z - radius) / CHUNK_SIZE);
+    const maxCz = Math.floor((z + radius) / CHUNK_SIZE);
+    const casters: Mesh[] = [];
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const chunk = this.chunks.get(this.chunkKey(cx, cz));
+        if (chunk?.opaqueMesh) {
+          casters.push(chunk.opaqueMesh);
+        }
+      }
+    }
+    return casters;
+  }
+
+  public findNearestCeilingLamp(x: number, y: number, z: number, maxDist = 48): [number, number, number] | null {
+    let best: [number, number, number] | null = null;
+    let bestD2 = maxDist * maxDist;
+
+    for (const list of this.chunkLampIndex.values()) {
+      for (const lamp of list) {
+        const dx = lamp.x + 0.5 - x;
+        const dy = lamp.y + 0.7 - y;
+        const dz = lamp.z + 0.5 - z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = [lamp.x, lamp.y, lamp.z];
+        }
+      }
+    }
+    return best;
+  }
+
+  public getCeilingLampStates(): { key: string; x: number; y: number; z: number; on: boolean; mountY: number }[] {
+    const lamps: { key: string; x: number; y: number; z: number; on: boolean; mountY: number }[] = [];
+    for (const list of this.chunkLampIndex.values()) {
+      for (const lamp of list) {
+        lamps.push(lamp);
+      }
+    }
+    return lamps;
+  }
+
+  public getCeilingLampMountY(wx: number, wy: number, wz: number): number {
+    // Snap upward into a sloped colonial roof directly above if present
+    if (wy + 1 < WORLD_SIZE_Y) {
+      const aboveId = this.getBlock(wx, wy + 1, wz);
+      const aboveDef = BLOCKS[aboveId];
+      if (aboveDef?.specialShape === 'roof_gentle') {
+        const m = unpackMeta(this.getBlockMeta(wx, wy + 1, wz));
+        const tier = (m.open ? 1 : 0) + (m.topHalf ? 2 : 0);
+        return wy + 1 + Math.max(0.0, (tier + 0.5) * 0.25 - 0.14);
+      }
+      if (aboveDef?.specialShape === 'roof_half_low') return wy + 1.12;
+      if (aboveDef?.specialShape === 'roof_half_high') return wy + 1.55;
+      if (aboveDef?.specialShape === 'roof_slope') return wy + 1.32;
+    }
+    return wy + 1.0;
+  }
+
+  private getWallSwitchBackOffset(wx: number, wy: number, wz: number, rot: BlockRotation): number {
+    // Behind direction (where wall lives) relative to switch voxel
+    const bx = rot === 1 ? wx - 1 : rot === 3 ? wx + 1 : wx;
+    const bz = rot === 0 ? wz - 1 : rot === 2 ? wz + 1 : wz;
+    const behindId = this.getBlock(bx, wy, bz);
+    if (behindId === BlockId.AIR) return 0.0;
+    const behindDef = BLOCKS[behindId];
+    if (!behindDef || behindDef.specialShape) return 0.0;
+    const bm = unpackMeta(this.getBlockMeta(bx, wy, bz));
+    if (bm.shape === BlockShape.WALL_CENTER) {
+      // Wall thickness sits at 0.37..0.63 in the neighbor voxel -> distance from shared boundary is 0.37
+      return -0.37;
+    }
+    if (bm.shape === BlockShape.WALL_EDGE) {
+      const cols = getLocalColliders(bm.shape, bm.rot, undefined, false, 'center', bm.nibSide, bm.nibSize);
+      if (cols.length > 0) {
+        let bestDist = 0;
+        if (rot === 0) bestDist = Math.max(0, 1 - Math.max(...cols.map((c) => c.maxZ)));
+        else if (rot === 2) bestDist = Math.max(0, Math.min(...cols.map((c) => c.minZ)));
+        else if (rot === 1) bestDist = Math.max(0, 1 - Math.max(...cols.map((c) => c.maxX)));
+        else if (rot === 3) bestDist = Math.max(0, Math.min(...cols.map((c) => c.minX)));
+        return -Math.min(0.78, bestDist);
+      }
+    }
+    return 0.0;
+  }
+
+  private emitCeilingLamp(buf: MeshBuffers, wx: number, wy: number, wz: number, isOn: boolean): void {
+    const mountOffset = this.getCeilingLampMountY(wx, wy, wz) - wy;
+    const whiteMat = this.makeUniformFaces(TileIndex.CONCRETE_WHITE);
+    const socketMat = this.makeUniformFaces(TileIndex.IRON_METAL);
+    const bulbMat = this.makeUniformFaces(TileIndex.BULB_GLASS);
+
+    // Ceiling drop stem if snapped up into sloped rafters
+    if (mountOffset > 1.02) {
+      emitSubBox(buf, wx, wy, wz, 0, 0.47, 0.96, 0.47, 0.53, mountOffset, 0.53, socketMat, false, 0.62);
+    }
+
+    // Round-ish stepped white ceiling plafon rosette
+    emitSubBox(buf, wx, wy, wz, 0, 0.34, mountOffset - 0.045, 0.34, 0.66, mountOffset, 0.66, whiteMat, false, 0.97);
+    emitSubBox(buf, wx, wy, wz, 0, 0.38, mountOffset - 0.075, 0.38, 0.62, mountOffset - 0.045, 0.62, whiteMat, false, 0.92);
+
+    // Metallic threaded socket collar
+    emitSubBox(buf, wx, wy, wz, 0, 0.425, mountOffset - 0.145, 0.425, 0.575, mountOffset - 0.075, 0.575, socketMat, false, 0.72);
+
+    // Frosted LED bulb neck + glowing opal globe
+    const glowTint = isOn ? 1.85 : 0.88;
+    emitSubBox(buf, wx, wy, wz, 0, 0.415, mountOffset - 0.185, 0.415, 0.585, mountOffset - 0.145, 0.585, bulbMat, isOn, glowTint);
+    emitSubBox(buf, wx, wy, wz, 0, 0.37, mountOffset - 0.315, 0.37, 0.63, mountOffset - 0.185, 0.63, bulbMat, isOn, glowTint);
+    emitSubBox(buf, wx, wy, wz, 0, 0.415, mountOffset - 0.365, 0.415, 0.585, mountOffset - 0.315, 0.585, bulbMat, isOn, glowTint);
+  }
+
+  private emitWallSwitch(
+    buf: MeshBuffers,
+    wx: number,
+    wy: number,
+    wz: number,
+    rot: BlockRotation,
+    isOn: boolean,
+    isWired: boolean
+  ): void {
+    const zBack = this.getWallSwitchBackOffset(wx, wy, wz, rot);
+    const whiteMat = this.makeUniformFaces(TileIndex.CONCRETE_WHITE);
+    const darkMat = this.makeUniformFaces(TileIndex.IRON_METAL);
+    const rockerMat = this.makeUniformFaces(TileIndex.CONCRETE_WHITE);
+    const ledMat = this.makeUniformFaces(isWired ? TileIndex.BULB_GLASS : TileIndex.BRICKS);
+
+    // 4x2 glossy white Brazilian wall plate ("espelho")
+    const x0 = 0.375;
+    const x1 = 0.625;
+    const y0 = 0.30;
+    const y1 = 0.70;
+    const plateDepth = 0.036;
+    emitSubBox(buf, wx, wy, wz, rot, x0, y0, zBack, x1, y1, zBack + plateDepth, whiteMat, false, 0.99);
+
+    // Subtle thin bevel border shadow framing the modules
+    emitSubBox(buf, wx, wy, wz, rot, 0.418, 0.352, zBack + plateDepth, 0.582, 0.648, zBack + plateDepth + 0.008, whiteMat, false, 0.89);
+
+    // Top module: 3D white rocker light switch (angled UP when ON, DOWN when OFF)
+    const rx0 = 0.445;
+    const rx1 = 0.555;
+    const rzBase = zBack + plateDepth + 0.008;
+    // Upper half rocker
+    emitSubBox(
+      buf, wx, wy, wz, rot,
+      rx0, 0.578, rzBase, rx1, 0.635, rzBase + (isOn ? 0.030 : 0.011),
+      rockerMat, false, isOn ? 1.03 : 0.90
+    );
+    // Lower half rocker
+    emitSubBox(
+      buf, wx, wy, wz, rot,
+      rx0, 0.520, rzBase, rx1, 0.578, rzBase + (isOn ? 0.011 : 0.030),
+      rockerMat, false, isOn ? 0.90 : 1.03
+    );
+
+    // Tiny subtle indicator dot right beside rocker (warm glow when ON, subtle dark/red dot if unwired)
+    if (!isWired) {
+      emitSubBox(buf, wx, wy, wz, rot, 0.562, 0.622, rzBase, 0.575, 0.635, rzBase + 0.012, ledMat, true, 0.95);
+    } else if (isOn) {
+      emitSubBox(buf, wx, wy, wz, rot, 0.562, 0.622, rzBase, 0.575, 0.635, rzBase + 0.012, ledMat, true, 1.45);
+    }
+
+    // Bottom module: NBR 14136 hexagonal recessed 3-pin outlet
+    const ox0 = 0.438;
+    const ox1 = 0.562;
+    const oy0 = 0.368;
+    const oy1 = 0.468;
+    const ozFront = zBack + plateDepth + 0.012;
+    // Recessed charcoal well backing
+    emitSubBox(buf, wx, wy, wz, rot, ox0 + 0.012, oy0 + 0.012, zBack + plateDepth + 0.004, ox1 - 0.012, oy1 - 0.012, ozFront, darkMat, false, 0.42);
+    // Molded stepped rim mimicking hexagonal NBR 14136 recess
+    emitSubBox(buf, wx, wy, wz, rot, ox0 + 0.016, oy1 - 0.012, zBack + plateDepth + 0.004, ox1 - 0.016, oy1, ozFront + 0.008, whiteMat, false, 0.92);
+    emitSubBox(buf, wx, wy, wz, rot, ox0 + 0.016, oy0, zBack + plateDepth + 0.004, ox1 - 0.016, oy0 + 0.012, ozFront + 0.008, whiteMat, false, 0.92);
+    emitSubBox(buf, wx, wy, wz, rot, ox0, oy0 + 0.024, zBack + plateDepth + 0.004, ox0 + 0.016, oy1 - 0.024, ozFront + 0.008, whiteMat, false, 0.92);
+    emitSubBox(buf, wx, wy, wz, rot, ox1 - 0.016, oy0 + 0.024, zBack + plateDepth + 0.004, ox1, oy1 - 0.024, ozFront + 0.008, whiteMat, false, 0.92);
+
+    // 3 dark NBR 14136 round socket holes (left, right, offset center ground)
+    const hz = ozFront + 0.003;
+    emitSubBox(buf, wx, wy, wz, rot, 0.464, 0.402, ozFront - 0.004, 0.479, 0.418, hz, darkMat, false, 0.08);
+    emitSubBox(buf, wx, wy, wz, rot, 0.521, 0.402, ozFront - 0.004, 0.536, 0.418, hz, darkMat, false, 0.08);
+    emitSubBox(buf, wx, wy, wz, rot, 0.4925, 0.427, ozFront - 0.004, 0.5075, 0.443, hz, darkMat, false, 0.08);
   }
 
   private emitGrassTuft(
@@ -5710,6 +5939,41 @@ export class VoxelWorld {
           ]
         : this.getBlockColliders(bx, by, bz);
 
+    if (special === 'ceiling_lamp') {
+      const mountY = this.getCeilingLampMountY(bx, by, bz);
+      const lampBoxes: AABB[] = [
+        {
+          minX: bx + 0.30,
+          minY: Math.min(by + 0.56, mountY - 0.42),
+          minZ: bz + 0.30,
+          maxX: bx + 0.70,
+          maxY: Math.max(by + 1.0, mountY),
+          maxZ: bz + 0.70,
+        },
+      ];
+      let bestLamp: { t: number; nx: number; ny: number; nz: number } | null = null;
+      for (const box of lampBoxes) {
+        const res = this.intersectRayAABB(ox, oy, oz, rx, ry, rz, box);
+        if (res && (!bestLamp || res.t < bestLamp.t)) bestLamp = res;
+      }
+      return bestLamp;
+    }
+
+    if (special === 'wall_switch') {
+      const zBack = this.getWallSwitchBackOffset(bx, by, bz, rot);
+      const pts: [number, number, number][] = [
+        rotateLocalPoint(0.32, 0.24, zBack, rot),
+        rotateLocalPoint(0.68, 0.76, zBack + 0.11, rot),
+      ];
+      const minX = bx + Math.min(pts[0][0], pts[1][0]);
+      const maxX = bx + Math.max(pts[0][0], pts[1][0]);
+      const minY = by + Math.min(pts[0][1], pts[1][1]);
+      const maxY = by + Math.max(pts[0][1], pts[1][1]);
+      const minZ = bz + Math.min(pts[0][2], pts[1][2]);
+      const maxZ = bz + Math.max(pts[0][2], pts[1][2]);
+      return this.intersectRayAABB(ox, oy, oz, rx, ry, rz, { minX, minY, minZ, maxX, maxY, maxZ });
+    }
+
     let best: { t: number; nx: number; ny: number; nz: number } | null = null;
     for (const box of boxes) {
       const res = this.intersectRayAABB(ox, oy, oz, rx, ry, rz, box);
@@ -6015,6 +6279,7 @@ export class VoxelWorld {
     this.openPostigos.clear();
     this.chunkDeltaIndex.clear();
     this.chunkMetaIndex.clear();
+    this.chunkLampIndex.clear();
     this.modifiedCount = 0;
     this.seed = Math.floor(Math.random() * 900000) + 10000;
     this.savedPlayer = null;
@@ -6088,6 +6353,7 @@ export class VoxelWorld {
     this.openPostigos.clear();
     this.chunkDeltaIndex.clear();
     this.chunkMetaIndex.clear();
+    this.chunkLampIndex.clear();
     this.modifiedCount = 0;
     this.savedPlayer = null;
     this.pendingPlayerState = null;
@@ -6218,5 +6484,6 @@ export class VoxelWorld {
       chunk.grassMesh?.dispose();
     }
     this.chunks.clear();
+    this.chunkLampIndex.clear();
   }
 }

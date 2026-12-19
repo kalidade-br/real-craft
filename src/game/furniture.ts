@@ -1,12 +1,33 @@
 export type FurnitureCategory =
   | 'Todos'
   | 'Sala & Sofás'
+  | 'TV & Painéis'
   | 'Cozinha & Banho'
   | 'Quartos'
   | 'Mesas & Cadeiras'
   | 'Decoração & Lazer';
 
-export type FurnitureSoundKind = 'wood' | 'stone' | 'lamp' | 'note' | 'water';
+export type FurnitureSoundKind =
+  | 'wood'
+  | 'stone'
+  | 'lamp'
+  | 'note'
+  | 'water'
+  | 'appliance'
+  | 'tv'
+  | 'panel';
+
+export type FurnitureSeatKind = 'sit' | 'toilet' | 'lie' | 'bath';
+
+export interface FurnitureSeatSpec {
+  kind: FurnitureSeatKind;
+  /** Eye height above furniture base (y = 0 at floor) */
+  eyeOffsetY: number;
+  /** Forward offset toward +Z front (positive sits closer to front edge) */
+  forwardOffset: number;
+  /** Button / toast action label */
+  label: string;
+}
 
 export interface FurnitureDefinition {
   id: string;
@@ -23,8 +44,58 @@ export interface FurnitureDefinition {
   frontYaw: number;
   /** Optional interactive feedback on click/tap */
   interactiveKind?: FurnitureSoundKind;
+  /** Optional sitting/lying/bath pose */
+  seat?: FurnitureSeatSpec;
   /** Optional warm accent color for catalog fallback/particles */
   accentColor: string;
+  /** True when geometry is built procedurally instead of loaded from GLB */
+  isProcedural?: boolean;
+  /** True when piece can mount directly onto vertical walls or TV panels */
+  wallMountable?: boolean;
+  /** True when piece rests on racks/tables without scanning down to floor */
+  tabletop?: boolean;
+  /** True when piece includes an interactive Smart TV screen */
+  hasScreen?: boolean;
+  /** Local OLED screen rectangle placed facing +Z */
+  screenLocal?: { w: number; h: number; y: number; z: number };
+  /** True when piece includes an interactive LED backlight strip */
+  hasLed?: boolean;
+  /** Local LED glow halo rectangle placed behind the front panel facing +Z */
+  ledLocal?: { w: number; h: number; yCenter: number; z: number };
+}
+
+export type TvLedMode = 'off' | 'warm' | 'cool' | 'purple';
+
+export interface TvChannelInfo {
+  id: number;
+  short: string;
+  name: string;
+  glowHex: string;
+}
+
+export const TV_CHANNELS: TvChannelInfo[] = [
+  { id: 0, short: 'Home', name: 'Smart Home', glowHex: '#60a5fa' },
+  { id: 1, short: 'Futebol', name: 'Futebol ao Vivo', glowHex: '#4ade80' },
+  { id: 2, short: 'Filme', name: 'Filme 4K', glowHex: '#fb923c' },
+  { id: 3, short: 'Música', name: 'Clipe Musical', glowHex: '#c084fc' },
+  { id: 4, short: 'Game', name: 'Game Arena', glowHex: '#38bdf8' },
+  { id: 5, short: 'News', name: 'Notícias 24h', glowHex: '#f87171' },
+];
+
+export const LED_MODES: { id: TvLedMode; label: string; hex: string }[] = [
+  { id: 'off', label: 'LED Desligado', hex: '#334155' },
+  { id: 'warm', label: 'LED Quente', hex: '#fbbf24' },
+  { id: 'cool', label: 'LED Azul Gelo', hex: '#7dd3fc' },
+  { id: 'purple', label: 'LED Roxo', hex: '#c084fc' },
+];
+
+export interface MediaInstanceState {
+  tvOn: boolean;
+  channel: number;
+  volume: number;
+  ledMode: TvLedMode;
+  youtubeId?: string;
+  youtubeTitle?: string;
 }
 
 export interface PlacedFurniture {
@@ -59,9 +130,9 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Cozinha & Banho',
     rawCtr: [4.207, 0.0, 0.0],
     rawSize: [0.58, 1.607, 0.604],
-    scale: 1.15,
+    scale: 1.18,
     frontYaw: 0,
-    interactiveKind: 'stone',
+    interactiveKind: 'appliance',
     accentColor: '#cbd5e1',
   },
   {
@@ -71,9 +142,9 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Cozinha & Banho',
     rawCtr: [3.425, -0.085, -0.1],
     rawSize: [0.517, 0.655, 0.56],
-    scale: 1.25,
+    scale: 1.38,
     frontYaw: 0,
-    interactiveKind: 'stone',
+    interactiveKind: 'appliance',
     accentColor: '#f8fafc',
   },
   {
@@ -83,9 +154,9 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Cozinha & Banho',
     rawCtr: [2.816, -0.188, -0.113],
     rawSize: [0.431, 0.22, 0.342],
-    scale: 1.2,
+    scale: 1.4,
     frontYaw: 0,
-    interactiveKind: 'stone',
+    interactiveKind: 'appliance',
     accentColor: '#64748b',
   },
   {
@@ -95,9 +166,9 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Cozinha & Banho',
     rawCtr: [2.236, -0.091, -0.124],
     rawSize: [0.501, 0.717, 0.443],
-    scale: 1.15,
+    scale: 1.32,
     frontYaw: 0,
-    interactiveKind: 'stone',
+    interactiveKind: 'appliance',
     accentColor: '#e2e8f0',
   },
   {
@@ -107,9 +178,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Cozinha & Banho',
     rawCtr: [1.528, -0.093, -0.148],
     rawSize: [0.349, 0.681, 0.596],
-    scale: 1.15,
+    scale: 1.45,
     frontYaw: Math.PI,
     interactiveKind: 'water',
+    seat: { kind: 'toilet', eyeOffsetY: 1.06, forwardOffset: 0.14, label: 'Sentado no vaso' },
     accentColor: '#f8fafc',
   },
   {
@@ -119,9 +191,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [3.59, -0.331, -1.287],
     rawSize: [1.556, 0.644, 0.84],
-    scale: 1.15,
+    scale: 1.24,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.02, forwardOffset: 0.12, label: 'Sentado no sofá' },
     accentColor: '#d6c3b3',
   },
   {
@@ -131,9 +204,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [2.037, -0.263, -1.34],
     rawSize: [1.221, 0.759, 0.737],
-    scale: 1.15,
+    scale: 1.24,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.04, forwardOffset: 0.12, label: 'Sentado no sofá' },
     accentColor: '#94a3b8',
   },
   {
@@ -143,9 +217,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [0.511, -0.304, -1.27],
     rawSize: [1.545, 0.71, 0.837],
-    scale: 1.15,
+    scale: 1.24,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.04, forwardOffset: 0.12, label: 'Sentado no sofá' },
     accentColor: '#334155',
   },
   {
@@ -155,9 +230,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [3.521, -0.267, -2.454],
     rawSize: [1.854, 0.638, 0.896],
-    scale: 1.12,
+    scale: 1.22,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.02, forwardOffset: 0.12, label: 'Sentado no sofá' },
     accentColor: '#475569',
   },
   {
@@ -167,9 +243,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [0.876, -0.11, -3.192],
     rawSize: [3.24, 0.618, 2.56],
-    scale: 0.95,
+    scale: 1.02,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.02, forwardOffset: 0.25, label: 'Sentado no sofá' },
     accentColor: '#64748b',
   },
   {
@@ -251,7 +328,7 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Quartos',
     rawCtr: [-0.268, 0.013, -4.21],
     rawSize: [0.459, 0.404, 0.449],
-    scale: 1.3,
+    scale: 1.45,
     frontYaw: 0,
     interactiveKind: 'wood',
     accentColor: '#9a7357',
@@ -263,9 +340,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [-1.338, 0.274, -2.71],
     rawSize: [0.867, 0.642, 0.795],
-    scale: 1.12,
+    scale: 1.22,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.02, forwardOffset: 0.08, label: 'Sentado na poltrona' },
     accentColor: '#f97316',
   },
   {
@@ -275,9 +353,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [-2.324, 0.166, -2.752],
     rawSize: [0.919, 0.621, 0.896],
-    scale: 1.12,
+    scale: 1.22,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.02, forwardOffset: 0.08, label: 'Sentado na poltrona' },
     accentColor: '#52525b',
   },
   {
@@ -287,9 +366,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [-3.396, 0.126, -2.673],
     rawSize: [1.003, 0.729, 0.828],
-    scale: 1.1,
+    scale: 1.2,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.04, forwardOffset: 0.08, label: 'Sentado na poltrona' },
     accentColor: '#3f3f46',
   },
   {
@@ -299,9 +379,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [-4.387, 0.056, -2.697],
     rawSize: [0.694, 0.759, 0.737],
-    scale: 1.12,
+    scale: 1.22,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.04, forwardOffset: 0.08, label: 'Sentado na poltrona' },
     accentColor: '#9ca3af',
   },
   {
@@ -311,9 +392,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Mesas & Cadeiras',
     rawCtr: [-2.375, 0.319, -1.787],
     rawSize: [0.511, 0.992, 0.603],
-    scale: 1.08,
+    scale: 1.2,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.08, forwardOffset: 0.06, label: 'Sentado na cadeira' },
     accentColor: '#a89080',
   },
   {
@@ -323,9 +405,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Mesas & Cadeiras',
     rawCtr: [-2.97, 0.306, -1.764],
     rawSize: [0.549, 0.981, 0.577],
-    scale: 1.08,
+    scale: 1.2,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.08, forwardOffset: 0.06, label: 'Sentado na cadeira' },
     accentColor: '#27272a',
   },
   {
@@ -335,9 +418,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Sala & Sofás',
     rawCtr: [-1.756, -0.066, -3.78],
     rawSize: [0.347, 0.341, 0.347],
-    scale: 1.35,
+    scale: 1.52,
     frontYaw: 0,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 0.96, forwardOffset: 0.0, label: 'Sentado no puff' },
     accentColor: '#a88f83',
   },
   {
@@ -347,9 +431,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Mesas & Cadeiras',
     rawCtr: [-3.592, 0.281, -1.735],
     rawSize: [0.398, 0.748, 0.458],
-    scale: 1.18,
+    scale: 1.3,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.06, forwardOffset: 0.06, label: 'Sentado na cadeira' },
     accentColor: '#71717a',
   },
   {
@@ -359,9 +444,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Mesas & Cadeiras',
     rawCtr: [-4.063, 0.254, -1.757],
     rawSize: [0.388, 0.724, 0.413],
-    scale: 1.18,
+    scale: 1.3,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.06, forwardOffset: 0.06, label: 'Sentado na cadeira' },
     accentColor: '#c4a490',
   },
   {
@@ -371,9 +457,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Mesas & Cadeiras',
     rawCtr: [-4.576, 0.376, -1.921],
     rawSize: [0.342, 0.353, 0.342],
-    scale: 1.3,
+    scale: 1.5,
     frontYaw: 0,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 0.98, forwardOffset: 0.0, label: 'Sentado no banquinho' },
     accentColor: '#9c7c6a',
   },
   {
@@ -383,9 +470,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Mesas & Cadeiras',
     rawCtr: [-1.844, 0.364, -1.834],
     rawSize: [0.338, 0.745, 0.34],
-    scale: 1.18,
+    scale: 1.26,
     frontYaw: 0,
     interactiveKind: 'stone',
+    seat: { kind: 'sit', eyeOffsetY: 1.24, forwardOffset: 0.0, label: 'Sentado na banqueta' },
     accentColor: '#94a3b8',
   },
   {
@@ -395,9 +483,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Cozinha & Banho',
     rawCtr: [-3.085, 0.069, -0.602],
     rawSize: [1.958, 0.654, 0.927],
-    scale: 1.0,
+    scale: 1.1,
     frontYaw: 0,
     interactiveKind: 'water',
+    seat: { kind: 'bath', eyeOffsetY: 0.92, forwardOffset: 0.0, label: 'Relaxando na banheira' },
     accentColor: '#e2e8f0',
   },
   {
@@ -407,7 +496,7 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Cozinha & Banho',
     rawCtr: [-4.439, -0.005, -0.285],
     rawSize: [0.186, 0.175, 0.186],
-    scale: 2.3,
+    scale: 2.6,
     frontYaw: 0,
     interactiveKind: 'stone',
     accentColor: '#cbd5e1',
@@ -419,7 +508,7 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Cozinha & Banho',
     rawCtr: [-3.606, 0.152, 0.234],
     rawSize: [1.112, 0.855, 0.403],
-    scale: 1.05,
+    scale: 1.08,
     frontYaw: 0,
     interactiveKind: 'wood',
     accentColor: '#a89588',
@@ -431,9 +520,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Quartos',
     rawCtr: [-3.774, 0.186, 1.678],
     rawSize: [2.443, 0.723, 1.829],
-    scale: 0.95,
+    scale: 1.02,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'lie', eyeOffsetY: 0.84, forwardOffset: 0.12, label: 'Deitado na cama' },
     accentColor: '#d97757',
   },
   {
@@ -443,9 +533,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Quartos',
     rawCtr: [-1.779, 0.105, 1.685],
     rawSize: [1.26, 0.611, 1.503],
-    scale: 1.12,
+    scale: 1.2,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'lie', eyeOffsetY: 0.82, forwardOffset: 0.10, label: 'Deitado na cama' },
     accentColor: '#fb7185',
   },
   {
@@ -455,9 +546,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Quartos',
     rawCtr: [-0.496, -0.008, 1.842],
     rawSize: [0.904, 0.497, 1.787],
-    scale: 1.1,
+    scale: 1.22,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'lie', eyeOffsetY: 0.80, forwardOffset: 0.08, label: 'Deitado na cama' },
     accentColor: '#64748b',
   },
   {
@@ -467,9 +559,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Quartos',
     rawCtr: [0.907, 0.434, 2.178],
     rawSize: [1.38, 1.292, 0.824],
-    scale: 1.25,
+    scale: 1.28,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'lie', eyeOffsetY: 0.86, forwardOffset: 0.12, label: 'Deitado na beliche' },
     accentColor: '#38bdf8',
   },
   {
@@ -647,7 +740,7 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Decoração & Lazer',
     rawCtr: [-3.103, 0.166, -3.935],
     rawSize: [0.265, 0.443, 0.298],
-    scale: 1.45,
+    scale: 1.65,
     frontYaw: 0,
     interactiveKind: 'note',
     accentColor: '#64748b',
@@ -659,9 +752,10 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Decoração & Lazer',
     rawCtr: [3.388, 0.115, -4.435],
     rawSize: [1.573, 0.884, 0.675],
-    scale: 1.1,
+    scale: 1.24,
     frontYaw: Math.PI,
     interactiveKind: 'wood',
+    seat: { kind: 'sit', eyeOffsetY: 1.06, forwardOffset: 0.10, label: 'Sentado no banco' },
     accentColor: '#f59e0b',
   },
   {
@@ -671,10 +765,165 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     category: 'Cozinha & Banho',
     rawCtr: [-3.656, 0.41, -4.05],
     rawSize: [0.259, 1.032, 0.26],
-    scale: 1.25,
+    scale: 1.38,
     frontYaw: 0,
     interactiveKind: 'water',
     accentColor: '#38bdf8',
+  },
+  // =========================================================================
+  // SMART TVs, PAINÉIS, RACK, SOUNDBAR & CONSOLE (Procedurais em alta def.)
+  // =========================================================================
+  {
+    id: 'tv_home_theater',
+    meshIndex: -1,
+    name: 'Painel Ripado + Smart TV 75"',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.24, 1.76, 0.4],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'tv',
+    accentColor: '#b47b49',
+    isProcedural: true,
+    hasScreen: true,
+    screenLocal: { w: 1.54, h: 0.86, y: 1.15, z: 0.044 },
+    hasLed: true,
+    ledLocal: { w: 2.14, h: 1.18, yCenter: 1.12, z: -0.135 },
+  },
+  {
+    id: 'tv_panel_ripado',
+    meshIndex: -1,
+    name: 'Painel Ripado c/ Rack',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.22, 1.76, 0.4],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'panel',
+    accentColor: '#a87042',
+    isProcedural: true,
+    hasLed: true,
+    ledLocal: { w: 2.12, h: 1.18, yCenter: 1.11, z: -0.145 },
+  },
+  {
+    id: 'tv_panel_marmore',
+    meshIndex: -1,
+    name: 'Painel Mármore & LED',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.24, 1.76, 0.4],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'panel',
+    accentColor: '#e2e8f0',
+    isProcedural: true,
+    hasLed: true,
+    ledLocal: { w: 2.14, h: 1.18, yCenter: 1.11, z: -0.145 },
+  },
+  {
+    id: 'tv_panel_suspenso',
+    meshIndex: -1,
+    name: 'Painel Suspenso Minimalista',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.94, 1.24, 0.3],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'panel',
+    accentColor: '#f1f5f9',
+    isProcedural: true,
+    wallMountable: true,
+    hasLed: true,
+    ledLocal: { w: 1.86, h: 1.06, yCenter: 0.72, z: -0.118 },
+  },
+  {
+    id: 'smart_tv_75',
+    meshIndex: -1,
+    name: 'Smart TV 75" Cinema 4K',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.72, 0.98, 0.09],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'tv',
+    accentColor: '#38bdf8',
+    isProcedural: true,
+    wallMountable: true,
+    hasScreen: true,
+    screenLocal: { w: 1.65, h: 0.905, y: 0.495, z: 0.046 },
+  },
+  {
+    id: 'smart_tv_55',
+    meshIndex: -1,
+    name: 'Smart TV 55" 4K',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.46, 0.86, 0.09],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'tv',
+    accentColor: '#0ea5e9',
+    isProcedural: true,
+    wallMountable: true,
+    hasScreen: true,
+    screenLocal: { w: 1.39, h: 0.785, y: 0.435, z: 0.045 },
+  },
+  {
+    id: 'smart_tv_stand_50',
+    meshIndex: -1,
+    name: 'Smart TV 50" c/ Pé',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.3, 0.84, 0.28],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'tv',
+    accentColor: '#60a5fa',
+    isProcedural: true,
+    tabletop: true,
+    hasScreen: true,
+    screenLocal: { w: 1.24, h: 0.7, y: 0.48, z: 0.036 },
+  },
+  {
+    id: 'tv_rack_moderno',
+    meshIndex: -1,
+    name: 'Rack de TV Baixo',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.92, 0.48, 0.4],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#7c5333',
+    isProcedural: true,
+  },
+  {
+    id: 'soundbar_pro',
+    meshIndex: -1,
+    name: 'Soundbar + Subwoofer',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.18, 0.36, 0.26],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'note',
+    accentColor: '#1e293b',
+    isProcedural: true,
+    tabletop: true,
+  },
+  {
+    id: 'game_console',
+    meshIndex: -1,
+    name: 'Console Next-Gen',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.38, 0.32, 0.24],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'appliance',
+    accentColor: '#e2e8f0',
+    isProcedural: true,
+    tabletop: true,
   },
 ];
 
@@ -830,6 +1079,56 @@ export function saveFurnitureSave(data: FurnitureSaveData): void {
 export function clearFurnitureSave(): void {
   try {
     localStorage.removeItem(FURNITURE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+const MEDIA_STORAGE_KEY = 'blococraft_media_v1';
+
+export function loadMediaStates(): Record<string, MediaInstanceState> {
+  try {
+    const raw = localStorage.getItem(MEDIA_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<MediaInstanceState>>;
+    const out: Record<string, MediaInstanceState> = {};
+    for (const [uid, st] of Object.entries(parsed)) {
+      if (!st || typeof st !== 'object') continue;
+      const led: TvLedMode =
+        st.ledMode === 'warm' || st.ledMode === 'cool' || st.ledMode === 'purple' ? st.ledMode : 'off';
+      out[uid] = {
+        tvOn: Boolean(st.tvOn),
+        channel:
+          typeof st.channel === 'number'
+            ? ((Math.floor(st.channel) % TV_CHANNELS.length) + TV_CHANNELS.length) % TV_CHANNELS.length
+            : 0,
+        volume: typeof st.volume === 'number' ? Math.max(0, Math.min(100, Math.round(st.volume))) : 60,
+        ledMode: led,
+        youtubeId:
+          typeof st.youtubeId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(st.youtubeId)
+            ? st.youtubeId
+            : undefined,
+        youtubeTitle:
+          typeof st.youtubeTitle === 'string' ? st.youtubeTitle.slice(0, 140) : undefined,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveMediaStates(states: Record<string, MediaInstanceState>): void {
+  try {
+    localStorage.setItem(MEDIA_STORAGE_KEY, JSON.stringify(states));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearMediaStates(): void {
+  try {
+    localStorage.removeItem(MEDIA_STORAGE_KEY);
   } catch {
     // ignore
   }

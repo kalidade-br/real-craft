@@ -835,6 +835,38 @@ function generateTilePixels(tileIndex: number): PixelGrid {
       break;
     }
 
+    case TileIndex.SWITCH_PLATE: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const border = x === 2 || x === 13 || y === 1 || y === 14;
+          const inside = x >= 2 && x <= 13 && y >= 1 && y <= 14;
+          if (!inside) {
+            g[y][x] = '#d6d3d1';
+          } else if (border) {
+            g[y][x] = '#e2e8f0';
+          } else if (x >= 5 && x <= 10 && y >= 3 && y <= 6) {
+            g[y][x] = y === 3 ? '#cbd5e1' : '#f8fafc';
+          } else if (x >= 5 && x <= 10 && y >= 9 && y <= 12) {
+            const hole = (y === 10 && (x === 6 || x === 9)) || (y === 11 && x === 8);
+            g[y][x] = hole ? '#1e293b' : '#cbd5e1';
+          } else {
+            g[y][x] = '#f8fafc';
+          }
+        }
+      }
+      break;
+    }
+
+    case TileIndex.BULB_GLASS: {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const d = Math.hypot(x - 7.5, y - 7.5);
+          g[y][x] = d < 3.5 ? '#fffbeb' : d < 6 ? '#fef3c7' : '#e5e7eb';
+        }
+      }
+      break;
+    }
+
     case TileIndex.BRASS_METAL: {
       // Polished brushed brass / steel hardware for handles and hinges
       for (let y = 0; y < 16; y++) {
@@ -1045,6 +1077,8 @@ let realisticRoofTimberEndCanvas: HTMLCanvasElement | null = null;
 let realisticRoofTileUnderCanvas: HTMLCanvasElement | null = null;
 let realisticRoofTileTopCanvas: HTMLCanvasElement | null = null;
 let realisticRoofRidgeCapCanvas: HTMLCanvasElement | null = null;
+let realisticSwitchPlateCanvas: HTMLCanvasElement | null = null;
+let realisticBulbGlassCanvas: HTMLCanvasElement | null = null;
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
@@ -3130,6 +3164,126 @@ function getRealisticRoofRidgeCapCanvas(): HTMLCanvasElement | null {
   return canvas;
 }
 
+function getRealisticSwitchPlateCanvas(): HTMLCanvasElement | null {
+  if (realisticSwitchPlateCanvas) return realisticSwitchPlateCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Glossy white molded thermoplastic Brazilian 4x2 plate
+  const bg = ctx.createLinearGradient(0, 0, size, size);
+  bg.addColorStop(0, '#fcfdff');
+  bg.addColorStop(0.55, '#f2f4f7');
+  bg.addColorStop(1, '#e1e5eb');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle chamfer rim shadow
+  ctx.strokeStyle = 'rgba(100, 116, 139, 0.25)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, size - 8, size - 8);
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(8, 8, size - 16, size - 16);
+
+  // Top module recess + white rocker switch outline
+  const rx = 56;
+  const ry = 28;
+  const rw = 80;
+  const rh = 58;
+  ctx.fillStyle = '#d5dbe3';
+  ctx.fillRect(rx - 4, ry - 4, rw + 8, rh + 8);
+  const rockerGrad = ctx.createLinearGradient(rx, ry, rx, ry + rh);
+  rockerGrad.addColorStop(0, '#e8edf3');
+  rockerGrad.addColorStop(0.5, '#f8fafc');
+  rockerGrad.addColorStop(1, '#dce2ea');
+  ctx.fillStyle = rockerGrad;
+  ctx.fillRect(rx, ry, rw, rh);
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(rx, ry, rw, rh);
+
+  // Bottom module: NBR 14136 hexagonal recessed 3-pin outlet
+  const ox = size / 2;
+  const oy = 136;
+  ctx.fillStyle = '#e2e6ec';
+  ctx.fillRect(54, 102, 84, 68);
+  ctx.strokeStyle = '#bcc5d1';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(54, 102, 84, 68);
+
+  // Hexagonal recessed well
+  const hexPts: [number, number][] = [
+    [ox - 24, oy - 20],
+    [ox + 24, oy - 20],
+    [ox + 36, oy],
+    [ox + 24, oy + 20],
+    [ox - 24, oy + 20],
+    [ox - 36, oy],
+  ];
+  ctx.beginPath();
+  hexPts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+  ctx.closePath();
+  const wellGrad = ctx.createLinearGradient(ox, oy - 22, ox, oy + 22);
+  wellGrad.addColorStop(0, '#64748b');
+  wellGrad.addColorStop(0.28, '#94a3b8');
+  wellGrad.addColorStop(1, '#cfd6df');
+  ctx.fillStyle = wellGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Three NBR 14136 round pin sockets (left, right, offset center ground)
+  const pins: [number, number][] = [
+    [ox - 16, oy + 2],
+    [ox + 16, oy + 2],
+    [ox, oy - 9],
+  ];
+  for (const [px, py] of pins) {
+    ctx.beginPath();
+    ctx.arc(px, py, 6.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  realisticSwitchPlateCanvas = canvas;
+  return canvas;
+}
+
+function getRealisticBulbGlassCanvas(): HTMLCanvasElement | null {
+  if (realisticBulbGlassCanvas) return realisticBulbGlassCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = INNER_SIZE; // 192
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Soft frosted LED bulb opal glass
+  const grad = ctx.createRadialGradient(size * 0.48, size * 0.46, 10, size * 0.5, size * 0.5, size * 0.72);
+  grad.addColorStop(0, '#fffef7');
+  grad.addColorStop(0.45, '#f9f6ea');
+  grad.addColorStop(0.85, '#eae6d9');
+  grad.addColorStop(1, '#d9d4c6');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  realisticBulbGlassCanvas = canvas;
+  return canvas;
+}
+
 function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
   switch (tileIdx) {
     case TileIndex.BRICKS:
@@ -3194,6 +3348,10 @@ function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
       return getRealisticRoofTileTopCanvas();
     case TileIndex.ROOF_RIDGE_CAP:
       return getRealisticRoofRidgeCapCanvas();
+    case TileIndex.SWITCH_PLATE:
+      return getRealisticSwitchPlateCanvas();
+    case TileIndex.BULB_GLASS:
+      return getRealisticBulbGlassCanvas();
     default:
       return null;
   }

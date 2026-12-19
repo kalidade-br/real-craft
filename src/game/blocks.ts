@@ -47,6 +47,8 @@ export const BlockId = {
   WALL_RAMP_HIGH: 45,
   WALL_RAMP_FULL: 46,
   ROOF_GENTLE: 47,
+  CEILING_LAMP: 48,
+  WALL_SWITCH: 49,
 } as const;
 
 export type BlockIdType = (typeof BlockId)[keyof typeof BlockId];
@@ -112,6 +114,8 @@ export const TileIndex = {
   ROOF_TILE_UNDER: 57,
   ROOF_TILE_TOP: 58,
   ROOF_RIDGE_CAP: 59,
+  SWITCH_PLATE: 60,
+  BULB_GLASS: 61,
 } as const;
 
 export type SoundMaterial = 'grass' | 'dirt' | 'stone' | 'wood' | 'glass' | 'leaves';
@@ -144,7 +148,9 @@ export interface BlockDefinition {
     | 'wall_ramp_low'
     | 'wall_ramp_high'
     | 'wall_ramp_full'
-    | 'roof_gentle';
+    | 'roof_gentle'
+    | 'ceiling_lamp'
+    | 'wall_switch';
   sculptable?: boolean;
   soundMaterial: SoundMaterial;
   particleColor: string;
@@ -932,6 +938,44 @@ export const BLOCKS: Record<BlockIdType, BlockDefinition> = {
       front: TileIndex.ROOF_TILE_TOP,
     },
   },
+  [BlockId.CEILING_LAMP]: {
+    id: BlockId.CEILING_LAMP,
+    name: 'Lâmpada de Teto',
+    category: 'Interativo',
+    breakable: true,
+    solid: false,
+    transparent: false,
+    emissive: false,
+    interactive: 'lamp',
+    specialShape: 'ceiling_lamp',
+    soundMaterial: 'glass',
+    particleColor: '#fef08a',
+    faces: {
+      top: TileIndex.SWITCH_PLATE,
+      side: TileIndex.BULB_GLASS,
+      bottom: TileIndex.BULB_GLASS,
+      front: TileIndex.BULB_GLASS,
+    },
+  },
+  [BlockId.WALL_SWITCH]: {
+    id: BlockId.WALL_SWITCH,
+    name: 'Interruptor c/ Tomada',
+    category: 'Interativo',
+    breakable: true,
+    solid: false,
+    transparent: false,
+    emissive: false,
+    interactive: 'lamp',
+    specialShape: 'wall_switch',
+    soundMaterial: 'stone',
+    particleColor: '#f8fafc',
+    faces: {
+      top: TileIndex.SWITCH_PLATE,
+      side: TileIndex.SWITCH_PLATE,
+      bottom: TileIndex.SWITCH_PLATE,
+      front: TileIndex.SWITCH_PLATE,
+    },
+  },
 };
 
 export const DEFAULT_HOTBAR: BlockIdType[] = [
@@ -947,6 +991,8 @@ export const DEFAULT_HOTBAR: BlockIdType[] = [
 ];
 
 export const PLACEABLE_BLOCKS: BlockIdType[] = [
+  BlockId.CEILING_LAMP,
+  BlockId.WALL_SWITCH,
   BlockId.ASPHALT,
   BlockId.IRON_BARS,
   BlockId.DIAGONAL_CERAMIC,
