@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { RokuCommand, RokuVideoItem } from '../game/rokuTypes';
 import { soundManager } from '../game/sound';
+import { searchYouTube } from '../game/youtubeSearch';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
@@ -155,8 +156,7 @@ export const YouTubeTvScreen = forwardRef<YouTubeTvScreenHandle, YouTubeTvScreen
       if (label) setActiveQueryLabel(label);
       else setActiveQueryLabel(`"${clean}"`);
       try {
-        const resp = await fetch(`/api/youtube/search?q=${encodeURIComponent(clean)}`);
-        const data = (await resp.json()) as { items?: RokuVideoItem[]; error?: string };
+        const data = await searchYouTube({ q: clean });
         const items = Array.isArray(data.items)
           ? data.items.filter((it) => it && typeof it.id === 'string' && YT_ID_RE.test(it.id))
           : [];

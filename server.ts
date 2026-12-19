@@ -2,6 +2,7 @@ import 'dotenv/config';
 import dns from 'dns';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -355,27 +356,39 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    try {
-      // Hardcoded official YouTube public search endpoint (never user-provided URL)
-      const spParam = spec.sp ? `&sp=${spec.sp}` : '';
-      const targetUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(effectiveQuery)}${spParam}&hl=pt&gl=BR`;
-      const response = await fetch(targetUrl, {
+    const spParam = spec.sp ? `&sp=${spec.sp}` : '';
+    const targetUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(effectiveQuery)}${spParam}&hl=pt&gl=BR`;
+    const kalidadeProxyUrl = `https://api-kalidade.vercel.app/api/proxy.js?url=${encodeURIComponent(targetUrl)}`;
+
+    const tryFetchPage = async (url: string, timeoutMs: number): Promise<ParsedYouTubePage> => {
+      const response = await fetch(url, {
         method: 'GET',
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
           'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.7',
         },
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
+      if (!response.ok) return { items: [], continuation: null };
+      const html = await response.text();
+      return parseYouTubeInitialData(html, new Set<string>());
+    };
 
-      if (!response.ok) {
-        res.status(502).json({ error: 'YouTube indisponível no momento.', items: [], continuation: null });
-        return;
+    try {
+      let page: ParsedYouTubePage = { items: [], continuation: null };
+      let source: 'direct' | 'kalidade_proxy' = 'direct';
+
+      try {
+        page = await tryFetchPage(targetUrl, 6000);
+      } catch {
+        // Direct fetch failed; try external proxy below
       }
 
-      const html = await response.text();
-      const page = parseYouTubeInitialData(html, new Set<string>());
+      if (page.items.length === 0) {
+        source = 'kalidade_proxy';
+        page = await tryFetchPage(kalidadeProxyUrl, 10000);
+      }
 
       if (page.items.length > 0) {
         if (searchCache.size > 200) {
@@ -386,7 +399,7 @@ async function startServer(): Promise<void> {
       }
 
       const filtered = page.items.filter((it) => !seen.has(it.id));
-      res.json({ items: filtered, continuation: nextCursor });
+      res.json({ items: filtered, continuation: nextCursor, source });
     } catch {
       res.status(502).json({ error: 'Não foi possível buscar vídeos agora.', items: [], continuation: null });
     }
@@ -474,13 +487,21 @@ async function startServer(): Promise<void> {
     }
   });
 
+  const httpServer = http.createServer(app);
+  let viteClose: (() => Promise<void>) | null = null;
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR !== 'true',
+        ws: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
+    viteClose = () => vite.close();
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
@@ -491,7 +512,37 @@ async function startServer(): Promise<void> {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, shutting down BlocoCraft server...`);
+    const forceTimer = setTimeout(() => process.exit(0), 2000);
+    forceTimer.unref();
+    httpServer.closeAllConnections?.();
+    httpServer.close(async () => {
+      try {
+        await viteClose?.();
+      } catch {
+        // ignore close errors during shutdown
+      }
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use. Stop the existing server process and try again.`);
+    } else {
+      console.error('Server error:', err);
+    }
+    process.exit(1);
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`BlocoCraft server running on http://0.0.0.0:${PORT}`);
   });
 }

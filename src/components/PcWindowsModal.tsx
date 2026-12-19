@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { RokuVideoItem } from '../game/rokuTypes';
 import { soundManager } from '../game/sound';
+import { searchYouTube as fetchYouTubeWithFallback } from '../game/youtubeSearch';
 
 type PcAppId = 'kalidade' | 'browser' | 'youtube' | 'notepad' | 'calc' | 'specs' | 'cmd';
 type BrowserMode = 'direct' | 'kalidade_proxy' | 'local_proxy';
@@ -222,8 +223,7 @@ export function PcWindowsModal({
     if (!q.trim()) return;
     setYtLoading(true);
     try {
-      const resp = await fetch(`/api/youtube/search?q=${encodeURIComponent(q.trim())}`);
-      const data = (await resp.json()) as { items?: RokuVideoItem[] };
+      const data = await fetchYouTubeWithFallback({ q: q.trim() });
       const items = Array.isArray(data.items)
         ? data.items.filter((v) => v && typeof v.id === 'string' && YT_ID_RE.test(v.id)).slice(0, 12)
         : [];

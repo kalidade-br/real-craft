@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { RokuVideoItem } from '../../game/rokuTypes';
 import { soundManager } from '../../game/sound';
+import { searchYouTube } from '../../game/youtubeSearch';
 import { IosKeyboard } from '../IosKeyboard';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -103,8 +104,7 @@ export function IphoneYouTubeApp({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const resp = await fetch(`/api/youtube/search?q=${encodeURIComponent(clean)}`);
-      const data = (await resp.json()) as { items?: RokuVideoItem[]; error?: string };
+      const data = await searchYouTube({ q: clean });
       const valid = Array.isArray(data.items)
         ? data.items.filter((v) => v && typeof v.id === 'string' && YT_ID_RE.test(v.id)).slice(0, 18)
         : [];

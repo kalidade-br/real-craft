@@ -42,6 +42,7 @@ import {
 import win10WallpaperUrl from '../assets/images/win10_cyan_wallpaper_1797645767890.jpg';
 import { RokuVideoItem } from '../game/rokuTypes';
 import { soundManager } from '../game/sound';
+import { searchYouTube as fetchYouTubeWithFallback } from '../game/youtubeSearch';
 
 export type PcAppId =
   | 'kalidade'
@@ -342,8 +343,7 @@ export const PcWindowsDesktop = forwardRef<PcWindowsDesktopHandle, PcWindowsDesk
       if (!q.trim()) return;
       setYtLoading(true);
       try {
-        const resp = await fetch(`/api/youtube/search?q=${encodeURIComponent(q.trim())}`);
-        const data = (await resp.json()) as { items?: RokuVideoItem[] };
+        const data = await fetchYouTubeWithFallback({ q: q.trim() });
         const items = Array.isArray(data.items)
           ? data.items.filter((v) => v && typeof v.id === 'string' && YT_ID_RE.test(v.id)).slice(0, 12)
           : [];

@@ -24,6 +24,7 @@ import {
   RokuPage,
   RokuVideoItem,
 } from '../game/rokuTypes';
+import { searchYouTube } from '../game/youtubeSearch';
 import { soundManager } from '../game/sound';
 import { YouTubeTvScreen, YouTubeTvScreenHandle } from './YouTubeTvScreen';
 
@@ -252,8 +253,7 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     setLoadingVideos(true);
     setVideoError(null);
     try {
-      const resp = await fetch(`/api/youtube/search?q=${encodeURIComponent(clean)}`);
-      const data = (await resp.json()) as { items?: RokuVideoItem[]; error?: string };
+      const data = await searchYouTube({ q: clean });
       const items = Array.isArray(data.items)
         ? data.items.filter((it) => it && typeof it.id === 'string' && YT_ID_RE.test(it.id))
         : [];

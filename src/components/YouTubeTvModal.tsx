@@ -10,6 +10,7 @@ import {
   Tv,
   X,
 } from 'lucide-react';
+import { searchYouTube } from '../game/youtubeSearch';
 
 export interface YouTubeVideoItem {
   id: string;
@@ -262,22 +263,11 @@ export function YouTubeTvModal({
 
       try {
         const excludeIds = Array.from(seenIdsRef.current).slice(-220).join(',');
-        const params = new URLSearchParams();
-        if (contToken) {
-          params.set('continuation', contToken);
-        } else {
-          params.set('q', clean);
-        }
-        if (excludeIds) {
-          params.set('exclude', excludeIds);
-        }
-
-        const resp = await fetch(`/api/youtube/search?${params.toString()}`);
-        const data = (await resp.json()) as {
-          items?: YouTubeVideoItem[];
-          continuation?: string | null;
-          error?: string;
-        };
+        const data = await searchYouTube({
+          q: contToken ? undefined : clean,
+          continuation: contToken ?? null,
+          exclude: excludeIds || undefined,
+        });
 
         const rawItems = Array.isArray(data.items) ? data.items : [];
         const uniqueNew: YouTubeVideoItem[] = [];

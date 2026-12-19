@@ -6,6 +6,7 @@ import {
   SonyEqMode,
   SonyTrackItem,
 } from '../game/sonyAudioEngine';
+import { searchYouTube as fetchYouTubeWithFallback } from '../game/youtubeSearch';
 
 const GENRES: Array<{ label: string; query: string }> = [
   { label: 'Brega', query: 'brega classico sucessos romantico' },
@@ -86,16 +87,12 @@ export const SonyRemoteControl: React.FC<{ onClose: () => void }> = ({ onClose }
       setLoading(true);
       setError(null);
       try {
-        const params = new URLSearchParams();
-        if (opts?.cursor) {
-          params.set('continuation', opts.cursor);
-          const excludeIds = results.slice(-80).map((r) => r.id).join(',');
-          if (excludeIds) params.set('exclude', excludeIds);
-        } else {
-          params.set('q', clean);
-        }
-        const resp = await fetch(`/api/youtube/search?${params.toString()}`);
-        const data = (await resp.json()) as SearchApiResponse;
+        const excludeIds = opts?.cursor ? results.slice(-80).map((r) => r.id).join(',') : undefined;
+        const data = await fetchYouTubeWithFallback({
+          q: opts?.cursor ? undefined : clean,
+          continuation: opts?.cursor ?? null,
+          exclude: excludeIds || undefined,
+        });
         const fresh: SonyTrackItem[] = (Array.isArray(data.items) ? data.items : [])
           .filter((it) => it && typeof it.id === 'string' && YT_ID_RE.test(it.id))
           .map((it) => ({
