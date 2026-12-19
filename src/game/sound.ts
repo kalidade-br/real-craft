@@ -299,6 +299,189 @@ class SoundManager {
   public playGasValve(open: boolean): void {
     this.playTone(open ? 320 : 520, open ? 580 : 280, 0.09, 'triangle', 0.06);
   }
+
+  public playMicrowaveDing(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    [0, 260, 520].forEach((delay) => {
+      window.setTimeout(() => {
+        this.playTone(1760, 1740, 0.16, 'sine', 0.08);
+      }, delay);
+    });
+  }
+
+  public playCoffeeBrew(on: boolean): void {
+    if (on) {
+      this.playClick();
+      window.setTimeout(() => {
+        this.playFilteredNoise(0.32, 1600, 750, 0.07, 'bandpass');
+      }, 90);
+    } else {
+      this.playClick();
+    }
+  }
+
+  public playCasterRoll(): void {
+    this.playFilteredNoise(0.24, 520, 280, 0.085, 'lowpass');
+    this.playTone(140, 105, 0.16, 'triangle', 0.045);
+  }
+
+  public playFabricSway(): void {
+    this.playFilteredNoise(0.18, 1200, 600, 0.055, 'bandpass');
+  }
+
+  public playWasherStart(running: boolean): void {
+    if (running) {
+      this.playTone(135, 195, 0.18, 'triangle', 0.08);
+      window.setTimeout(() => {
+        this.playFilteredNoise(0.38, 720, 420, 0.09, 'lowpass');
+      }, 100);
+    } else {
+      this.playTone(210, 95, 0.22, 'triangle', 0.07);
+    }
+  }
+
+  public playPlasticSnap(open: boolean): void {
+    this.playTone(open ? 620 : 480, open ? 880 : 320, 0.045, 'square', 0.045);
+  }
+
+  public playToolClink(): void {
+    this.playTone(2150, 1480, 0.09, 'triangle', 0.06);
+    window.setTimeout(() => {
+      this.playTone(2820, 2100, 0.07, 'sine', 0.04);
+    }, 35);
+  }
+
+  public playCageDoor(open: boolean): void {
+    this.playTone(open ? 1420 : 1080, open ? 1860 : 820, 0.045, 'triangle', 0.045);
+    this.playFilteredNoise(0.04, 2800, 1800, 0.035, 'bandpass');
+  }
+
+  public playParrotSquawk(volume = 1): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const g = Math.max(0.1, Math.min(1.2, volume));
+    const now = ctx.currentTime;
+    const call = (offset: number, f0: number, f1: number, dur: number) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f0, now + offset);
+      osc.frequency.exponentialRampToValueAtTime(f1, now + offset + dur * 0.4);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 0.78, now + offset + dur);
+
+      const vib = ctx.createOscillator();
+      const vibGain = ctx.createGain();
+      vib.frequency.setValueAtTime(28, now + offset);
+      vibGain.gain.setValueAtTime(42, now + offset);
+      vib.connect(vibGain);
+      vibGain.connect(osc.frequency);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1650, now + offset);
+      filter.frequency.exponentialRampToValueAtTime(1250, now + offset + dur);
+      filter.Q.value = 3.2;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.linearRampToValueAtTime(0.075 * g, now + offset + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      vib.start(now + offset);
+      osc.stop(now + offset + dur + 0.02);
+      vib.stop(now + offset + dur + 0.02);
+    };
+    call(0, 1280, 1920, 0.16);
+    call(0.19, 1180, 1740, 0.18);
+  }
+
+  public playParrotWhistle(volume = 1): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const g = Math.max(0.1, Math.min(1.2, volume));
+    const notes: [number, number, number, number][] = [
+      [0, 1520, 2180, 0.11],
+      [0.14, 1780, 2520, 0.13],
+      [0.31, 2240, 1680, 0.18],
+    ];
+    for (const [delay, f0, f1, dur] of notes) {
+      window.setTimeout(() => {
+        this.playTone(f0, f1, dur, 'sine', 0.068 * g);
+      }, Math.round(delay * 1000));
+    }
+  }
+
+  public playParrotTalk(volume = 1): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const g = Math.max(0.1, Math.min(1.2, volume));
+    const syllables: [number, number, number, number][] = [
+      [0, 920, 1340, 0.09],
+      [0.12, 1220, 940, 0.11],
+      [0.27, 1080, 1620, 0.14],
+    ];
+    const now = ctx.currentTime;
+    for (const [off, f0, f1, dur] of syllables) {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f0, now + off);
+      osc.frequency.exponentialRampToValueAtTime(f1, now + off + dur);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1450, now + off);
+      filter.Q.value = 2.6;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now + off);
+      gain.gain.linearRampToValueAtTime(0.08 * g, now + off + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + off + dur);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + off);
+      osc.stop(now + off + dur + 0.02);
+    }
+  }
+
+  public playParrotFlutter(volume = 1): void {
+    const g = Math.max(0.1, Math.min(1.2, volume));
+    this.playFilteredNoise(0.11, 680, 320, 0.045 * g, 'bandpass');
+    window.setTimeout(() => {
+      this.playFilteredNoise(0.1, 740, 340, 0.04 * g, 'bandpass');
+    }, 95);
+  }
+
+  public playParrotPeck(volume = 1): void {
+    const g = Math.max(0.1, Math.min(1.2, volume));
+    this.playTone(1850, 980, 0.028, 'triangle', 0.032 * g);
+  }
+
+  public playPlasticCrinkle(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    // Crisp layered high-frequency crinkle bursts mimicking thin polyethylene plastic wrap
+    this.playFilteredNoise(0.085, 4200, 2600, 0.065, 'highpass');
+    window.setTimeout(() => {
+      this.playFilteredNoise(0.095, 5100, 3100, 0.075, 'highpass');
+    }, 55);
+    window.setTimeout(() => {
+      this.playFilteredNoise(0.07, 3800, 2200, 0.055, 'highpass');
+    }, 125);
+  }
+
+  public playHollowBottle(): void {
+    // Light hollow PET plastic pop/thump
+    this.playTone(340, 195, 0.085, 'triangle', 0.09);
+    window.setTimeout(() => {
+      this.playTone(460, 280, 0.055, 'sine', 0.045);
+    }, 55);
+  }
 }
 
 export const soundManager = new SoundManager();

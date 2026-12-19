@@ -1,4 +1,4 @@
-import { RotateCw, SquarePlus, Wrench } from 'lucide-react';
+import { AlignCenterHorizontal, RotateCw, SquarePlus, Wrench } from 'lucide-react';
 import {
   BlockRotation,
   BlockShape,
@@ -23,6 +23,7 @@ interface ShapeBarProps {
   onToggleAdjustMode: () => void;
   fillSpaceMode: boolean;
   onToggleFillSpaceMode: () => void;
+  onAlignFillPieces?: () => void;
   nibSideMode: NibSideMode;
   onSelectNibSideMode: (mode: NibSideMode) => void;
   nibSize: NibSizeIndex;
@@ -159,6 +160,7 @@ export function ShapeBar({
   onToggleAdjustMode,
   fillSpaceMode,
   onToggleFillSpaceMode,
+  onAlignFillPieces,
   nibSideMode,
   onSelectNibSideMode,
   nibSize,
@@ -237,6 +239,21 @@ export function ShapeBar({
           >
             <SquarePlus className="w-3 h-3" />
             <span>{fillSpaceMode ? 'Preenchendo Espaço' : 'Preencher Espaço'}</span>
+          </button>
+        )}
+
+        {!orientationOnly && fillSpaceMode && onAlignFillPieces && (
+          <button
+            type="button"
+            onClick={() => {
+              soundManager.playChisel();
+              onAlignFillPieces();
+            }}
+            title="Alinhar e organizar todos os preenchimentos com as paredes e a grade do bloco"
+            className="flex items-center gap-1 px-2 py-0.5 rounded border bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30 transition-colors whitespace-nowrap"
+          >
+            <AlignCenterHorizontal className="w-3 h-3" />
+            <span>Organizar</span>
           </button>
         )}
       </div>

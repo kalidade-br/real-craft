@@ -935,8 +935,17 @@ export class VoxelWorld {
     rot: BlockRotation,
     isDoor: boolean,
     topHalf: boolean
-  ): { axis: 'Z' | 'X'; band: 'S' | 'N' | 'W' | 'E' | 'C' } {
-    const alignment = this.getWallAlignmentForOpening(wx, wy, wz, rot, isDoor, topHalf);
+  ): { axis: 'Z' | 'X'; band: 'S' | 'N' | 'W' | 'E' | 'C' | 'FULL' } {
+    let alignment: WallAlignment;
+    if (!isDoor && this.getBlock(wx, wy, wz) === BlockId.VENEZIANA_WINDOW_3) {
+      const ctx = this.resolveVenezianaContext(wx, wy, wz, rot, topHalf);
+      if (ctx?.isFullWall) {
+        return { axis: rot % 2 === 0 ? 'Z' : 'X', band: 'FULL' };
+      }
+      alignment = ctx ? ctx.alignment : this.getWallAlignmentForOpening(wx, wy, wz, rot, false, false);
+    } else {
+      alignment = this.getWallAlignmentForOpening(wx, wy, wz, rot, isDoor, topHalf);
+    }
     if (rot === 0) {
       return { axis: 'Z', band: alignment === 'front' ? 'S' : alignment === 'back' ? 'N' : 'C' };
     }
@@ -969,11 +978,11 @@ export class VoxelWorld {
       const fromDx = touchX === 'min' ? 1 : touchX === 'max' ? -1 : 0;
       if (fromDx !== 0 && !this.bonecaTouchesBoundary(wx, wy, wz, st, fromDx, 0)) return null;
       const ob = this.getOpeningBand(wx, wy, wz, st.rot, false, false);
-      return ob.axis === 'Z' ? (ob.band as 'S' | 'N' | 'C') : null;
+      return ob.axis === 'Z' ? (ob.band as 'S' | 'N' | 'C' | 'FULL') : null;
     }
     if (def.specialShape === 'door' || def.specialShape === 'window') {
       const ob = this.getOpeningBand(wx, wy, wz, st.rot, def.specialShape === 'door', st.topHalf);
-      if (ob.axis === 'Z') return ob.band as 'S' | 'N' | 'C';
+      if (ob.axis === 'Z') return ob.band as 'S' | 'N' | 'C' | 'FULL';
       return null;
     }
     if (st.shape === BlockShape.WALL_CENTER || st.shape === BlockShape.PILLAR) {
@@ -1003,11 +1012,11 @@ export class VoxelWorld {
       const fromDz = touchZ === 'min' ? 1 : touchZ === 'max' ? -1 : 0;
       if (fromDz !== 0 && !this.bonecaTouchesBoundary(wx, wy, wz, st, 0, fromDz)) return null;
       const ob = this.getOpeningBand(wx, wy, wz, st.rot, false, false);
-      return ob.axis === 'X' ? (ob.band as 'W' | 'E' | 'C') : null;
+      return ob.axis === 'X' ? (ob.band as 'W' | 'E' | 'C' | 'FULL') : null;
     }
     if (def.specialShape === 'door' || def.specialShape === 'window') {
       const ob = this.getOpeningBand(wx, wy, wz, st.rot, def.specialShape === 'door', st.topHalf);
-      if (ob.axis === 'X') return ob.band as 'W' | 'E' | 'C';
+      if (ob.axis === 'X') return ob.band as 'W' | 'E' | 'C' | 'FULL';
       return null;
     }
     if (st.shape === BlockShape.WALL_CENTER || st.shape === BlockShape.PILLAR) {
@@ -1065,6 +1074,8 @@ export class VoxelWorld {
       if (n === 'C') rects.push([0.37, T, 0.63, 1]);
       if (w === 'C') rects.push([0, T, 0.24, 0.63]);
       if (e === 'C') rects.push([0.76, T, 1, 0.63]);
+      if (w === 'N') rects.push([0, T, 0.24, 1]);
+      if (e === 'N') rects.push([0.76, T, 1, 1]);
       // Seal outer corner notch when corner voxel (wx±1, wz) is AIR and diagonal (wx±1, wz-1) has perpendicular wall
       if (
         this.getBlock(wx + 1, wy, wz) === BlockId.AIR &&
@@ -1086,6 +1097,8 @@ export class VoxelWorld {
       if (s === 'C') rects.push([0.37, 0, 0.63, C]);
       if (w === 'C') rects.push([0, 0.37, 0.24, C]);
       if (e === 'C') rects.push([0.76, 0.37, 1, C]);
+      if (w === 'S') rects.push([0, 0, 0.24, C]);
+      if (e === 'S') rects.push([0.76, 0, 1, C]);
       // Seal outer corner notch when corner voxel (wx±1, wz) is AIR and diagonal (wx±1, wz+1) has perpendicular wall
       if (
         this.getBlock(wx + 1, wy, wz) === BlockId.AIR &&
@@ -1107,6 +1120,8 @@ export class VoxelWorld {
       if (e === 'C') rects.push([T, 0.37, 1, 0.63]);
       if (s === 'C') rects.push([T, 0, 0.63, 0.24]);
       if (n === 'C') rects.push([T, 0.76, 0.63, 1]);
+      if (s === 'E') rects.push([T, 0, 1, 0.24]);
+      if (n === 'E') rects.push([T, 0.76, 1, 1]);
       if (
         this.getBlock(wx, wy, wz + 1) === BlockId.AIR &&
         this.getNeighborZBand(wx + 1, wy, wz + 1) === 'S'
@@ -1127,6 +1142,8 @@ export class VoxelWorld {
       if (w === 'C') rects.push([0, 0.37, C, 0.63]);
       if (s === 'C') rects.push([0.37, 0, C, 0.24]);
       if (n === 'C') rects.push([0.37, 0.76, C, 1]);
+      if (s === 'W') rects.push([0, 0, C, 0.24]);
+      if (n === 'W') rects.push([0, 0.76, C, 1]);
       if (
         this.getBlock(wx, wy, wz + 1) === BlockId.AIR &&
         this.getNeighborZBand(wx - 1, wy, wz + 1) === 'S'
@@ -1522,6 +1539,17 @@ export class VoxelWorld {
     if (this.underCeramics.has(this.blockKey(wx, wy, wz))) {
       boxes.push({ minX: wx, minY: wy, minZ: wz, maxX: wx + 1, maxY: wy + 0.082, maxZ: wz + 1 });
     }
+    const venExts = this.getWallVenezianaExtensions(wx, wy, wz);
+    for (const b of venExts) {
+      boxes.push({
+        minX: wx + b.minX,
+        minY: wy + b.minY,
+        minZ: wz + b.minZ,
+        maxX: wx + b.maxX,
+        maxY: wy + b.maxY,
+        maxZ: wz + b.maxZ,
+      });
+    }
     return boxes;
   }
 
@@ -1567,12 +1595,13 @@ export class VoxelWorld {
 
   public addFillPiece(wx: number, wy: number, wz: number, piece: VoxelFillPiece): boolean {
     if (wy < 0 || wy >= WORLD_SIZE_Y) return false;
-    const minX = Math.max(0, Math.min(1, piece.minX));
-    const minY = Math.max(0, Math.min(1, piece.minY));
-    const minZ = Math.max(0, Math.min(1, piece.minZ));
-    const maxX = Math.max(0, Math.min(1, piece.maxX));
-    const maxY = Math.max(0, Math.min(1, piece.maxY));
-    const maxZ = Math.max(0, Math.min(1, piece.maxZ));
+    const snap3 = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
+    const minX = snap3(piece.minX);
+    const minY = snap3(piece.minY);
+    const minZ = snap3(piece.minZ);
+    const maxX = snap3(piece.maxX);
+    const maxY = snap3(piece.maxY);
+    const maxZ = snap3(piece.maxZ);
     if (maxX - minX < 0.03 || maxY - minY < 0.03 || maxZ - minZ < 0.03) return false;
 
     const cx = Math.floor(wx / CHUNK_SIZE);
@@ -1601,6 +1630,192 @@ export class VoxelWorld {
     this.rebuildAffectedNeighbors(chunk, cx, cz, lx, lz);
     this.scheduleSave();
     return true;
+  }
+
+  public getAlignedBandsAt(wx: number, wy: number, wz: number, axis: 'x' | 'z'): [number, number][] {
+    const out: [number, number][] = [];
+    const seen = new Set<string>();
+    const pushBand = (a: number, b: number) => {
+      const b0 = Math.round(Math.max(0, Math.min(1, a)) * 1000) / 1000;
+      const b1 = Math.round(Math.max(0, Math.min(1, b)) * 1000) / 1000;
+      if (b1 - b0 < 0.08 || b1 - b0 > 0.36) return;
+      const key = `${b0}:${b1}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push([b0, b1]);
+    };
+
+    const coords: [number, number, number][] = [
+      [wx, wy, wz],
+      [wx + 1, wy, wz],
+      [wx - 1, wy, wz],
+      [wx, wy, wz + 1],
+      [wx, wy, wz - 1],
+      [wx, wy - 1, wz],
+      [wx, wy + 1, wz],
+    ];
+
+    for (const [cx, cy, cz] of coords) {
+      if (!this.inYBounds(cy)) continue;
+      const st = this.getBlockState(cx, cy, cz);
+      if (st.id === BlockId.AIR) continue;
+      const def = BLOCKS[st.id];
+      if (!def) continue;
+
+      if (st.shape === BlockShape.WALL_CENTER) {
+        if ((axis === 'z' && st.rot % 2 === 0) || (axis === 'x' && st.rot % 2 === 1)) {
+          pushBand(0.37, 0.63);
+        }
+      } else if (st.shape === BlockShape.WALL_EDGE) {
+        if (axis === 'z') {
+          if (st.rot === 0) pushBand(0.0, 0.24);
+          else if (st.rot === 2) pushBand(0.76, 1.0);
+        } else {
+          if (st.rot === 1) pushBand(0.0, 0.24);
+          else if (st.rot === 3) pushBand(0.76, 1.0);
+        }
+      } else if (st.shape === BlockShape.BONECA) {
+        const bAlign = this.getWallAlignmentForOpening(cx, cy, cz, st.rot, false, false);
+        const boxes = getBonecaLocalBoxes(st.rot, bAlign, st.nibSide, st.nibSize);
+        for (const b of boxes) {
+          const spanX = b.maxX - b.minX;
+          const spanZ = b.maxZ - b.minZ;
+          if (axis === 'z' && spanZ <= 0.34 && spanZ < spanX + 0.05) {
+            pushBand(b.minZ, b.maxZ);
+          } else if (axis === 'x' && spanX <= 0.34 && spanX < spanZ + 0.05) {
+            pushBand(b.minX, b.maxX);
+          }
+        }
+      } else if (def.specialShape === 'door' || def.specialShape === 'window') {
+        const isDoor = def.specialShape === 'door';
+        const align = this.getWallAlignmentForOpening(cx, cy, cz, st.rot, isDoor, st.topHalf);
+        const winFlip = st.rot === 2 || st.rot === 3;
+        const p0 = align === 'center' ? 0.37 : (align === 'front') !== winFlip ? 0.0 : 0.76;
+        const p1 = align === 'center' ? 0.63 : (align === 'front') !== winFlip ? 0.24 : 1.0;
+        if ((axis === 'z' && st.rot % 2 === 0) || (axis === 'x' && st.rot % 2 === 1)) {
+          pushBand(p0, p1);
+        }
+      }
+    }
+
+    return out;
+  }
+
+  public alignAllFillPieces(): number {
+    if (this.fillPieces.size === 0) return 0;
+    const snap3 = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
+    const snapEdge = (v: number) => {
+      const clamped = Math.max(0, Math.min(1, v));
+      const stops = [0, 0.24, 0.37, 0.5, 0.63, 0.76, 1.0];
+      for (const s of stops) {
+        if (Math.abs(clamped - s) <= 0.055) return s;
+      }
+      return snap3(clamped);
+    };
+    const snapAxisBand = (wx: number, wy: number, wz: number, axis: 'x' | 'z', a0: number, a1: number): [number, number] => {
+      const span = a1 - a0;
+      const mid = (a0 + a1) * 0.5;
+      if (span >= 0.12 && span <= 0.34) {
+        const neighborBands = this.getAlignedBandsAt(wx, wy, wz, axis);
+        let bestBand: [number, number] | null = null;
+        let bestDist = 0.2;
+        for (const nb of neighborBands) {
+          const nMid = (nb[0] + nb[1]) * 0.5;
+          const d = Math.abs(mid - nMid);
+          if (d < bestDist) {
+            bestDist = d;
+            bestBand = nb;
+          }
+        }
+        if (bestBand) return bestBand;
+
+        const canonical: [number, number][] = [
+          [0.0, 0.24],
+          [0.37, 0.63],
+          [0.76, 1.0],
+        ];
+        bestDist = Infinity;
+        for (const cb of canonical) {
+          const cMid = (cb[0] + cb[1]) * 0.5;
+          const d = Math.abs(mid - cMid);
+          if (d < bestDist) {
+            bestDist = d;
+            bestBand = cb;
+          }
+        }
+        if (bestBand) return bestBand;
+      }
+      return [snapEdge(a0), snapEdge(a1)];
+    };
+
+    const dirtyChunks = new Set<ChunkData>();
+    let changed = 0;
+
+    for (const [bKey, fills] of this.fillPieces) {
+      if (!fills || fills.length === 0) continue;
+      const [wx, wy, wz] = bKey.split(',').map(Number);
+      if (Number.isNaN(wx) || Number.isNaN(wy) || Number.isNaN(wz)) continue;
+
+      let voxelChanged = false;
+      const nextFills = fills.map((f) => {
+        const [nMinX, nMaxX] = snapAxisBand(wx, wy, wz, 'x', f.minX, f.maxX);
+        const [nMinZ, nMaxZ] = snapAxisBand(wx, wy, wz, 'z', f.minZ, f.maxZ);
+        const nMinY = snapEdge(f.minY);
+        const nMaxY = snapEdge(f.maxY);
+        if (nMaxX - nMinX < 0.03 || nMaxY - nMinY < 0.03 || nMaxZ - nMinZ < 0.03) return f;
+        const diff =
+          Math.abs(nMinX - f.minX) > 1e-3 ||
+          Math.abs(nMaxX - f.maxX) > 1e-3 ||
+          Math.abs(nMinY - f.minY) > 1e-3 ||
+          Math.abs(nMaxY - f.maxY) > 1e-3 ||
+          Math.abs(nMinZ - f.minZ) > 1e-3 ||
+          Math.abs(nMaxZ - f.maxZ) > 1e-3;
+        if (!diff) return f;
+        voxelChanged = true;
+        changed++;
+        return {
+          ...f,
+          minX: nMinX,
+          minY: nMinY,
+          minZ: nMinZ,
+          maxX: nMaxX,
+          maxY: nMaxY,
+          maxZ: nMaxZ,
+        };
+      });
+
+      if (voxelChanged) {
+        this.fillPieces.set(bKey, nextFills);
+        const cx = Math.floor(wx / CHUNK_SIZE);
+        const cz = Math.floor(wz / CHUNK_SIZE);
+        const c = this.chunks.get(this.chunkKey(cx, cz));
+        if (c) dirtyChunks.add(c);
+        const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+        const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+        if (lx === 0) {
+          const n = this.chunks.get(this.chunkKey(cx - 1, cz));
+          if (n) dirtyChunks.add(n);
+        } else if (lx === CHUNK_SIZE - 1) {
+          const n = this.chunks.get(this.chunkKey(cx + 1, cz));
+          if (n) dirtyChunks.add(n);
+        }
+        if (lz === 0) {
+          const n = this.chunks.get(this.chunkKey(cx, cz - 1));
+          if (n) dirtyChunks.add(n);
+        } else if (lz === CHUNK_SIZE - 1) {
+          const n = this.chunks.get(this.chunkKey(cx, cz + 1));
+          if (n) dirtyChunks.add(n);
+        }
+      }
+    }
+
+    if (changed > 0) {
+      for (const c of dirtyChunks) {
+        this.rebuildChunkMesh(c);
+      }
+      this.scheduleSave();
+    }
+    return changed;
   }
 
   private findFillPieceIndexAtPoint(
@@ -2352,26 +2567,17 @@ export class VoxelWorld {
           // Special Realistic 3D Window (auto-aligned to adjacent thin or full walls)
           if (def.specialShape === 'window') {
             if (blockId === BlockId.VENEZIANA_WINDOW_3) {
-              if (!topHalf) {
-                const alignment = this.getWallAlignmentForOpening(wx, y, wz, rot, false, false);
-                const [dxL, , dzL] = rotateLocalDir(-1, 0, 0, rot);
-                const sdx = Math.round(dxL);
-                const sdz = Math.round(dzL);
-                const outerL = this.getBlockState(wx + sdx * 2, y, wz + sdz * 2);
-                const outerR = this.getBlockState(wx - sdx * 2, y, wz - sdz * 2);
-                const aboveC = y + 1 < WORLD_SIZE_Y ? this.getBlockState(wx, y + 1, wz) : null;
-                const isFullWall =
-                  (outerL.id !== BlockId.AIR && outerL.shape === BlockShape.FULL && !BLOCKS[outerL.id]?.specialShape) ||
-                  (outerR.id !== BlockId.AIR && outerR.shape === BlockShape.FULL && !BLOCKS[outerR.id]?.specialShape) ||
-                  Boolean(aboveC && aboveC.id !== BlockId.AIR && aboveC.shape === BlockShape.FULL && !BLOCKS[aboveC.id]?.specialShape);
+              const venCtx = this.resolveVenezianaContext(wx, y, wz, rot, topHalf);
+              if (!venCtx) continue;
+              if (venCtx.side === 'center') {
                 chunkVenezianas.push({
                   key: this.blockKey(wx, y, wz),
                   x: wx,
                   y,
                   z: wz,
                   rot,
-                  alignment,
-                  isFullWall,
+                  alignment: venCtx.alignment,
+                  isFullWall: venCtx.isFullWall,
                   leftOpen: false,
                   rightOpen: false,
                 });
@@ -2504,6 +2710,12 @@ export class VoxelWorld {
             } else {
               emitSculptedShapeMesh(targetBuf, wx, y, wz, shape, rot, faces, woodFaces, def.emissive, faceOverrides);
             }
+            if (shape === BlockShape.WALL_CENTER || shape === BlockShape.WALL_EDGE || shape === BlockShape.BONECA) {
+              const venExts = this.getWallVenezianaExtensions(wx, y, wz);
+              for (const b of venExts) {
+                emitSubBox(targetBuf, wx, y, wz, 0, b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ, faces, def.emissive, 1.0, faceOverrides);
+              }
+            }
             continue;
           }
 
@@ -2614,6 +2826,18 @@ export class VoxelWorld {
                 baseVertex + 3,
                 baseVertex + 2
               );
+            }
+          }
+          const fullVenExts = this.getWallVenezianaExtensions(wx, y, wz);
+          if (fullVenExts.length > 0) {
+            const extFaces: BoxFaceUVs = {
+              top: getTileUVBounds(def.faces.top),
+              bottom: getTileUVBounds(def.faces.bottom),
+              front: getTileUVBounds(def.faces.front ?? def.faces.side),
+              side: getTileUVBounds(def.faces.side),
+            };
+            for (const b of fullVenExts) {
+              emitSubBox(targetBuf, wx, y, wz, 0, b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ, extFaces, def.emissive, 1.0, faceOverrides);
             }
           }
         }
@@ -2750,6 +2974,171 @@ export class VoxelWorld {
       }
     }
     return lamps;
+  }
+
+  private resolveVenezianaContext(
+    wx: number,
+    wy: number,
+    wz: number,
+    rot: BlockRotation,
+    topHalf: boolean
+  ): {
+    side: 'center' | 'left' | 'right';
+    cx: number;
+    cz: number;
+    alignment: WallAlignment;
+    isFullWall: boolean;
+  } | null {
+    const [dxL, , dzL] = rotateLocalDir(-1, 0, 0, rot);
+    const sdx = Math.round(dxL);
+    const sdz = Math.round(dzL);
+    let side: 'center' | 'left' | 'right' = 'center';
+    let cx = wx;
+    let cz = wz;
+
+    if (topHalf) {
+      const checkCenter = (tx: number, tz: number) => {
+        if (this.getBlock(tx, wy, tz) !== BlockId.VENEZIANA_WINDOW_3) return false;
+        const m = unpackMeta(this.getBlockMeta(tx, wy, tz));
+        return !m.topHalf && m.rot === rot;
+      };
+      if (checkCenter(wx - sdx, wz - sdz)) {
+        // Current voxel is at (cx + sdx, wy, cz + sdz) -> local -X (left wing)
+        side = 'left';
+        cx = wx - sdx;
+        cz = wz - sdz;
+      } else if (checkCenter(wx + sdx, wz + sdz)) {
+        // Current voxel is at (cx - sdx, wy, cz - sdz) -> local +X (right wing)
+        side = 'right';
+        cx = wx + sdx;
+        cz = wz + sdz;
+      } else {
+        return null;
+      }
+    }
+
+    const alignment = this.getWallAlignmentForOpening(cx, wy, cz, rot, false, false);
+    const outerL = this.getBlockState(cx + sdx * 2, wy, cz + sdz * 2);
+    const outerR = this.getBlockState(cx - sdx * 2, wy, cz - sdz * 2);
+    const aboveC = wy + 1 < WORLD_SIZE_Y ? this.getBlockState(cx, wy + 1, cz) : null;
+    const belowC = wy > 0 ? this.getBlockState(cx, wy - 1, cz) : null;
+    const isThinWall = (st: { id: BlockIdType; shape: BlockShapeType }) =>
+      st.id !== BlockId.AIR &&
+      (st.shape === BlockShape.WALL_EDGE || st.shape === BlockShape.WALL_CENTER || st.shape === BlockShape.BONECA);
+    const isOpaqueFull = (st: { id: BlockIdType; shape: BlockShapeType } | null) =>
+      Boolean(st && st.id !== BlockId.AIR && st.shape === BlockShape.FULL && !BLOCKS[st.id]?.specialShape && !BLOCKS[st.id]?.transparent);
+    const hasThinSide = isThinWall(outerL) || isThinWall(outerR);
+    // Treat as full-thickness wall if either side wall is full-block, OR (no thin side walls and lintel/sill is full-block)
+    const isFullWall =
+      isOpaqueFull(outerL) ||
+      isOpaqueFull(outerR) ||
+      (!hasThinSide && (isOpaqueFull(aboveC) || isOpaqueFull(belowC)));
+
+    return { side, cx, cz, alignment, isFullWall };
+  }
+
+  private getWallVenezianaExtensions(wx: number, wy: number, wz: number): AABB[] {
+    if (!this.inYBounds(wy)) return [];
+    const st = this.getBlockState(wx, wy, wz);
+    if (st.id === BlockId.AIR) return [];
+    const def = BLOCKS[st.id];
+    if (!def || def.specialShape || !def.solid || def.transparent || def.interactive) return [];
+    const isWallShape =
+      st.shape === BlockShape.FULL ||
+      st.shape === BlockShape.WALL_CENTER ||
+      st.shape === BlockShape.WALL_EDGE ||
+      st.shape === BlockShape.BONECA;
+    if (!isWallShape) return [];
+
+    const out: AABB[] = [];
+    const dirs: [number, number][] = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+
+    for (const [dx, dz] of dirs) {
+      const nx = wx + dx;
+      const nz = wz + dz;
+      const nSt = this.getBlockState(nx, wy, nz);
+      if (nSt.id !== BlockId.VENEZIANA_WINDOW_3 || !nSt.topHalf) continue;
+      const venCtx = this.resolveVenezianaContext(nx, wy, nz, nSt.rot, true);
+      if (!venCtx || venCtx.side === 'center') continue;
+      // Only extend when this wall block sits strictly on the outer side of this wing facing the window center
+      if (dx !== venCtx.cx - nx || dz !== venCtx.cz - nz) continue;
+
+      const winAlign = venCtx.alignment;
+      const winFlip = nSt.rot === 2 || nSt.rot === 3;
+      const winP0 = venCtx.isFullWall ? 0.0 : winAlign === 'center' ? 0.37 : (winAlign === 'front') !== winFlip ? 0.0 : 0.76;
+      const winP1 = venCtx.isFullWall ? 1.0 : winAlign === 'center' ? 0.63 : (winAlign === 'front') !== winFlip ? 0.24 : 1.0;
+
+      // Determine wall's own perpendicular band & near edge facing the window
+      let perp0 = winP0;
+      let perp1 = winP1;
+      let nearStart = dx !== 0 ? (dx > 0 ? 1.0 : 0.0) : dz > 0 ? 1.0 : 0.0;
+
+      if (st.shape === BlockShape.FULL) {
+        perp0 = 0.0;
+        perp1 = 1.0;
+      } else if (st.shape === BlockShape.WALL_CENTER) {
+        perp0 = 0.37;
+        perp1 = 0.63;
+      } else if (st.shape === BlockShape.WALL_EDGE) {
+        if (dx !== 0) {
+          if (st.rot === 0) {
+            perp0 = 0.0;
+            perp1 = 0.24;
+          } else if (st.rot === 2) {
+            perp0 = 0.76;
+            perp1 = 1.0;
+          } else if (st.rot === 1 && dx > 0) {
+            nearStart = 0.24;
+          } else if (st.rot === 3 && dx < 0) {
+            nearStart = 0.76;
+          }
+        } else {
+          if (st.rot === 1) {
+            perp0 = 0.0;
+            perp1 = 0.24;
+          } else if (st.rot === 3) {
+            perp0 = 0.76;
+            perp1 = 1.0;
+          } else if (st.rot === 0 && dz > 0) {
+            nearStart = 0.24;
+          } else if (st.rot === 2 && dz < 0) {
+            nearStart = 0.76;
+          }
+        }
+      } else if (st.shape === BlockShape.BONECA) {
+        const bAlign = this.getWallAlignmentForOpening(wx, wy, wz, st.rot, false, false);
+        const bBoxes = getBonecaLocalBoxes(st.rot, bAlign, st.nibSide, st.nibSize);
+        if (bBoxes.length > 0) {
+          if (dx !== 0) {
+            perp0 = Math.min(...bBoxes.map((b) => b.minZ));
+            perp1 = Math.max(...bBoxes.map((b) => b.maxZ));
+            nearStart = dx > 0 ? Math.max(...bBoxes.map((b) => b.maxX)) : Math.min(...bBoxes.map((b) => b.minX));
+          } else {
+            perp0 = Math.min(...bBoxes.map((b) => b.minX));
+            perp1 = Math.max(...bBoxes.map((b) => b.maxX));
+            nearStart = dz > 0 ? Math.max(...bBoxes.map((b) => b.maxZ)) : Math.min(...bBoxes.map((b) => b.minZ));
+          }
+        }
+      }
+
+      const ext = 0.51;
+      if (dx === 1) {
+        out.push({ minX: nearStart, minY: 0, minZ: perp0, maxX: 1.0 + ext, maxY: 1, maxZ: perp1 });
+      } else if (dx === -1) {
+        out.push({ minX: -ext, minY: 0, minZ: perp0, maxX: nearStart, maxY: 1, maxZ: perp1 });
+      } else if (dz === 1) {
+        out.push({ minX: perp0, minY: 0, minZ: nearStart, maxX: perp1, maxY: 1, maxZ: 1.0 + ext });
+      } else if (dz === -1) {
+        out.push({ minX: perp0, minY: 0, minZ: -ext, maxX: perp1, maxY: 1, maxZ: nearStart });
+      }
+    }
+
+    return out;
   }
 
   public getVenezianaWindowStates(): VenezianaWindowState[] {

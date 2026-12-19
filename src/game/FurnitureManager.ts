@@ -76,6 +76,39 @@ import {
   StaticSubMeshHandle,
   WHITE_CHAIR_ID,
 } from './graniteDiningSet';
+import {
+  attachCornerInteractiveParts,
+  buildCornerCarcassMesh,
+  buildCornerTemplateMesh,
+  getCornerScale,
+  MICROWAVE_CORNER_IDS,
+  MicrowaveCornerHandle,
+  renderCornerPreviewDataUrl,
+} from './microwaveCornerSet';
+import {
+  attachLaundryInteractiveParts,
+  buildLaundryCarcassMesh,
+  buildLaundryTemplateMesh,
+  LAUNDRY_CORNER_IDS,
+  LaundryCornerHandle,
+  renderLaundryPreviewDataUrl,
+} from './laundryCornerSet';
+import {
+  attachParrotCageParts,
+  buildParrotCageCarcassMesh,
+  buildParrotCageTemplateMesh,
+  PARROT_CAGE_IDS,
+  ParrotCageHandle,
+  renderParrotCagePreviewDataUrl,
+} from './parrotCageSet';
+import {
+  attachGraniteFruteiraParts,
+  buildGraniteFruteiraCarcassMesh,
+  buildGraniteFruteiraTemplateMesh,
+  GRANITE_FRUTEIRA_IDS,
+  GraniteFruteiraHandle,
+  renderGraniteFruteiraPreviewDataUrl,
+} from './graniteFruteiraSet';
 import { AABB } from './shapes';
 
 export interface FurnitureTemplate {
@@ -113,6 +146,10 @@ interface ActiveFurnitureInstance {
   stoveRig?: StoveInteractiveHandle;
   pcRig?: PcInteractiveHandle;
   staticRig?: StaticSubMeshHandle;
+  cornerRig?: MicrowaveCornerHandle;
+  laundryRig?: LaundryCornerHandle;
+  parrotRig?: ParrotCageHandle;
+  fruteiraRig?: GraniteFruteiraHandle;
 }
 
 function linearToSrgbChannel(c: number): number {
@@ -350,6 +387,11 @@ export class FurnitureManager {
   private pcCarcassMesh: Mesh | null = null;
   private graniteTableCarcassMesh: Mesh | null = null;
   private whiteChairCarcassMesh: Mesh | null = null;
+  private cornerCarcassMeshes = new Map<string, Mesh>();
+  private laundryCarcassMeshes = new Map<string, Mesh>();
+  private parrotCarcassMesh: Mesh | null = null;
+  private fruteiraCarcassMesh: Mesh | null = null;
+  private onCornerEventCallback?: (msg: string) => void;
   private onReadyCallback?: (previews: Record<string, string>) => void;
 
   constructor(scene: Scene, onReady?: (previews: Record<string, string>) => void) {
@@ -385,6 +427,10 @@ export class FurnitureManager {
 
   public isLoaded(): boolean {
     return this.loaded;
+  }
+
+  public setCornerEventCallback(cb: (msg: string) => void): void {
+    this.onCornerEventCallback = cb;
   }
 
   public setTimeOfDayLighting(tod: 'day' | 'sunset' | 'night'): void {
@@ -670,6 +716,90 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (MICROWAVE_CORNER_IDS.has(def.id)) {
+          const fullMesh = buildCornerTemplateMesh(def.id, this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildCornerCarcassMesh(def.id, this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.cornerCarcassMeshes.set(def.id, carcass);
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderCornerPreviewDataUrl(def.id);
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (LAUNDRY_CORNER_IDS.has(def.id)) {
+          const fullMesh = buildLaundryTemplateMesh(def.id, this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildLaundryCarcassMesh(def.id, this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.laundryCarcassMeshes.set(def.id, carcass);
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderLaundryPreviewDataUrl(def.id);
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (PARROT_CAGE_IDS.has(def.id)) {
+          const fullMesh = buildParrotCageTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildParrotCageCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.parrotCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderParrotCagePreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (GRANITE_FRUTEIRA_IDS.has(def.id)) {
+          const fullMesh = buildGraniteFruteiraTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildGraniteFruteiraCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.fruteiraCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderGraniteFruteiraPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -729,6 +859,10 @@ export class FurnitureManager {
       inst.stoveRig?.dispose();
       inst.pcRig?.dispose();
       inst.staticRig?.dispose();
+      inst.cornerRig?.dispose();
+      inst.laundryRig?.dispose();
+      inst.parrotRig?.dispose();
+      inst.fruteiraRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -808,6 +942,10 @@ export class FurnitureManager {
     let stoveRig: StoveInteractiveHandle | undefined;
     let pcRig: PcInteractiveHandle | undefined;
     let staticRig: StaticSubMeshHandle | undefined;
+    let cornerRig: MicrowaveCornerHandle | undefined;
+    let laundryRig: LaundryCornerHandle | undefined;
+    let parrotRig: ParrotCageHandle | undefined;
+    let fruteiraRig: GraniteFruteiraHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -871,6 +1009,66 @@ export class FurnitureManager {
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
       staticRig = attachWhiteChairParts(cloned, this.scene, item.uid, item.furnitureId);
       mesh = cloned;
+    } else if (MICROWAVE_CORNER_IDS.has(item.furnitureId)) {
+      const baseCarcass = this.cornerCarcassMeshes.get(item.furnitureId);
+      if (!baseCarcass) return null;
+      const cloned = baseCarcass.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.scaling.setAll(getCornerScale(item.furnitureId));
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      cornerRig = attachCornerInteractiveParts(
+        item.furnitureId,
+        cloned,
+        this.scene,
+        this.material,
+        item.uid,
+        (msg) => this.onCornerEventCallback?.(msg)
+      );
+      mesh = cloned;
+    } else if (LAUNDRY_CORNER_IDS.has(item.furnitureId)) {
+      const baseCarcass = this.laundryCarcassMeshes.get(item.furnitureId);
+      if (!baseCarcass) return null;
+      const cloned = baseCarcass.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      laundryRig = attachLaundryInteractiveParts(
+        item.furnitureId,
+        cloned,
+        this.scene,
+        this.material,
+        item.uid
+      );
+      mesh = cloned;
+    } else if (PARROT_CAGE_IDS.has(item.furnitureId)) {
+      if (!this.parrotCarcassMesh) return null;
+      const cloned = this.parrotCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = false;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      parrotRig = attachParrotCageParts(cloned, this.scene, this.material, item.uid);
+      mesh = cloned;
+    } else if (GRANITE_FRUTEIRA_IDS.has(item.furnitureId)) {
+      if (!this.fruteiraCarcassMesh) return null;
+      const cloned = this.fruteiraCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      fruteiraRig = attachGraniteFruteiraParts(cloned, this.scene, this.material, item.uid);
+      mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -921,6 +1119,10 @@ export class FurnitureManager {
       stoveRig,
       pcRig,
       staticRig,
+      cornerRig,
+      laundryRig,
+      parrotRig,
+      fruteiraRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1041,6 +1243,42 @@ export class FurnitureManager {
     return null;
   }
 
+  public interactCornerPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<MicrowaveCornerHandle['interact']> {
+    const inst = this.instances.get(uid);
+    if (!inst?.cornerRig) return null;
+    return inst.cornerRig.interact(partKey);
+  }
+
+  public interactLaundryPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<LaundryCornerHandle['interact']> {
+    const inst = this.instances.get(uid);
+    if (!inst?.laundryRig) return null;
+    return inst.laundryRig.interact(partKey);
+  }
+
+  public interactParrotCagePart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<ParrotCageHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.parrotRig) return null;
+    return inst.parrotRig.interact(partKey);
+  }
+
+  public interactFruteiraPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<GraniteFruteiraHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.fruteiraRig) return null;
+    return inst.fruteiraRig.interact(partKey);
+  }
+
   public updateAnimations(dt: number): void {
     const speed = Math.min(1, dt * 8.5);
     for (const inst of this.instances.values()) {
@@ -1138,6 +1376,11 @@ export class FurnitureManager {
         pc.rgbLeftMat.emissiveColor = hueToColor(pc.rgbPhase);
         pc.rgbRightMat.emissiveColor = hueToColor(pc.rgbPhase + 0.48);
       }
+
+      inst.cornerRig?.update(dt);
+      inst.laundryRig?.update(dt);
+      inst.parrotRig?.update(dt);
+      inst.fruteiraRig?.update(dt);
     }
   }
 
@@ -1715,6 +1958,10 @@ export class FurnitureManager {
     inst.stoveRig?.dispose();
     inst.pcRig?.dispose();
     inst.staticRig?.dispose();
+    inst.cornerRig?.dispose();
+    inst.laundryRig?.dispose();
+    inst.parrotRig?.dispose();
+    inst.fruteiraRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -1897,6 +2144,18 @@ export class FurnitureManager {
     this.stoveCarcassMesh = null;
     this.pcCarcassMesh?.dispose();
     this.pcCarcassMesh = null;
+    this.graniteTableCarcassMesh?.dispose();
+    this.graniteTableCarcassMesh = null;
+    this.whiteChairCarcassMesh?.dispose();
+    this.whiteChairCarcassMesh = null;
+    for (const cm of this.cornerCarcassMeshes.values()) cm.dispose();
+    this.cornerCarcassMeshes.clear();
+    for (const lm of this.laundryCarcassMeshes.values()) lm.dispose();
+    this.laundryCarcassMeshes.clear();
+    this.parrotCarcassMesh?.dispose();
+    this.parrotCarcassMesh = null;
+    this.fruteiraCarcassMesh?.dispose();
+    this.fruteiraCarcassMesh = null;
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();

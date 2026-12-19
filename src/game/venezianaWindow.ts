@@ -75,7 +75,7 @@ function createStippledGlassTexture(scene: Scene, name: string, warmBright: bool
   return tex;
 }
 
-/** Builds a single 0.96m-wide gray metal louvered shutter leaf centered at local X in [0..leafW] or [-leafW..0] */
+/** Builds a single gray metal louvered shutter leaf centered at local X in [0..leafW] or [-leafW..0] */
 function buildLouverLeaf(
   namePrefix: string,
   scene: Scene,
@@ -92,8 +92,8 @@ function buildLouverLeaf(
   disposables: Array<{ dispose: () => void }>
 ): void {
   const depth = 0.044;
-  const stileW = 0.072;
-  const railH = 0.068;
+  const stileW = 0.056;
+  const railH = 0.058;
   const cx = dirSign * leafW * 0.5;
   const halfH = leafH * 0.5;
 
@@ -267,11 +267,14 @@ export class VenezianaWindowManager {
     );
     root.rotation.set(0, yaw, 0);
 
-    // Total 3-block span: slightly wider than 3.00m (3.03m) × 1.02m so walls seal seamlessly with ZERO gap!
-    const totalW = 3.03;
+    // Standardized 2.00m window centered inside the 3-block span:
+    // 0.50m (left block inner half) + 1.00m (middle block) + 0.50m (right block inner half)
+    // Outer 0.50m of left & right blocks are filled by masonry bonecas in world.ts.
+    // Slightly wider (2.04m × 1.02m) so casing overlaps 2cm into both bonecas with ZERO seam!
+    const totalW = 2.04;
     const totalH = 1.02;
-    const sleeveD = st.isFullWall ? 1.02 : 0.27;
-    const frameThick = 0.048;
+    const sleeveD = st.isFullWall ? 1.02 : st.alignment === 'center' ? 0.28 : 0.26;
+    const frameThick = 0.046;
 
     const mkBox = (n: string, w: number, h: number, d: number, x: number, y: number, z: number, mat: StandardMaterial) => {
       const m = MeshBuilder.CreateBox(n, { width: w, height: h, depth: d }, this.scene);
@@ -283,7 +286,7 @@ export class VenezianaWindowManager {
       return m;
     };
 
-    // Outer perimeter steel casing wrapping wall thickness cleanly (ZERO crack!)
+    // Outer perimeter steel casing wrapping wall/boneca thickness cleanly (ZERO crack!)
     mkBox(`ven_top_${st.key}`, totalW, frameThick, sleeveD, 0, totalH * 0.5 - frameThick * 0.5, 0, this.trimMat);
     mkBox(`ven_bot_${st.key}`, totalW, frameThick, sleeveD, 0, -totalH * 0.5 + frameThick * 0.5, 0, this.trimMat);
     mkBox(`ven_lft_${st.key}`, frameThick, totalH, sleeveD, -totalW * 0.5 + frameThick * 0.5, 0, 0, this.trimMat);
@@ -291,21 +294,21 @@ export class VenezianaWindowManager {
 
     // Horizontal transom divider bar (separating upper fixed amber/bronze glass from lower 3 louvered leaves!)
     const transomY = 0.255;
-    mkBox(`ven_transom_${st.key}`, totalW - frameThick * 2, 0.036, Math.min(0.14, sleeveD), 0, transomY, 0, this.frameMat);
+    mkBox(`ven_transom_${st.key}`, totalW - frameThick * 2, 0.034, Math.min(0.14, sleeveD), 0, transomY, 0, this.frameMat);
 
-    // Two vertical mullions dividing the 3-block window into 3 equal bays (left, fixed middle, right!)
-    const bayW = (totalW - frameThick * 2) / 3; // ~0.978m
+    // Two vertical mullions dividing the standardized 2.00m window into 3 equal bays (left, fixed middle, right!)
+    const bayW = (totalW - frameThick * 2) / 3; // ~0.643m
     [-bayW * 0.5, bayW * 0.5].forEach((mx, i) => {
-      mkBox(`ven_mull_${st.key}_${i}`, 0.032, totalH - frameThick * 2, Math.min(0.11, sleeveD), mx, 0, 0, this.frameMat);
+      mkBox(`ven_mull_${st.key}_${i}`, 0.028, totalH - frameThick * 2, Math.min(0.11, sleeveD), mx, 0, 0, this.frameMat);
     });
 
     // Upper Fixed Transom Glass Panes (3 panes matching photo: warm golden amber left + bronze center/right!)
     const glassH = totalH * 0.5 - frameThick - transomY - 0.014;
-    const glassY = transomY + 0.018 + glassH * 0.5;
+    const glassY = transomY + 0.017 + glassH * 0.5;
     [-bayW, 0, bayW].forEach((gx, idx) => {
       const pane = mkBox(
         `ven_glass_${st.key}_${idx}`,
-        bayW - 0.028,
+        bayW - 0.024,
         glassH,
         0.018,
         gx,
@@ -317,14 +320,14 @@ export class VenezianaWindowManager {
     });
 
     // Lower 3 Louvered Shutter Leaves
-    const leafH = transomY - 0.018 - (-totalH * 0.5 + frameThick);
+    const leafH = transomY - 0.017 - (-totalH * 0.5 + frameThick);
     const leafCenterY = -totalH * 0.5 + frameThick + leafH * 0.5;
-    const leafW = bayW - 0.026;
+    const leafW = bayW - 0.024;
 
     // 1. LEFT LEAF (OPENS outward, hinged on far-left outer jamb!)
     const leftPivot = new TransformNode(`ven_lp_${st.key}`, this.scene);
     leftPivot.parent = root;
-    leftPivot.position.set(-bayW * 1.5 + 0.013, leafCenterY, 0);
+    leftPivot.position.set(-bayW * 1.5 + 0.012, leafCenterY, 0);
     buildLouverLeaf(
       `ven_lf_${st.key}`,
       this.scene,
@@ -364,7 +367,7 @@ export class VenezianaWindowManager {
     // 3. RIGHT LEAF (OPENS outward, hinged on far-right outer jamb!)
     const rightPivot = new TransformNode(`ven_rp_${st.key}`, this.scene);
     rightPivot.parent = root;
-    rightPivot.position.set(bayW * 1.5 - 0.013, leafCenterY, 0);
+    rightPivot.position.set(bayW * 1.5 - 0.012, leafCenterY, 0);
     buildLouverLeaf(
       `ven_rf_${st.key}`,
       this.scene,
@@ -436,7 +439,7 @@ export class VenezianaWindowManager {
   }
 }
 
-/** Crisp 2D catalog preview thumbnail of the 3-leaf gray louvered window */
+/** Crisp 2D catalog preview thumbnail of the 2m gray louvered window framed by 0.5m bonecas in a 3-block span */
 export function renderVenezianaBlockPreviewDataUrl(): string {
   const c = document.createElement('canvas');
   c.width = 96;
@@ -444,46 +447,55 @@ export function renderVenezianaBlockPreviewDataUrl(): string {
   const ctx = c.getContext('2d');
   if (!ctx) return '';
 
-  // Subtle wall backdrop
-  ctx.fillStyle = '#e6dec0';
+  // Clean open sky/background on outer halves where player places wall or boneca
+  ctx.fillStyle = '#1e293b';
   ctx.fillRect(0, 0, 96, 96);
 
-  // Outer gray steel frame (3 blocks wide!)
+  // Subtle dashed guide lines showing the 3-block span around the 2m window
+  ctx.save();
+  ctx.strokeStyle = 'rgba(148,163,184,0.45)';
+  ctx.setLineDash([3, 3]);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(2.5, 24.5, 13.5, 47);
+  ctx.strokeRect(80, 24.5, 13.5, 47);
+  ctx.restore();
+
+  // Outer gray steel frame (2 blocks wide centered in the 3-block span)
   ctx.fillStyle = '#7c848d';
-  ctx.fillRect(4, 22, 88, 52);
+  ctx.fillRect(16, 24, 64, 48);
 
   // 3 Upper stippled amber/bronze transom glass panes
   ctx.fillStyle = '#b4741a';
-  ctx.fillRect(8, 26, 25, 11);
+  ctx.fillRect(19, 27, 18, 10);
   ctx.fillStyle = '#3d2c20';
-  ctx.fillRect(35.5, 26, 25, 11);
-  ctx.fillRect(63, 26, 25, 11);
+  ctx.fillRect(39, 27, 18, 10);
+  ctx.fillRect(59, 27, 18, 10);
 
   // 3 Lower gray louvered shutter leaves
-  [8, 35.5, 63].forEach((lx, idx) => {
+  [19, 39, 59].forEach((lx, idx) => {
     ctx.fillStyle = '#9aa2aa';
-    ctx.fillRect(lx, 40, 25, 30);
+    ctx.fillRect(lx, 39, 18, 30);
     // Horizontal louver slats
     ctx.fillStyle = '#626a73';
-    for (let y = 44; y < 68; y += 3) {
-      ctx.fillRect(lx + 3, y, 19, 1.5);
+    for (let y = 43; y < 67; y += 3) {
+      ctx.fillRect(lx + 2.5, y, 13, 1.5);
     }
     // Silver bolt latches on left & right leaves
     if (idx === 0) {
       ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(lx + 21, 53, 4, 3);
+      ctx.fillRect(lx + 14.5, 52, 3.5, 3);
     } else if (idx === 2) {
       ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(lx, 53, 4, 3);
+      ctx.fillRect(lx, 52, 3.5, 3);
     }
   });
 
-  // Badge "3 BLOCOS"
+  // Badge "2M"
   ctx.fillStyle = 'rgba(15,23,42,0.85)';
-  ctx.fillRect(4, 4, 52, 13);
+  ctx.fillRect(4, 4, 30, 13);
   ctx.fillStyle = '#e2e8f0';
   ctx.font = 'bold 8.5px sans-serif';
-  ctx.fillText('3 BLOCOS', 7, 13);
+  ctx.fillText('2M', 10, 13);
 
   return c.toDataURL('image/png');
 }

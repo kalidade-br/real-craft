@@ -32,6 +32,10 @@ import { FURNITURE_BY_ID, FurnitureSaveData, TV_CHANNELS, TvLedMode } from './fu
 import { FurnitureManager, FurnitureRaycastHit } from './FurnitureManager';
 import { computeHomographyMatrix3d } from './homography';
 import { NOTE_NAMES } from './interactions';
+import { LAUNDRY_CORNER_IDS } from './laundryCornerSet';
+import { MICROWAVE_CORNER_IDS } from './microwaveCornerSet';
+import { GRANITE_FRUTEIRA_IDS } from './graniteFruteiraSet';
+import { PARROT_CAGE_IDS } from './parrotCageSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
   AABB,
@@ -571,6 +575,10 @@ export class VoxelEngine {
     this.furnitureManager = new FurnitureManager(this.scene, (previews) => {
       this.callbacks.onFurnitureReady?.(previews, this.furnitureManager.getAllSizes());
     });
+    this.furnitureManager.setCornerEventCallback((msg) => {
+      soundManager.playMicrowaveDing();
+      this.callbacks.onToast?.(msg);
+    });
     void this.furnitureManager.loadAsync();
     this.venezianaManager = new VenezianaWindowManager(this.scene);
     this.venezianaManager.sync(this.world.getVenezianaWindowStates());
@@ -815,6 +823,14 @@ export class VoxelEngine {
 
   public setFillSpaceMode(enabled: boolean): void {
     this.fillSpaceMode = enabled;
+  }
+
+  public alignFillPieces(): number {
+    const count = this.world.alignAllFillPieces();
+    if (count > 0) {
+      this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+    }
+    return count;
   }
 
   public setPaintColor(hex: string): void {
@@ -2501,6 +2517,53 @@ export class VoxelEngine {
         soundManager.playSelect();
       }
       this.focusPc(hit.uid, !wasOn);
+    } else if (MICROWAVE_CORNER_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactCornerPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'door') soundManager.playChestOpen(Boolean(res.flag));
+        else if (res.sound === 'drawer') soundManager.playSelect();
+        else if (res.sound === 'beep') soundManager.playApplianceBeep();
+        else if (res.sound === 'coffee') soundManager.playCoffeeBrew(Boolean(res.flag));
+        else if (res.sound === 'roll') soundManager.playCasterRoll();
+        else if (res.sound === 'fabric') soundManager.playFabricSway();
+        else if (res.sound === 'spark') soundManager.playGasSpark(Boolean(res.flag));
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (LAUNDRY_CORNER_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactLaundryPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'washer') soundManager.playWasherStart(Boolean(res.flag));
+        else if (res.sound === 'lid') soundManager.playChestOpen(Boolean(res.flag));
+        else if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
+        else if (res.sound === 'tool') soundManager.playToolClink();
+        else if (res.sound === 'knob') soundManager.playApplianceBeep();
+        else soundManager.playFabricSway();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (PARROT_CAGE_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactParrotCagePart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'squawk') soundManager.playParrotSquawk(0.9);
+        else if (res.sound === 'whistle') soundManager.playParrotWhistle(0.9);
+        else if (res.sound === 'talk') soundManager.playParrotTalk(0.95);
+        else if (res.sound === 'flutter') soundManager.playParrotFlutter(0.9);
+        else if (res.sound === 'peck') soundManager.playParrotPeck(0.9);
+        else if (res.sound === 'door') soundManager.playCageDoor(Boolean(res.flag));
+        else if (res.sound === 'water') soundManager.playWaterPour();
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (GRANITE_FRUTEIRA_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactFruteiraPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'crinkle') soundManager.playPlasticCrinkle();
+        else if (res.sound === 'drawer') soundManager.playFabricSway();
+        else if (res.sound === 'bottle') soundManager.playHollowBottle();
+        else if (res.sound === 'snap') soundManager.playPlasticSnap(true);
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
     } else if (def.interactiveKind === 'appliance') {
       soundManager.playApplianceBeep();
       const applianceMsg: Record<string, string> = {
@@ -3490,7 +3553,74 @@ export class VoxelEngine {
     return [s0, s1];
   }
 
+  private snapIntervalToWallOrGrid(
+    tx: number,
+    ty: number,
+    tz: number,
+    axis: 'x' | 'z',
+    minBound: number,
+    maxBound: number,
+    cursorPos: number,
+    desiredSize: number,
+    canonicalBands: [number, number][]
+  ): [number, number] {
+    const snap3 = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
+    const avail = maxBound - minBound;
+    if (avail <= desiredSize + 0.01) {
+      return [snap3(minBound), snap3(maxBound)];
+    }
+
+    const fitsInPocket = (a: number, b: number) =>
+      a >= minBound - 0.015 && b <= maxBound + 0.015 && b - a >= 0.03;
+
+    // 1. Strongly prefer real adjacent wall/boneca/opening planes in the same or neighboring voxels
+    const neighborBands = this.world.getAlignedBandsAt(tx, ty, tz, axis);
+    let bestNeighbor: [number, number] | null = null;
+    let bestDist = Infinity;
+    for (const [b0, b1] of neighborBands) {
+      if (!fitsInPocket(b0, b1)) continue;
+      const mid = (b0 + b1) * 0.5;
+      const d = Math.abs(cursorPos - mid);
+      if (d < bestDist) {
+        bestDist = d;
+        bestNeighbor = [b0, b1];
+      }
+    }
+    if (bestNeighbor) {
+      return [
+        snap3(Math.max(minBound, bestNeighbor[0])),
+        snap3(Math.min(maxBound, bestNeighbor[1])),
+      ];
+    }
+
+    // 2. Otherwise snap strictly to the closest canonical voxel grid band (never raw mouse float!)
+    let bestCanon: [number, number] | null = null;
+    bestDist = Infinity;
+    for (const [b0, b1] of canonicalBands) {
+      if (!fitsInPocket(b0, b1)) continue;
+      const mid = (b0 + b1) * 0.5;
+      const d = Math.abs(cursorPos - mid);
+      if (d < bestDist) {
+        bestDist = d;
+        bestCanon = [b0, b1];
+      }
+    }
+    if (bestCanon) {
+      return [
+        snap3(Math.max(minBound, bestCanon[0])),
+        snap3(Math.min(maxBound, bestCanon[1])),
+      ];
+    }
+
+    // 3. Fallback: snap cleanly flush to pocket center/edge on 1/8 voxel increments
+    const snapped = this.fitIntervalAround(minBound, maxBound, Math.round(cursorPos * 8) / 8, desiredSize);
+    return [snap3(snapped[0]), snap3(snapped[1])];
+  }
+
   private fitShapeInFreePocket(
+    tx: number,
+    ty: number,
+    tz: number,
     free: AABB,
     shape: BlockShapeType,
     rot: BlockRotation,
@@ -3499,63 +3629,93 @@ export class VoxelEngine {
     px: number,
     pz: number
   ): AABB | null {
+    const snap3 = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
     const fx = free.maxX - free.minX;
     const fy = free.maxY - free.minY;
     const fz = free.maxZ - free.minZ;
     if (fx < 0.03 || fy < 0.03 || fz < 0.03) return null;
 
+    const cleanBox = (b: AABB): AABB => ({
+      minX: snap3(b.minX),
+      minY: snap3(b.minY),
+      minZ: snap3(b.minZ),
+      maxX: snap3(b.maxX),
+      maxY: snap3(b.maxY),
+      maxZ: snap3(b.maxZ),
+    });
+
+    const wallBands: [number, number][] = [
+      [0.0, 0.24],
+      [0.37, 0.63],
+      [0.76, 1.0],
+    ];
+    const pillarBands: [number, number][] = [
+      [0.28, 0.72],
+      [0.0, 0.44],
+      [0.56, 1.0],
+    ];
+    const beamBands: [number, number][] = [
+      [0.30, 0.70],
+      [0.0, 0.40],
+      [0.60, 1.0],
+    ];
+
     if (shape === BlockShape.FULL) {
-      return { ...free };
+      return cleanBox(free);
     }
 
     if (shape === BlockShape.SLAB_BOTTOM) {
       const maxY = free.minY < 0.45 ? Math.min(free.maxY, 0.5) : free.minY + fy * 0.5;
-      return { ...free, maxY: maxY - free.minY >= 0.03 ? maxY : free.maxY };
+      return cleanBox({ ...free, maxY: maxY - free.minY >= 0.03 ? maxY : free.maxY });
     }
 
     if (shape === BlockShape.SLAB_TOP) {
       const minY = free.maxY > 0.55 ? Math.max(free.minY, 0.5) : free.maxY - fy * 0.5;
-      return { ...free, minY: free.maxY - minY >= 0.03 ? minY : free.minY };
+      return cleanBox({ ...free, minY: free.maxY - minY >= 0.03 ? minY : free.minY });
     }
 
     if (shape === BlockShape.PILLAR) {
-      const [minX, maxX] = this.fitIntervalAround(free.minX, free.maxX, px, 0.44);
-      const [minZ, maxZ] = this.fitIntervalAround(free.minZ, free.maxZ, pz, 0.44);
-      return { minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ };
+      const [minX, maxX] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'x', free.minX, free.maxX, px, 0.44, pillarBands);
+      const [minZ, maxZ] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'z', free.minZ, free.maxZ, pz, 0.44, pillarBands);
+      return cleanBox({ minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ });
     }
 
     if (shape === BlockShape.BEAM) {
       const minY = free.maxY > 0.66 ? Math.max(free.minY, 0.62) : free.maxY - Math.min(fy, 0.38);
       if (rot % 2 === 0) {
-        const [minX, maxX] = this.fitIntervalAround(free.minX, free.maxX, px, 0.40);
-        return { minX, minY, minZ: free.minZ, maxX, maxY: free.maxY, maxZ: free.maxZ };
+        const [minX, maxX] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'x', free.minX, free.maxX, px, 0.40, beamBands);
+        return cleanBox({ minX, minY, minZ: free.minZ, maxX, maxY: free.maxY, maxZ: free.maxZ });
       }
-      const [minZ, maxZ] = this.fitIntervalAround(free.minZ, free.maxZ, pz, 0.40);
-      return { minX: free.minX, minY, minZ, maxX: free.maxX, maxY: free.maxY, maxZ };
+      const [minZ, maxZ] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'z', free.minZ, free.maxZ, pz, 0.40, beamBands);
+      return cleanBox({ minX: free.minX, minY, minZ, maxX: free.maxX, maxY: free.maxY, maxZ });
     }
 
     if (shape === BlockShape.WALL_EDGE) {
       const T = 0.24;
       if (rot % 2 === 0) {
-        const useBack = pz - free.minZ > free.maxZ - pz;
-        const minZ = useBack ? Math.max(free.minZ, free.maxZ - T) : free.minZ;
-        const maxZ = useBack ? free.maxZ : Math.min(free.maxZ, free.minZ + T);
-        return { minX: free.minX, minY: free.minY, minZ, maxX: free.maxX, maxY: free.maxY, maxZ };
+        const [minZ, maxZ] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'z', free.minZ, free.maxZ, pz, T, [
+          [0.0, 0.24],
+          [0.76, 1.0],
+          [0.37, 0.63],
+        ]);
+        return cleanBox({ minX: free.minX, minY: free.minY, minZ, maxX: free.maxX, maxY: free.maxY, maxZ });
       }
-      const useEast = px - free.minX > free.maxX - px;
-      const minX = useEast ? Math.max(free.minX, free.maxX - T) : free.minX;
-      const maxX = useEast ? free.maxX : Math.min(free.maxX, free.minX + T);
-      return { minX, minY: free.minY, minZ: free.minZ, maxX, maxY: free.maxY, maxZ: free.maxZ };
+      const [minX, maxX] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'x', free.minX, free.maxX, px, T, [
+        [0.0, 0.24],
+        [0.76, 1.0],
+        [0.37, 0.63],
+      ]);
+      return cleanBox({ minX, minY: free.minY, minZ: free.minZ, maxX, maxY: free.maxY, maxZ: free.maxZ });
     }
 
     if (shape === BlockShape.WALL_CENTER) {
       const T = 0.26;
       if (rot % 2 === 0) {
-        const [minZ, maxZ] = this.fitIntervalAround(free.minZ, free.maxZ, pz, T);
-        return { minX: free.minX, minY: free.minY, minZ, maxX: free.maxX, maxY: free.maxY, maxZ };
+        const [minZ, maxZ] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'z', free.minZ, free.maxZ, pz, T, wallBands);
+        return cleanBox({ minX: free.minX, minY: free.minY, minZ, maxX: free.maxX, maxY: free.maxY, maxZ });
       }
-      const [minX, maxX] = this.fitIntervalAround(free.minX, free.maxX, px, T);
-      return { minX, minY: free.minY, minZ: free.minZ, maxX, maxY: free.maxY, maxZ: free.maxZ };
+      const [minX, maxX] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'x', free.minX, free.maxX, px, T, wallBands);
+      return cleanBox({ minX, minY: free.minY, minZ: free.minZ, maxX, maxY: free.maxY, maxZ: free.maxZ });
     }
 
     if (shape === BlockShape.BONECA) {
@@ -3563,30 +3723,30 @@ export class VoxelEngine {
       const w = nibSide === 'both' ? opt.bothWidth : opt.width;
       const T = 0.26;
       if (rot % 2 === 0) {
-        const [minZ, maxZ] = this.fitIntervalAround(free.minZ, free.maxZ, pz, T);
+        const [minZ, maxZ] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'z', free.minZ, free.maxZ, pz, T, wallBands);
         const useRight = nibSide === 'right' || (nibSide !== 'left' && px - free.minX > free.maxX - px);
         const minX = useRight ? Math.max(free.minX, free.maxX - w) : free.minX;
         const maxX = useRight ? free.maxX : Math.min(free.maxX, free.minX + w);
-        return { minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ };
+        return cleanBox({ minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ });
       }
-      const [minX, maxX] = this.fitIntervalAround(free.minX, free.maxX, px, T);
+      const [minX, maxX] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'x', free.minX, free.maxX, px, T, wallBands);
       const useRight = nibSide === 'right' || (nibSide !== 'left' && pz - free.minZ > free.maxZ - pz);
       const minZ = useRight ? Math.max(free.minZ, free.maxZ - w) : free.minZ;
       const maxZ = useRight ? free.maxZ : Math.min(free.maxZ, free.minZ + w);
-      return { minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ };
+      return cleanBox({ minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ });
     }
 
     const locals = getLocalColliders(shape, rot, undefined, false, 'center', nibSide, nibSize);
     if (locals.length > 0) {
       const b = locals[0];
-      const clipped: AABB = {
+      const clipped: AABB = cleanBox({
         minX: Math.max(free.minX, b.minX),
         minY: Math.max(free.minY, b.minY),
         minZ: Math.max(free.minZ, b.minZ),
         maxX: Math.min(free.maxX, b.maxX),
         maxY: Math.min(free.maxY, b.maxY),
         maxZ: Math.min(free.maxZ, b.maxZ),
-      };
+      });
       if (
         clipped.maxX - clipped.minX >= 0.04 &&
         clipped.maxY - clipped.minY >= 0.04 &&
@@ -3734,43 +3894,52 @@ export class VoxelEngine {
         const inferredRot = this.inferWallOpeningRotation(tx, ty, tz, yawToRotation(this.yaw));
         const tryRots: BlockRotation[] = [inferredRot, ((inferredRot + 1) % 4) as BlockRotation];
         let chosenRot: BlockRotation | null = null;
+        let placeCx = tx;
+        let placeCz = tz;
         for (const r of tryRots) {
           const [dxL, , dzL] = rotateLocalDir(-1, 0, 0, r);
           const sdx = Math.round(dxL);
           const sdz = Math.round(dzL);
-          if (
-            this.world.getBlock(tx - sdx, ty, tz - sdz) === BlockId.AIR &&
-            this.world.getBlock(tx, ty, tz) === BlockId.AIR &&
-            this.world.getBlock(tx + sdx, ty, tz + sdz) === BlockId.AIR
-          ) {
-            chosenRot = r;
-            break;
+          for (const offset of [0, 1, -1]) {
+            const cx = tx + sdx * offset;
+            const cz = tz + sdz * offset;
+            if (
+              this.world.getBlock(cx - sdx, ty, cz - sdz) === BlockId.AIR &&
+              this.world.getBlock(cx, ty, cz) === BlockId.AIR &&
+              this.world.getBlock(cx + sdx, ty, cz + sdz) === BlockId.AIR
+            ) {
+              chosenRot = r;
+              placeCx = cx;
+              placeCz = cz;
+              break;
+            }
           }
+          if (chosenRot !== null) break;
         }
         if (chosenRot === null) {
           soundManager.playWireError();
-          this.callbacks.onToast?.('Quebre 3 blocos na parede e coloque no bloco do meio!');
+          this.callbacks.onToast?.('Quebre 3 blocos na parede para instalar a janela!');
           return;
         }
         const [dxL, , dzL] = rotateLocalDir(-1, 0, 0, chosenRot);
         const sdx = Math.round(dxL);
         const sdz = Math.round(dzL);
         if (
-          this.isOverlappingPlayer(tx - sdx, ty, tz - sdz, 1) ||
-          this.isOverlappingPlayer(tx, ty, tz, 1) ||
-          this.isOverlappingPlayer(tx + sdx, ty, tz + sdz, 1)
+          this.isOverlappingPlayer(placeCx - sdx, ty, placeCz - sdz, 1) ||
+          this.isOverlappingPlayer(placeCx, ty, placeCz, 1) ||
+          this.isOverlappingPlayer(placeCx + sdx, ty, placeCz + sdz, 1)
         ) {
           return;
         }
         // Center (fixed!), Left wing (topHalf=true), Right wing (topHalf=true)
-        this.world.setBlockAndUpdate(tx - sdx, ty, tz - sdz, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, chosenRot, false, true));
-        this.world.setBlockAndUpdate(tx, ty, tz, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, chosenRot, false, false));
-        this.world.setBlockAndUpdate(tx + sdx, ty, tz + sdz, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, chosenRot, false, true));
+        this.world.setBlockAndUpdate(placeCx - sdx, ty, placeCz - sdz, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, chosenRot, false, true));
+        this.world.setBlockAndUpdate(placeCx, ty, placeCz, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, chosenRot, false, false));
+        this.world.setBlockAndUpdate(placeCx + sdx, ty, placeCz + sdz, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, chosenRot, false, true));
         this.venezianaManager.sync(this.world.getVenezianaWindowStates());
         this.swingTimer = 1.0;
         soundManager.playPlace(this.selectedBlock);
         this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
-        this.callbacks.onToast?.('Janela Veneziana (3 blocos) instalada! Clique nas folhas laterais para abrir.');
+        this.callbacks.onToast?.('Janela Veneziana (2m) instalada! Complete os lados com parede ou boneca.');
         return;
       }
       if (this.isOverlappingPlayer(tx, ty, tz, 1)) return;
@@ -4108,6 +4277,9 @@ export class VoxelEngine {
       }
 
       const pieceBox = this.fitShapeInFreePocket(
+        tx,
+        ty,
+        tz,
         free,
         targetShape,
         finalRot,

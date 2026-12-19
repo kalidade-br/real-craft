@@ -979,7 +979,7 @@ export const BLOCKS: Record<BlockIdType, BlockDefinition> = {
   },
   [BlockId.VENEZIANA_WINDOW_3]: {
     id: BlockId.VENEZIANA_WINDOW_3,
-    name: 'Janela Veneziana (3 blocos)',
+    name: 'Janela Veneziana (2m / 3 bl.)',
     category: 'Arquitetura',
     breakable: true,
     solid: true,

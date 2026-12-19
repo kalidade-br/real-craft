@@ -830,6 +830,15 @@ export default function App() {
     showActionToast(next ? 'Preencher Espaço ativo — toque nos vãos para preencher' : 'Preencher Espaço desativado');
   };
 
+  const handleAlignFillPieces = () => {
+    const count = engineRef.current?.alignFillPieces() ?? 0;
+    showActionToast(
+      count > 0
+        ? `${count} preenchimento${count > 1 ? 's' : ''} organizado${count > 1 ? 's' : ''} com as paredes!`
+        : 'Todos os preenchimentos já estão alinhados!'
+    );
+  };
+
   const handleSelectNibSideMode = (mode: NibSideMode) => {
     setNibSideMode(mode);
     engineRef.current?.setNibSideMode(mode);
@@ -1515,6 +1524,7 @@ export default function App() {
                   onToggleAdjustMode={handleToggleAdjustMode}
                   fillSpaceMode={fillSpaceMode}
                   onToggleFillSpaceMode={handleToggleFillSpaceMode}
+                  onAlignFillPieces={handleAlignFillPieces}
                   nibSideMode={nibSideMode}
                   onSelectNibSideMode={handleSelectNibSideMode}
                   nibSize={nibSize}
