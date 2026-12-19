@@ -1,6 +1,7 @@
 import { FurnitureSaveData } from './furniture';
 import { PlayerSkinConfig } from './skins';
 import { VoxelSnapshot, WorldSaveData } from './world';
+import type { VehicleNetState } from './vehicles3D';
 
 export interface AccountProfile {
   id: number;
@@ -109,6 +110,7 @@ export type ServerWsMessage =
       furniture?: FurnitureSaveData;
     }
   | { type: 'world:time'; fromId: string; timeOfDay: 'day' | 'sunset' | 'night' }
+  | { type: 'vehicle:update'; fromId: string; vehicle: VehicleNetState }
   | { type: 'chat:message'; msg: ChatMessageItem }
   | { type: 'pong'; clientTs: number; serverTs: number }
   | { type: 'error'; message: string };
@@ -138,5 +140,6 @@ export type ClientWsMessage =
   | { type: 'player:skin'; displayName: string; skin: PlayerSkinConfig }
   | { type: 'world:delta'; voxels: VoxelSnapshot[]; furniture?: FurnitureSaveData }
   | { type: 'world:time'; timeOfDay: 'day' | 'sunset' | 'night' }
+  | { type: 'vehicle:update'; vehicle: VehicleNetState }
   | { type: 'chat:send'; message: string }
   | { type: 'ping'; clientTs: number };

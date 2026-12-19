@@ -8,6 +8,7 @@ import type {
 } from './multiplayerTypes';
 import type { PlayerSkinConfig } from './skins';
 import type { VoxelSnapshot } from './world';
+import type { VehicleNetState } from './vehicles3D';
 
 export interface MultiplayerClientCallbacks {
   onJoined?: (info: {
@@ -21,6 +22,7 @@ export interface MultiplayerClientCallbacks {
   onPlayersChange?: (players: RemotePlayerState[]) => void;
   onWorldDelta?: (voxels: VoxelSnapshot[], furniture?: FurnitureSaveData) => void;
   onTimeChange?: (timeOfDay: 'day' | 'sunset' | 'night') => void;
+  onVehicleUpdate?: (fromId: string, vehicle: VehicleNetState) => void;
   onChatMessage?: (msg: ChatMessageItem) => void;
   onPingChange?: (ms: number) => void;
   onStatusChange?: (status: 'connecting' | 'connected' | 'disconnected') => void;
@@ -34,6 +36,7 @@ export class MultiplayerClient {
   private token: string | undefined;
   private guestName = 'Jogador';
   private skin: PlayerSkinConfig;
+  private selfId = '';
   private callbacks: MultiplayerClientCallbacks;
   private players = new Map<string, RemotePlayerState>();
   private closedManually = false;
@@ -56,6 +59,10 @@ export class MultiplayerClient {
 
   public getPlayersSnapshot(): RemotePlayerState[] {
     return Array.from(this.players.values());
+  }
+
+  public getSelfId(): string {
+    return this.selfId;
   }
 
   public connect(
@@ -145,6 +152,7 @@ export class MultiplayerClient {
       for (const p of msg.players) {
         this.players.set(p.playerId, p);
       }
+      this.selfId = msg.selfId;
       this.callbacks.onStatusChange?.('connected');
       this.callbacks.onJoined?.({
         selfId: msg.selfId,
@@ -212,6 +220,11 @@ export class MultiplayerClient {
 
     if (msg.type === 'world:time') {
       this.callbacks.onTimeChange?.(msg.timeOfDay);
+      return;
+    }
+
+    if (msg.type === 'vehicle:update') {
+      this.callbacks.onVehicleUpdate?.(msg.fromId, msg.vehicle);
       return;
     }
 
@@ -301,6 +314,10 @@ export class MultiplayerClient {
 
   public sendTimeOfDay(timeOfDay: 'day' | 'sunset' | 'night'): void {
     this.sendRaw({ type: 'world:time', timeOfDay });
+  }
+
+  public sendVehicleUpdate(vehicle: VehicleNetState): void {
+    this.sendRaw({ type: 'vehicle:update', vehicle });
   }
 
   public sendSkinUpdate(displayName: string, skin: PlayerSkinConfig): void {

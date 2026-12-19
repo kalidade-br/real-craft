@@ -46,8 +46,8 @@ import userHouseSave from '../data/userHouseSave.json';
 
 export const CHUNK_SIZE = 16;
 export const WORLD_SIZE_Y = 48;
-export const RENDER_RADIUS = 4; // 9x9 chunks active around player
-export const UNLOAD_RADIUS = 6; // dispose meshes beyond this chunk radius
+export const RENDER_RADIUS = 5; // 11x11 chunks active around player
+export const UNLOAD_RADIUS = 7; // dispose meshes beyond this chunk radius
 export const MAX_GEN_PER_FRAME = 2; // throttle terrain generation per frame
 export const MAX_MESH_PER_FRAME = 2; // throttle mesh building per frame
 
@@ -543,8 +543,13 @@ export class VoxelWorld {
       }
     }
 
-    // 2.5. Stamp ready-made small town blueprint (roads, square, houses, shops)
-    if (startX + CHUNK_SIZE - 1 >= -24 && startX <= 23 && startZ + CHUNK_SIZE - 1 >= -24 && startZ <= 23) {
+    // 2.5. Stamp ready-made Mário Andreazza neighborhood blueprint (roads, square, houses, shops, POIs)
+    if (
+      isInTownArea(startX, startZ) ||
+      isInTownArea(startX + CHUNK_SIZE - 1, startZ) ||
+      isInTownArea(startX, startZ + CHUNK_SIZE - 1) ||
+      isInTownArea(startX + CHUNK_SIZE - 1, startZ + CHUNK_SIZE - 1)
+    ) {
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
         const wx = startX + lx;
         for (let lz = 0; lz < CHUNK_SIZE; lz++) {
@@ -6782,7 +6787,11 @@ export class VoxelWorld {
       // ignore storage errors
     }
 
-    this.ensureInitialChunksAround(0.5, 0.5);
+    // Always restore the user's original plastered house with diagonal colonial clay roof!
+    this.applySaveData(userHouseSave as unknown as WorldSaveData);
+    this.saveToStorage();
+
+    this.ensureInitialChunksAround(-11, 11);
   }
 
   private scheduleSave(): void {
@@ -6851,11 +6860,12 @@ export class VoxelWorld {
     this.pendingPlayerState = null;
 
     this.applySaveData(data);
+    this.ensureUserHousePresent();
     this.saveToStorage();
 
     const restored = this.savedPlayer as SavedPlayerState | null;
-    const spawnX = restored?.x ?? 0.5;
-    const spawnZ = restored?.z ?? 0.5;
+    const spawnX = restored?.x ?? -11;
+    const spawnZ = restored?.z ?? 11;
     this.ensureInitialChunksAround(spawnX, spawnZ);
   }
 
@@ -6948,12 +6958,86 @@ export class VoxelWorld {
     }
   }
 
+  private ensureUserHousePresent(): void {
+    const houseData = userHouseSave as unknown as WorldSaveData;
+    const houseDeltas = houseData.deltas ?? {};
+    let existingInHouse = 0;
+    for (const bKey of Object.keys(houseDeltas)) {
+      if (this.deltas.has(bKey)) existingInHouse++;
+    }
+    // If the user's house footprint (1,101 blocks) was lost after a previous reset or blank online world, restore it!
+    if (existingInHouse < 200) {
+      if (houseData.deltas) {
+        for (const [bKey, val] of Object.entries(houseData.deltas)) {
+          if (typeof val !== 'number' || !Number.isFinite(val)) continue;
+          if (!this.deltas.has(bKey)) {
+            this.deltas.set(bKey, val as BlockIdType);
+            const [wxStr, , wzStr] = bKey.split(',');
+            const cx = Math.floor(Number(wxStr) / CHUNK_SIZE);
+            const cz = Math.floor(Number(wzStr) / CHUNK_SIZE);
+            const cKey = this.chunkKey(cx, cz);
+            const list = this.chunkDeltaIndex.get(cKey) ?? [];
+            list.push(bKey);
+            this.chunkDeltaIndex.set(cKey, list);
+          }
+        }
+      }
+      if (houseData.metaDeltas) {
+        for (const [bKey, val] of Object.entries(houseData.metaDeltas)) {
+          if (typeof val !== 'number' || val === 0 || !Number.isFinite(val)) continue;
+          if (!this.metaDeltas.has(bKey)) {
+            this.metaDeltas.set(bKey, val);
+            const [wxStr, , wzStr] = bKey.split(',');
+            const cx = Math.floor(Number(wxStr) / CHUNK_SIZE);
+            const cz = Math.floor(Number(wzStr) / CHUNK_SIZE);
+            const cKey = this.chunkKey(cx, cz);
+            const list = this.chunkMetaIndex.get(cKey) ?? [];
+            list.push(bKey);
+            this.chunkMetaIndex.set(cKey, list);
+          }
+        }
+      }
+      if (houseData.faceFinishes) {
+        for (const [bKey, val] of Object.entries(houseData.faceFinishes)) {
+          if (val && typeof val === 'object' && !this.faceFinishes.has(bKey)) {
+            this.faceFinishes.set(bKey, val);
+          }
+        }
+      }
+      if (houseData.fillPieces) {
+        for (const [bKey, val] of Object.entries(houseData.fillPieces)) {
+          if (Array.isArray(val) && val.length > 0 && !this.fillPieces.has(bKey)) {
+            this.fillPieces.set(bKey, val);
+          }
+        }
+      }
+      if (houseData.underCeramics) {
+        for (const [bKey, val] of Object.entries(houseData.underCeramics)) {
+          if (
+            typeof val === 'number' &&
+            BLOCKS[val as BlockIdType]?.specialShape === 'ceramic' &&
+            !this.underCeramics.has(bKey)
+          ) {
+            this.underCeramics.set(bKey, val as BlockIdType);
+          }
+        }
+      }
+      this.modifiedCount =
+        this.deltas.size +
+        this.metaDeltas.size +
+        this.faceFinishes.size +
+        this.fillPieces.size +
+        this.underCeramics.size;
+    }
+  }
+
   private loadFromStorage(): void {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as WorldSaveData;
         this.applySaveData(parsed);
+        this.ensureUserHousePresent();
         return;
       }
       // First load: restore the user's house complete with the new interlocking colonial clay roof

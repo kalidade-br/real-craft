@@ -1,0 +1,951 @@
+import {
+  Color3,
+  DynamicTexture,
+  Mesh,
+  MeshBuilder,
+  PointLight,
+  Scene,
+  StandardMaterial,
+  TransformNode,
+  Vector3,
+} from '@babylonjs/core';
+
+/**
+ * Ultra-detailed 3D Babylon.js commercial, institutional, and neighborhood interiors
+ * for Mário Andreazza (Bayeux-PB): Supermarket w/ full shelves/products/coolers/checkouts,
+ * Pizzeria w/ domed brick oven/pizzas/boxes/menu/tables, Bar & Espetinho w/ bottle wall/taps/pool table/grill,
+ * Pharmacy, Salon, Barber Shop, Açaí Shop, Hardware Store, Bakery, Beverage Depot, Clothing Store,
+ * Bodega, School classrooms w/ desks & chalkboards, Church altar & pews, Daycare, Mechanic w/ lift & tires,
+ * Plaza market stalls overflowing with fruits/goods, and Soccer field nets!
+ */
+export class CityInteriors3D {
+  private root: TransformNode;
+  private textures: DynamicTexture[] = [];
+  private glowLights: PointLight[] = [];
+  private fireMat: StandardMaterial | null = null;
+  private barberPole: Mesh | null = null;
+  private animTime = 0;
+  private disposed = false;
+
+  constructor(private scene: Scene) {
+    this.root = new TransformNode('city-interiors-3d', scene);
+
+    // Build shared materials first
+    const mats = this.createSharedMaterials();
+    const baseY = 6.0; // Top face of ground voxel block y=5
+
+    this.buildSupermarket(mats, baseY);
+    this.buildPizzeria(mats, baseY);
+    this.buildBarEspetinho(mats, baseY);
+    this.buildAvenueShops(mats, baseY);
+    this.buildSchoolClassrooms(mats, baseY);
+    this.buildChurch(mats, baseY);
+    this.buildDaycare(mats, baseY);
+    this.buildMechanicShop(mats, baseY);
+    this.buildPlazaStallsAndField(mats, baseY);
+  }
+
+  private makeTex(
+    name: string,
+    w: number,
+    h: number,
+    draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void
+  ): DynamicTexture {
+    const tex = new DynamicTexture(name, { width: w, height: h }, this.scene, true);
+    const ctx = tex.getContext() as CanvasRenderingContext2D;
+    draw(ctx, w, h);
+    tex.update();
+    this.textures.push(tex);
+    return tex;
+  }
+
+  private makeSignMat(
+    name: string,
+    bg: string,
+    border: string,
+    title: string,
+    subtitle: string,
+    titleColor = '#ffffff',
+    subColor = '#fef08a',
+    emissive = 0.28
+  ): StandardMaterial {
+    const tex = this.makeTex(`sign-tex-${name}`, 1024, 256, (ctx, w, h) => {
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 14;
+      ctx.strokeRect(10, 10, w - 20, h - 20);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = titleColor;
+      ctx.font = 'bold 74px Arial, sans-serif';
+      ctx.fillText(title, w / 2, subtitle ? h * 0.42 : h * 0.5);
+      if (subtitle) {
+        ctx.fillStyle = subColor;
+        ctx.font = 'bold 34px Arial, sans-serif';
+        ctx.fillText(subtitle, w / 2, h * 0.77);
+      }
+    });
+    const mat = new StandardMaterial(`sign-mat-${name}`, this.scene);
+    mat.diffuseTexture = tex;
+    mat.emissiveColor = new Color3(emissive, emissive, emissive);
+    mat.specularColor = Color3.Black();
+    return mat;
+  }
+
+  private makeTileFloorMat(
+    name: string,
+    colorA: string,
+    colorB: string,
+    grout: string,
+    cells = 8,
+    repU = 4,
+    repV = 4
+  ): StandardMaterial {
+    const tex = this.makeTex(`floor-${name}`, 256, 256, (ctx, w, h) => {
+      const sz = w / cells;
+      ctx.fillStyle = grout;
+      ctx.fillRect(0, 0, w, h);
+      for (let gx = 0; gx < cells; gx++) {
+        for (let gy = 0; gy < cells; gy++) {
+          ctx.fillStyle = (gx + gy) % 2 === 0 ? colorA : colorB;
+          ctx.fillRect(gx * sz + 2, gy * sz + 2, sz - 4, sz - 4);
+        }
+      }
+    });
+    tex.uScale = repU;
+    tex.vScale = repV;
+    const mat = new StandardMaterial(`floor-mat-${name}`, this.scene);
+    mat.diffuseTexture = tex;
+    mat.specularColor = new Color3(0.18, 0.18, 0.20);
+    return mat;
+  }
+
+  private createSharedMaterials() {
+    const colorMat = (name: string, hex: string, spec = 0.12, emissiveHex?: string) => {
+      const m = new StandardMaterial(`ci-${name}`, this.scene);
+      m.diffuseColor = Color3.FromHexString(hex);
+      m.specularColor = new Color3(spec, spec, spec);
+      if (emissiveHex) m.emissiveColor = Color3.FromHexString(emissiveHex);
+      return m;
+    };
+
+    // High-detail packed supermarket product shelf texture!
+    const shelfProductsTex = this.makeTex('ci-shelf-products', 512, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(0, 0, w, h);
+      const colors = [
+        '#dc2626', '#2563eb', '#16a34a', '#eab308', '#f97316',
+        '#9333ea', '#0891b2', '#ec4899', '#f8fafc', '#1e293b',
+      ];
+      const rows = 4;
+      const rh = h / rows;
+      for (let r = 0; r < rows; r++) {
+        const yBase = (r + 1) * rh;
+        // Yellow price strip along shelf lip
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(0, yBase - 12, w, 10);
+        ctx.fillStyle = '#1e293b';
+        for (let px = 8; px < w; px += 46) ctx.fillRect(px, yBase - 10, 22, 6);
+        // Products packed tight!
+        let x = 4;
+        while (x < w - 12) {
+          const pw = 16 + ((x * 7 + r * 13) % 18);
+          const ph = 28 + ((x * 11 + r * 5) % 24);
+          ctx.fillStyle = colors[(x + r * 3) % colors.length];
+          ctx.fillRect(x, yBase - 12 - ph, pw, ph);
+          // Product label stripe
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x + 2, yBase - 12 - ph * 0.65, pw - 4, Math.max(4, ph * 0.24));
+          x += pw + 3;
+        }
+      }
+    });
+    const shelfProductsMat = new StandardMaterial('ci-shelf-prod-mat', this.scene);
+    shelfProductsMat.diffuseTexture = shelfProductsTex;
+    shelfProductsMat.specularColor = new Color3(0.15, 0.15, 0.15);
+
+    // Chilled cooler / drinks fridge interior texture!
+    const coolerTex = this.makeTex('ci-cooler-tex', 512, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(0, 0, w, h);
+      const colors = ['#ef4444', '#22c55e', '#3b82f6', '#f59e0b', '#f8fafc', '#06b6d4', '#16a34a'];
+      for (let r = 0; r < 4; r++) {
+        const yB = (r + 1) * (h / 4) - 6;
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(0, yB, w, 6);
+        for (let x = 8; x < w - 10; x += 22) {
+          const isBottle = (x + r) % 3 === 0;
+          ctx.fillStyle = colors[(x * 3 + r * 5) % colors.length];
+          ctx.fillRect(x, yB - (isBottle ? 46 : 34), isBottle ? 14 : 16, isBottle ? 46 : 34);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x + 2, yB - 24, isBottle ? 10 : 12, 8);
+        }
+      }
+    });
+    const coolerMat = new StandardMaterial('ci-cooler-mat', this.scene);
+    coolerMat.diffuseTexture = coolerTex;
+    coolerMat.emissiveColor = new Color3(0.28, 0.34, 0.40);
+
+    // Liquor/bottle backlit bar wall texture
+    const barBottlesTex = this.makeTex('ci-bar-bottles', 512, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#291a10';
+      ctx.fillRect(0, 0, w, h);
+      const colors = ['#f59e0b', '#16a34a', '#e0f2fe', '#b91c1c', '#0ea5e9', '#fde047', '#a855f7'];
+      for (let r = 0; r < 3; r++) {
+        const yB = (r + 1) * (h / 3) - 10;
+        // Warm amber backlit LED strip
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(0, yB - 70, w, 5);
+        ctx.fillStyle = '#78350f';
+        ctx.fillRect(0, yB, w, 10);
+        for (let x = 14; x < w - 14; x += 24) {
+          const c = colors[(x + r * 2) % colors.length];
+          ctx.fillStyle = c;
+          ctx.fillRect(x, yB - 42, 14, 42);
+          ctx.fillRect(x + 4, yB - 58, 6, 16);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x + 2, yB - 26, 10, 12);
+        }
+      }
+    });
+    const barBottlesMat = new StandardMaterial('ci-bar-bottles-mat', this.scene);
+    barBottlesMat.diffuseTexture = barBottlesTex;
+    barBottlesMat.emissiveColor = new Color3(0.28, 0.20, 0.10);
+
+    // Pizza top texture (calabresa / margherita!)
+    const pizzaTex = this.makeTex('ci-pizza-tex', 256, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#d97706';
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, w / 2 - 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#b91c1c';
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, w / 2 - 22, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, w / 2 - 28, 0, Math.PI * 2); ctx.fill();
+      // Pepperoni/calabresa slices + olives + basil
+      for (let i = 0; i < 14; i++) {
+        const ang = (i / 14) * Math.PI * 2;
+        const rad = i % 2 === 0 ? 46 : 78;
+        ctx.fillStyle = '#991b1b';
+        ctx.beginPath(); ctx.arc(w / 2 + Math.cos(ang) * rad, h / 2 + Math.sin(ang) * rad, 14, 0, Math.PI * 2); ctx.fill();
+      }
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + 0.3;
+        ctx.fillStyle = '#1f2937';
+        ctx.beginPath(); ctx.arc(w / 2 + Math.cos(ang) * 62, h / 2 + Math.sin(ang) * 62, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#15803d';
+        ctx.beginPath(); ctx.arc(w / 2 + Math.cos(ang + 0.4) * 38, h / 2 + Math.sin(ang + 0.4) * 38, 6, 0, Math.PI * 2); ctx.fill();
+      }
+      // Cut slice lines
+      ctx.strokeStyle = 'rgba(120,53,15,0.45)';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 4; i++) {
+        const ang = (i / 4) * Math.PI;
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - Math.cos(ang) * 110, h / 2 - Math.sin(ang) * 110);
+        ctx.lineTo(w / 2 + Math.cos(ang) * 110, h / 2 + Math.sin(ang) * 110);
+        ctx.stroke();
+      }
+    });
+    const pizzaMat = new StandardMaterial('ci-pizza-mat', this.scene);
+    pizzaMat.diffuseTexture = pizzaTex;
+    pizzaMat.specularColor = new Color3(0.15, 0.12, 0.08);
+
+    // Pizzeria Menu Board
+    const menuTex = this.makeTex('ci-pizza-menu', 512, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 10;
+      ctx.strokeRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 34px Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('CARDÁPIO DA CASA', w / 2, 46);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 24px Arial, sans-serif';
+      ctx.textAlign = 'left';
+      const items = [
+        ['CALABRESA ESPECIAL', 'R$ 42'],
+        ['MUSSARELA TRADICIONAL', 'R$ 38'],
+        ['FRANGO C/ CATUPIRY', 'R$ 44'],
+        ['PORTUGUESA COMPLETA', 'R$ 45'],
+        ['REFRIGERANTE 2 LITROS', 'R$ 12'],
+      ];
+      items.forEach(([n, p], idx) => {
+        ctx.fillText(n, 36, 94 + idx * 32);
+        ctx.fillStyle = '#86efac';
+        ctx.textAlign = 'right';
+        ctx.fillText(p, w - 36, 94 + idx * 32);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#f8fafc';
+      });
+    });
+    const menuMat = new StandardMaterial('ci-menu-mat', this.scene);
+    menuMat.diffuseTexture = menuTex;
+    menuMat.emissiveColor = new Color3(0.24, 0.24, 0.24);
+
+    // Green school chalkboard texture
+    const boardTex = this.makeTex('ci-chalkboard', 512, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#14532d';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = 14;
+      ctx.strokeRect(7, 7, w - 14, h - 14);
+      ctx.fillStyle = '#f0fdf4';
+      ctx.font = '28px Arial, sans-serif';
+      ctx.fillText('EMEF Joana Fortunato - Bayeux/PB', 34, 58);
+      ctx.font = '26px monospace';
+      ctx.fillText('2x + 6 = 14  =>  x = 4', 44, 114);
+      ctx.fillText('História: Paraíba e Nordeste', 44, 160);
+      ctx.fillText('Tarefa: página 42 e 43!', 44, 206);
+    });
+    const boardMat = new StandardMaterial('ci-board-mat', this.scene);
+    boardMat.diffuseTexture = boardTex;
+    boardMat.specularColor = Color3.Black();
+
+    // Checkered red/white tablecloth texture
+    const clothTex = this.makeTex('ci-cloth', 128, 128, (ctx, w, h) => {
+      const s = 32;
+      for (let x = 0; x < 4; x++) {
+        for (let y = 0; y < 4; y++) {
+          ctx.fillStyle = (x + y) % 2 === 0 ? '#dc2626' : '#f8fafc';
+          ctx.fillRect(x * s, y * s, s, s);
+        }
+      }
+    });
+    const clothMat = new StandardMaterial('ci-cloth-mat', this.scene);
+    clothMat.diffuseTexture = clothTex;
+
+    // Bar soccer TV texture
+    const tvSoccerTex = this.makeTex('ci-bar-tv', 256, 144, (ctx, w, h) => {
+      ctx.fillStyle = '#15803d';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(10, 10, w - 20, h - 20);
+      ctx.beginPath(); ctx.moveTo(w / 2, 10); ctx.lineTo(w / 2, h - 10); ctx.stroke();
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, 22, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(10, 10, 96, 22);
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 14px Arial';
+      ctx.fillText('AO VIVO 2 x 1', 16, 26);
+    });
+    const tvSoccerMat = new StandardMaterial('ci-tv-soccer', this.scene);
+    tvSoccerMat.diffuseTexture = tvSoccerTex;
+    tvSoccerMat.emissiveColor = new Color3(0.42, 0.48, 0.42);
+
+    // Barber pole striped texture
+    const barberTex = this.makeTex('ci-barber', 128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = -h; i < w + h; i += 32) {
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.moveTo(i, 0); ctx.lineTo(i + 12, 0); ctx.lineTo(i + 12 + h, h); ctx.lineTo(i + h, h);
+        ctx.fill();
+        ctx.fillStyle = '#1d4ed8';
+        ctx.beginPath();
+        ctx.moveTo(i + 16, 0); ctx.lineTo(i + 26, 0); ctx.lineTo(i + 26 + h, h); ctx.lineTo(i + 16 + h, h);
+        ctx.fill();
+      }
+    });
+    const barberMat = new StandardMaterial('ci-barber-mat', this.scene);
+    barberMat.diffuseTexture = barberTex;
+    barberMat.emissiveColor = new Color3(0.18, 0.18, 0.18);
+
+    // Semi-transparent net texture for soccer goals
+    const netTex = this.makeTex('ci-goal-net', 128, 128, (ctx, w, h) => {
+      ctx.clearRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 4;
+      for (let i = -h; i < w + h; i += 16) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i + h, h); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(i, h); ctx.lineTo(i + h, 0); ctx.stroke();
+      }
+    });
+    netTex.hasAlpha = true;
+    const netMat = new StandardMaterial('ci-net-mat', this.scene);
+    netMat.diffuseTexture = netTex;
+    netMat.useAlphaFromDiffuseTexture = true;
+    netMat.backFaceCulling = false;
+
+    const glassMat = colorMat('glass', '#bae6fd', 0.55);
+    glassMat.alpha = 0.32;
+
+    this.fireMat = colorMat('fire', '#f97316', 0.0, '#ff6600');
+
+    return {
+      metal: colorMat('metal', '#cbd5e1', 0.45),
+      darkMetal: colorMat('dark-metal', '#334155', 0.4),
+      black: colorMat('black', '#18181b', 0.25),
+      white: colorMat('white', '#f8fafc', 0.18),
+      cream: colorMat('cream', '#fef3c7', 0.1),
+      wood: colorMat('wood', '#854d0e', 0.12),
+      darkWood: colorMat('dark-wood', '#451a03', 0.15),
+      brick: colorMat('brick', '#9a3412', 0.05),
+      red: colorMat('red', '#dc2626', 0.2),
+      blue: colorMat('blue', '#1d4ed8', 0.2),
+      green: colorMat('green', '#16a34a', 0.15),
+      poolGreen: colorMat('pool-green', '#15803d', 0.08),
+      yellow: colorMat('yellow', '#facc15', 0.2),
+      orange: colorMat('orange', '#f97316', 0.2),
+      purple: colorMat('purple', '#7e22ce', 0.2),
+      pink: colorMat('pink', '#f472b6', 0.2),
+      acai: colorMat('acai', '#4c1d95', 0.2),
+      kraft: colorMat('kraft', '#c2996d', 0.05),
+      bread: colorMat('bread', '#d97706', 0.08),
+      marble: colorMat('marble', '#e2e8f0', 0.45),
+      chrome: colorMat('chrome', '#e5e7eb', 0.7),
+      gold: colorMat('gold', '#eab308', 0.55),
+      ledWhite: colorMat('led-w', '#ffffff', 0.0, '#e0f2fe'),
+      ledWarm: colorMat('led-warm', '#fef08a', 0.0, '#f59e0b'),
+      glass: glassMat,
+      fire: this.fireMat,
+      shelfProducts: shelfProductsMat,
+      cooler: coolerMat,
+      barBottles: barBottlesMat,
+      pizza: pizzaMat,
+      menu: menuMat,
+      board: boardMat,
+      cloth: clothMat,
+      tvSoccer: tvSoccerMat,
+      barber: barberMat,
+      net: netMat,
+    };
+  }
+
+  private box(
+    name: string,
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: StandardMaterial,
+    rotY = 0
+  ): Mesh {
+    const m = MeshBuilder.CreateBox(name, { width: w, height: h, depth: d }, this.scene);
+    m.position.set(x, y, z);
+    if (rotY !== 0) m.rotation.y = rotY;
+    m.material = mat;
+    m.isPickable = false;
+    m.parent = this.root;
+    return m;
+  }
+
+  private cyl(
+    name: string,
+    h: number,
+    dTop: number,
+    dBot: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: StandardMaterial,
+    tess = 12
+  ): Mesh {
+    const m = MeshBuilder.CreateCylinder(name, { height: h, diameterTop: dTop, diameterBottom: dBot, tessellation: tess }, this.scene);
+    m.position.set(x, y, z);
+    m.material = mat;
+    m.isPickable = false;
+    m.parent = this.root;
+    return m;
+  }
+
+  private floorOverlay(name: string, x0: number, x1: number, z0: number, z1: number, y: number, mat: StandardMaterial) {
+    this.box(name, x1 - x0, 0.03, z1 - z0, (x0 + x1) * 0.5, y + 0.015, (z0 + z1) * 0.5, mat);
+  }
+
+  private addSign(
+    name: string,
+    x: number,
+    y: number,
+    z: number,
+    width: number,
+    height: number,
+    rotY: number,
+    bg: string,
+    border: string,
+    title: string,
+    subtitle: string,
+    titleColor = '#ffffff',
+    subColor = '#fef08a'
+  ) {
+    const mat = this.makeSignMat(name, bg, border, title, subtitle, titleColor, subColor);
+    const board = this.box(`sign-${name}`, width, height, 0.14, x, y, z, mat, rotY);
+    board.isPickable = false;
+  }
+
+  // =========================================================================
+  // 1. SUPERMERCADO & PADARIA MÁRIO ANDREAZZA (x: 56..76, z: -16..16)
+  // =========================================================================
+  private buildSupermarket(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    // Crisp bright porcelain tile floor replacing dull blocks!
+    this.floorOverlay('mkt-floor', 57, 76, -15, 16, baseY, this.makeTileFloorMat('mkt', '#f8fafc', '#e2e8f0', '#cbd5e1', 8, 5, 8));
+
+    // Giant illuminated exterior facade sign facing Av. Mário Andreazza (-X)
+    this.addSign('supermercado', 55.85, baseY + 5.2, 0.5, 18.0, 2.2, Math.PI / 2, '#1e3a8a', '#facc15', 'SUPERMERCADO ANDREAZZA', 'PADARIA • HORTIFRÚTI • AÇOUGUE • BEBIDAS');
+
+    // 4 double-sided metal gondola shelving aisles PACKED with real colorful product graphics!
+    const aisleXs = [64.6, 67.6, 70.6];
+    const zSpans: Array<[number, number]> = [[-11.5, -2.5], [2.5, 11.5]];
+    const catLabels = ['ARROZ & GRÃOS', 'BEBIDAS & SUCOS', 'LIMPEZA & HIGIENE'];
+
+    aisleXs.forEach((ax, i) => {
+      for (const [za, zb] of zSpans) {
+        const cz = (za + zb) * 0.5;
+        const len = zb - za;
+        // Metal central spine & cap shelves
+        this.box(`mkt-gond-${ax}-${cz}`, 0.92, 2.05, len, ax, baseY + 1.03, cz, m.shelfProducts);
+        this.box(`mkt-gond-top-${ax}-${cz}`, 0.98, 0.08, len + 0.06, ax, baseY + 2.08, cz, m.metal);
+        // End-cap promo display box
+        this.box(`mkt-endcap-${ax}-${cz}`, 0.96, 1.4, 0.25, ax, baseY + 0.7, zb + 0.14, m.yellow);
+      }
+      // Hanging aisle category sign overhead!
+      this.addSign(`aisle-${i}`, ax, baseY + 3.6, 0.5, 3.0, 0.65, Math.PI / 2, '#1d4ed8', '#facc15', catLabels[i], '');
+    });
+
+    // Open refrigerated dairy/drinks wall coolers along back wall (x: 74.9)
+    for (let z = -12; z <= 12; z += 4.2) {
+      this.box(`mkt-cool-body-${z}`, 1.15, 2.45, 3.9, 75.2, baseY + 1.23, z, m.white);
+      this.box(`mkt-cool-in-${z}`, 0.12, 1.9, 3.6, 74.6, baseY + 1.18, z, m.cooler);
+      this.box(`mkt-cool-led-${z}`, 0.2, 0.08, 3.6, 74.55, baseY + 2.22, z, m.ledWhite);
+    }
+
+    // Bakery Glass Display Counter (Padaria)
+    this.box('mkt-bakery-base', 4.6, 0.95, 1.1, 61.5, baseY + 0.48, -13.6, m.wood);
+    this.box('mkt-bakery-glass', 4.5, 0.65, 1.0, 61.5, baseY + 1.28, -13.6, m.glass);
+    // Golden bread baguettes & round cakes inside!
+    for (let bx = 59.8; bx <= 63.2; bx += 0.65) {
+      this.cyl(`mkt-bread-${bx}`, 0.18, 0.22, 0.26, bx, baseY + 1.05, -13.6, m.bread, 8);
+    }
+    this.cyl('mkt-cake-1', 0.26, 0.42, 0.42, 60.4, baseY + 1.1, -13.4, m.pink, 12);
+    this.cyl('mkt-cake-2', 0.26, 0.42, 0.42, 62.2, baseY + 1.1, -13.4, m.darkWood, 12);
+    this.addSign('padaria-in', 61.5, baseY + 3.2, -14.7, 4.2, 0.75, 0, '#92400e', '#fde047', 'PADARIA & CONFEITARIA', '');
+
+    // Produce island (Hortifrúti) with tilted wooden crates & heaped colorful fruits!
+    this.box('mkt-prod-base', 2.4, 0.8, 5.4, 61.2, baseY + 0.4, 10.6, m.wood);
+    const fruitMats = [m.red, m.orange, m.yellow, m.green, m.red, m.green];
+    for (let i = 0; i < 6; i++) {
+      const fz = 8.4 + i * 0.88;
+      this.box(`mkt-crate-${i}`, 1.9, 0.22, 0.72, 61.2, baseY + 0.9, fz, m.kraft);
+      for (let fx = 60.5; fx <= 61.9; fx += 0.42) {
+        const s = MeshBuilder.CreateSphere(`mkt-fruit-${i}-${fx}`, { diameter: 0.28, segments: 6 }, this.scene);
+        s.position.set(fx, baseY + 1.08, fz);
+        s.material = fruitMats[i];
+        s.isPickable = false;
+        s.parent = this.root;
+      }
+    }
+
+    // 3 Complete Checkout Lanes (Caixas) with conveyor belts, scanners, monitors & cash drawers!
+    const checkoutZs = [-8.5, -3.5, 4.2];
+    checkoutZs.forEach((cz, idx) => {
+      // Main body + black conveyor belt
+      this.box(`mkt-chk-body-${idx}`, 2.6, 0.9, 0.95, 59.6, baseY + 0.45, cz, m.blue);
+      this.box(`mkt-chk-belt-${idx}`, 1.9, 0.06, 0.62, 59.9, baseY + 0.92, cz, m.black);
+      // Monitor & cash register stand
+      this.box(`mkt-chk-reg-${idx}`, 0.42, 0.16, 0.42, 58.7, baseY + 0.98, cz - 0.15, m.darkMetal);
+      this.box(`mkt-chk-mon-${idx}`, 0.08, 0.34, 0.44, 58.7, baseY + 1.28, cz - 0.15, m.black);
+      // Lane number pole
+      this.cyl(`mkt-chk-pole-${idx}`, 1.8, 0.05, 0.05, 58.5, baseY + 1.8, cz + 0.35, m.chrome, 6);
+      this.box(`mkt-chk-num-${idx}`, 0.38, 0.38, 0.1, 58.5, baseY + 2.7, cz + 0.35, m.yellow);
+      // Cashier stool
+      this.cyl(`mkt-chk-stool-${idx}`, 0.6, 0.32, 0.32, 59.3, baseY + 0.3, cz + 0.95, m.darkMetal, 8);
+    });
+
+    // Metal Shopping Carts (Carrinhos) near entrance!
+    for (let i = 0; i < 3; i++) {
+      const cz = 12.2 + i * 1.15;
+      this.box(`mkt-cart-basket-${i}`, 0.95, 0.48, 0.62, 58.3, baseY + 0.68, cz, m.chrome);
+      this.box(`mkt-cart-in-${i}`, 0.85, 0.44, 0.52, 58.3, baseY + 0.72, cz, m.glass);
+      this.box(`mkt-cart-bar-${i}`, 0.06, 0.06, 0.66, 57.82, baseY + 0.96, cz, m.red);
+      for (const wx of [57.95, 58.65]) {
+        for (const wz of [cz - 0.24, cz + 0.24]) {
+          this.cyl(`mkt-cart-w-${i}-${wx}-${wz}`, 0.16, 0.14, 0.14, wx, baseY + 0.14, wz, m.black, 6);
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 2. PIZZARIA & LANCHONETE FORNO A LENHA (x: 55..76, z: 23..40)
+  // =========================================================================
+  private buildPizzeria(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    this.floorOverlay('piz-floor', 56, 76, 24, 40, baseY, this.makeTileFloorMat('piz', '#fef2f2', '#d6d3d1', '#78350f', 8, 5, 4));
+    this.addSign('pizzaria', 54.85, baseY + 4.9, 32.0, 14.5, 2.0, Math.PI / 2, '#991b1b', '#facc15', 'PIZZARIA FORNO A LENHA', 'PIZZAS • MASSAS • ESFIHAS • DELIVERY');
+
+    // Real Domed Brick Wood-Fired Pizza Oven (Forno a Lenha!)
+    this.box('piz-oven-base', 3.4, 1.0, 3.6, 72.5, baseY + 0.5, 32.0, m.brick);
+    // Firewood stacked in hollow base alcove
+    for (let i = 0; i < 4; i++) {
+      this.cyl(`piz-log-${i}`, 1.2, 0.22, 0.22, 71.2, baseY + 0.22, 31.2 + i * 0.45, m.darkWood, 6);
+    }
+    const dome = MeshBuilder.CreateSphere('piz-oven-dome', { diameter: 3.1, segments: 12 }, this.scene);
+    dome.scaling.set(1, 0.85, 1);
+    dome.position.set(72.5, baseY + 1.5, 32.0);
+    dome.material = m.brick;
+    dome.isPickable = false;
+    dome.parent = this.root;
+    // Glowing arched firebox opening!
+    this.box('piz-oven-mouth', 0.45, 0.85, 1.3, 71.05, baseY + 1.48, 32.0, m.fire);
+    // Chimney flue rising up
+    this.cyl('piz-chimney', 3.2, 0.56, 0.62, 72.5, baseY + 3.9, 32.0, m.darkMetal, 10);
+    // Long wooden pizza peel leaning beside oven
+    this.box('piz-peel', 0.06, 2.1, 0.36, 70.6, baseY + 1.05, 33.9, m.wood);
+
+    // Warm flickering fire PointLight inside oven
+    const fireLight = new PointLight('piz-fire-light', new Vector3(70.5, baseY + 1.6, 32.0), this.scene);
+    fireLight.diffuse = new Color3(1.0, 0.55, 0.18);
+    fireLight.intensity = 1.4;
+    fireLight.range = 14;
+    this.glowLights.push(fireLight);
+
+    // Granite/marble prep & service counter displaying REAL ROUND PIZZAS & BOXES!
+    this.box('piz-counter', 1.35, 1.05, 10.5, 67.5, baseY + 0.53, 32.0, m.brick);
+    this.box('piz-counter-top', 1.55, 0.12, 10.8, 67.5, baseY + 1.1, 32.0, m.marble);
+    this.box('piz-sneeze', 0.12, 0.55, 7.2, 66.85, baseY + 1.42, 32.0, m.glass);
+
+    // 4 real round 3D pizzas on display counter!
+    for (let i = 0; i < 4; i++) {
+      this.cyl(`piz-disp-${i}`, 0.05, 0.68, 0.68, 67.5, baseY + 1.2, 29.0 + i * 1.6, m.pizza, 16);
+    }
+    // Stacks of kraft cardboard pizza boxes ready for delivery!
+    for (let b = 0; b < 5; b++) {
+      this.box(`piz-box-${b}`, 0.68, 0.11, 0.68, 67.5, baseY + 1.22 + b * 0.12, 35.8, m.kraft);
+      this.box(`piz-box2-${b}`, 0.68, 0.11, 0.68, 67.5, baseY + 1.22 + b * 0.12, 36.6, m.kraft);
+    }
+    // Cash register
+    this.box('piz-reg', 0.5, 0.35, 0.5, 67.5, baseY + 1.34, 27.2, m.darkMetal);
+
+    // Illuminated Menu Board above counter
+    const menu = this.box('piz-menu', 0.14, 2.0, 4.4, 70.2, baseY + 3.6, 36.8, m.menu);
+    menu.rotation.y = Math.PI / 2;
+
+    // Glass-door cold drinks fridge!
+    this.box('piz-fridge-body', 1.1, 2.35, 1.9, 69.2, baseY + 1.18, 25.0, m.red);
+    this.box('piz-fridge-in', 0.12, 1.85, 1.65, 68.6, baseY + 1.15, 25.0, m.cooler);
+
+    // 6 Indoor dining tables w/ red-white checkered tablecloths, chairs, and fresh pizzas!
+    const tXs = [59.2, 63.0];
+    const tZs = [27.0, 32.0, 37.0];
+    tXs.forEach((tx, xi) => {
+      tZs.forEach((tz, zi) => {
+        this.cyl(`piz-tleg-${xi}-${zi}`, 0.8, 0.16, 0.24, tx, baseY + 0.4, tz, m.darkWood, 8);
+        this.box(`piz-ttop-${xi}-${zi}`, 1.45, 0.1, 1.45, tx, baseY + 0.85, tz, m.cloth);
+        // Fresh pizza on wooden board on half the tables!
+        if ((xi + zi) % 2 === 0) {
+          this.cyl(`piz-tbl-p-${xi}-${zi}`, 0.05, 0.58, 0.58, tx, baseY + 0.93, tz, m.pizza, 14);
+        }
+        // Ketchup & mustard bottles
+        this.cyl(`piz-ket-${xi}-${zi}`, 0.22, 0.08, 0.1, tx - 0.42, baseY + 1.0, tz + 0.35, m.red, 6);
+        this.cyl(`piz-mus-${xi}-${zi}`, 0.22, 0.08, 0.1, tx - 0.42, baseY + 1.0, tz + 0.18, m.yellow, 6);
+        // Two wooden chairs facing table
+        for (const dz of [-0.95, 0.95]) {
+          this.box(`piz-ch-s-${xi}-${zi}-${dz}`, 0.48, 0.08, 0.48, tx, baseY + 0.48, tz + dz, m.wood);
+          this.box(`piz-ch-b-${xi}-${zi}-${dz}`, 0.48, 0.55, 0.08, tx, baseY + 0.78, tz + dz + (dz < 0 ? -0.2 : 0.2), m.wood);
+        }
+      });
+    });
+
+    // Outdoor patio round tables with big red umbrellas!
+    for (const tz of [26.5, 31.5, 36.5]) {
+      this.cyl(`piz-patio-leg-${tz}`, 0.82, 0.12, 0.18, 51.8, baseY + 0.41, tz, m.darkMetal, 8);
+      this.cyl(`piz-patio-top-${tz}`, 0.08, 1.35, 1.35, 51.8, baseY + 0.85, tz, m.white, 12);
+      this.cyl(`piz-patio-pole-${tz}`, 2.5, 0.07, 0.07, 51.8, baseY + 1.3, tz, m.metal, 6);
+      const umb = MeshBuilder.CreateCylinder(`piz-umb-${tz}`, { height: 0.45, diameterTop: 0.15, diameterBottom: 2.8, tessellation: 8 }, this.scene);
+      umb.position.set(51.8, baseY + 2.65, tz);
+      umb.material = m.red;
+      umb.isPickable = false;
+      umb.parent = this.root;
+    }
+  }
+
+  // =========================================================================
+  // 3. BAR & ESPETINHO DO ANDREAZZA (x: 56..76, z: -40..-23)
+  // =========================================================================
+  private buildBarEspetinho(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    this.floorOverlay('bar-floor', 57, 76, -39, -23, baseY, this.makeTileFloorMat('bar', '#3f2e21', '#2f2117', '#1c1917', 6, 4, 4));
+    this.addSign('bar', 55.85, baseY + 4.4, -31.5, 15.0, 1.9, Math.PI / 2, '#0f172a', '#facc15', 'BAR & ESPETINHO DO ANDREAZZA', 'CERVEJA GELADA • SINUCA • CHURRASCO');
+
+    // Long wooden bar counter w/ brass footrail, beer tap tower & 6 tall red stools!
+    this.box('bar-counter', 1.25, 1.08, 9.6, 69.5, baseY + 0.54, -31.5, m.darkWood);
+    this.box('bar-top', 1.48, 0.1, 9.8, 69.5, baseY + 1.12, -31.5, m.wood);
+    this.cyl('bar-footrail', 9.4, 0.06, 0.06, 68.7, baseY + 0.25, -31.5, m.gold, 6).rotation.x = Math.PI / 2;
+    // Beer tap tower (Chopeira)
+    this.cyl('bar-tap-col', 0.55, 0.18, 0.22, 69.5, baseY + 1.42, -30.5, m.chrome, 10);
+    this.box('bar-tap-arm', 0.25, 0.08, 0.4, 69.35, baseY + 1.56, -30.5, m.gold);
+    // 6 tall bar stools
+    for (let i = 0; i < 6; i++) {
+      const sz = -35.2 + i * 1.48;
+      this.cyl(`bar-stool-leg-${i}`, 0.78, 0.1, 0.16, 68.1, baseY + 0.39, sz, m.chrome, 8);
+      this.cyl(`bar-stool-top-${i}`, 0.14, 0.46, 0.46, 68.1, baseY + 0.82, sz, m.red, 10);
+    }
+
+    // Backlit Liquor & Bottle Shelf Wall behind bar!
+    this.box('bar-backwall', 0.65, 2.7, 9.8, 74.9, baseY + 1.35, -31.5, m.barBottles);
+
+    // Blue glowing beer freezer (Cervejeira)
+    this.box('bar-freezer', 1.1, 2.3, 1.9, 71.8, baseY + 1.15, -38.1, m.blue);
+    this.box('bar-freezer-in', 1.65, 1.85, 0.12, 71.8, baseY + 1.12, -37.5, m.cooler);
+
+    // Green felt Pool Table (Sinuca!)
+    this.box('bar-pool-base', 3.4, 0.72, 1.9, 62.2, baseY + 0.36, -32.0, m.darkWood);
+    this.box('bar-pool-felt', 3.05, 0.12, 1.55, 62.2, baseY + 0.78, -32.0, m.poolGreen);
+    // Colored billiard balls!
+    const ballMats = [m.yellow, m.blue, m.red, m.purple, m.orange, m.black];
+    ballMats.forEach((bm, i) => {
+      const b = MeshBuilder.CreateSphere(`bar-ball-${i}`, { diameter: 0.14, segments: 6 }, this.scene);
+      b.position.set(61.5 + (i % 3) * 0.18, baseY + 0.9, -32.2 + Math.floor(i / 3) * 0.22);
+      b.material = bm;
+      b.isPickable = false;
+      b.parent = this.root;
+    });
+
+    // Wall-mounted TV showing live soccer!
+    this.box('bar-tv', 2.4, 1.35, 0.12, 63.0, baseY + 2.9, -38.8, m.tvSoccer);
+
+    // Outdoor Espetinho Grill (Churrasqueira) w/ glowing coals & meat skewers!
+    this.box('bar-grill-base', 1.5, 1.0, 2.2, 52.0, baseY + 0.5, -33.5, m.brick);
+    this.box('bar-grill-coals', 1.2, 0.15, 1.8, 52.0, baseY + 1.05, -33.5, m.fire);
+    for (let i = 0; i < 6; i++) {
+      this.box(`bar-skewer-${i}`, 0.95, 0.08, 0.08, 52.0, baseY + 1.18, -34.2 + i * 0.28, m.darkWood);
+    }
+    this.box('bar-grill-hood', 1.65, 0.6, 2.3, 52.0, baseY + 2.45, -33.5, m.chrome);
+
+    // Outdoor yellow plastic bar tables & chairs!
+    for (const tz of [-38.0, -35.0, -29.0, -25.5]) {
+      this.box(`bar-ptbl-${tz}`, 0.95, 0.08, 0.95, 51.8, baseY + 0.78, tz, m.yellow);
+      this.cyl(`bar-ptleg-${tz}`, 0.76, 0.08, 0.1, 51.8, baseY + 0.38, tz, m.yellow, 6);
+      this.box(`bar-pch-${tz}`, 0.42, 0.45, 0.42, 50.85, baseY + 0.22, tz, m.yellow);
+    }
+  }
+
+  // =========================================================================
+  // 4. CORREDOR DE LOJAS NA AV. MÁRIO ANDREAZZA (x: 20..32, facing +X)
+  // =========================================================================
+  private buildAvenueShops(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    // 4A. Farmácia Popular (z: -13..-4)
+    this.floorOverlay('farm-fl', 21, 32, -12, -5, baseY, this.makeTileFloorMat('farm', '#ffffff', '#f1f5f9', '#cbd5e1', 6, 3, 2));
+    this.addSign('farmacia', 32.15, baseY + 3.9, -8.5, 8.2, 1.35, -Math.PI / 2, '#ffffff', '#16a34a', '+ FARMÁCIA POPULAR', 'MEDICAMENTOS • PERFUMARIA', '#dc2626', '#15803d');
+    this.box('farm-counter', 1.0, 1.0, 5.2, 28.5, baseY + 0.5, -8.5, m.white);
+    this.box('farm-glass', 0.1, 0.5, 4.8, 29.0, baseY + 1.25, -8.5, m.glass);
+    this.box('farm-shelves-back', 0.65, 2.3, 6.2, 21.8, baseY + 1.15, -8.5, m.shelfProducts);
+    this.box('farm-shelves-side', 4.0, 2.1, 0.65, 25.0, baseY + 1.05, -11.6, m.shelfProducts);
+
+    // 4B. Salão de Beleza (z: -3..5)
+    this.floorOverlay('salon-fl', 21, 32, -2, 4, baseY, this.makeTileFloorMat('salon', '#fdf2f8', '#f8fafc', '#f9a8d4', 6, 3, 2));
+    this.addSign('salao', 32.15, baseY + 3.9, 1.0, 7.2, 1.3, -Math.PI / 2, '#be185d', '#fbcfe8', 'STUDIO BELEZA', 'CABELO • UNHAS • ESTÉTICA');
+    for (let z = -1.2; z <= 3.2; z += 2.2) {
+      this.box(`salon-mirror-${z}`, 0.12, 1.4, 1.2, 21.4, baseY + 1.5, z, m.ledWhite);
+      this.box(`salon-desk-${z}`, 0.65, 0.82, 1.2, 21.9, baseY + 0.41, z, m.pink);
+      this.cyl(`salon-ch-${z}`, 0.55, 0.55, 0.35, 23.3, baseY + 0.28, z, m.pink, 10);
+      this.box(`salon-chb-${z}`, 0.14, 0.65, 0.52, 23.6, baseY + 0.78, z, m.pink);
+    }
+
+    // 4C. Barbearia & Celular (z: 6..14)
+    this.floorOverlay('barb-fl', 21, 32, 7, 13, baseY, this.makeTileFloorMat('barb', '#1e293b', '#334155', '#0f172a', 6, 3, 2));
+    this.addSign('barbearia', 32.15, baseY + 3.9, 10.0, 7.2, 1.3, -Math.PI / 2, '#0f172a', '#f59e0b', 'BARBEARIA & CELL', 'CORTE • BARBA • ACESSÓRIOS');
+    this.barberPole = this.cyl('barber-pole', 1.15, 0.24, 0.24, 32.6, baseY + 1.9, 13.5, m.barber, 12);
+    for (const z of [8.2, 11.4]) {
+      this.box(`barb-mir-${z}`, 0.12, 1.4, 1.3, 21.4, baseY + 1.5, z, m.ledWhite);
+      this.cyl(`barb-ch-${z}`, 0.6, 0.58, 0.38, 23.2, baseY + 0.3, z, m.black, 10);
+      this.box(`barb-chb-${z}`, 0.14, 0.72, 0.56, 23.5, baseY + 0.85, z, m.black);
+    }
+    this.box('cell-case', 1.0, 1.05, 3.0, 29.0, baseY + 0.53, 12.0, m.glass);
+
+    // 4D. Açaiteria (z: 23..32)
+    this.floorOverlay('acai-fl', 21, 32, 24, 31, baseY, this.makeTileFloorMat('acai', '#faf5ff', '#f3e8ff', '#a855f7', 6, 3, 2));
+    this.addSign('acaiteria', 32.15, baseY + 3.9, 27.5, 8.2, 1.35, -Math.PI / 2, '#581c87', '#facc15', 'AÇAÍ DO BAIRRO', 'AÇAÍ • MILK-SHAKE • SORVETES');
+    this.box('acai-buffet', 1.15, 0.98, 5.4, 24.5, baseY + 0.49, 27.5, m.purple);
+    this.box('acai-tub', 0.85, 0.12, 4.8, 24.5, baseY + 1.02, 27.5, m.acai);
+    this.box('acai-sneeze', 0.12, 0.55, 5.0, 25.05, baseY + 1.32, 27.5, m.glass);
+    this.box('acai-booth', 1.3, 0.82, 1.3, 28.5, baseY + 0.41, 25.5, m.purple);
+    this.box('acai-booth2', 1.3, 0.82, 1.3, 28.5, baseY + 0.41, 29.5, m.purple);
+
+    // 4E. Material de Construção (z: 33..41)
+    this.floorOverlay('mat-fl', 21, 32, 34, 40, baseY, this.makeTileFloorMat('matc', '#cbd5e1', '#94a3b8', '#64748b', 6, 3, 2));
+    this.addSign('construcao', 32.15, baseY + 3.9, 37.0, 7.6, 1.35, -Math.PI / 2, '#c2410c', '#fde047', 'CASA DA CONSTRUÇÃO', 'TINTAS • CIMENTO • HIDRÁULICA');
+    this.box('mat-paint-rack', 0.75, 2.2, 5.0, 21.8, baseY + 1.1, 37.0, m.shelfProducts);
+    // Stacked cement bags
+    for (let i = 0; i < 4; i++) {
+      this.box(`mat-cem-${i}`, 1.2, 0.28, 0.85, 26.5, baseY + 0.14 + i * 0.29, 35.0, m.kraft);
+    }
+    // PVC pipe bundle
+    for (let i = 0; i < 4; i++) {
+      this.cyl(`mat-pvc-${i}`, 4.5, 0.16, 0.16, 26.5, baseY + 0.16 + (i % 2) * 0.16, 39.2 + Math.floor(i / 2) * 0.22, m.white, 8).rotation.z = Math.PI / 2;
+    }
+
+    // 4F. Av. Genival Guedes Corner Shops (x: 20..32, z: -86..-54)
+    this.addSign('padaria-sul', 32.15, baseY + 3.9, -81.5, 8.2, 1.3, -Math.PI / 2, '#0369a1', '#fef08a', 'PADARIA & CONFEITARIA', 'PÃO QUENTINHO TODO DIA');
+    this.box('pad-counter', 1.1, 1.0, 5.2, 26.0, baseY + 0.5, -81.5, m.wood);
+    this.box('pad-glass', 0.1, 0.6, 4.8, 26.5, baseY + 1.3, -81.5, m.glass);
+
+    this.addSign('deposito', 32.15, baseY + 3.9, -71.0, 8.5, 1.3, -Math.PI / 2, '#b45309', '#fde047', 'DEPÓSITO DE BEBIDAS', 'GÁS • ÁGUA • CERVEJA GELADA');
+    for (let i = 0; i < 3; i++) {
+      this.box(`dep-crate-${i}`, 1.1, 0.9, 1.1, 25.5, baseY + 0.45, -73.0 + i * 1.6, i % 2 === 0 ? m.blue : m.red);
+      this.cyl(`dep-gas-${i}`, 0.72, 0.44, 0.44, 29.0, baseY + 0.36, -73.0 + i * 0.7, m.gold, 10);
+    }
+
+    this.addSign('roupas', 32.15, baseY + 3.9, -59.5, 8.8, 1.3, -Math.PI / 2, '#991b1b', '#f8fafc', 'MODA & VARIEDADES', 'ROUPAS • CALÇADOS • BOLSAS');
+    const shirtMats = [m.red, m.blue, m.yellow, m.pink, m.green];
+    for (let i = 0; i < 5; i++) {
+      this.box(`roupa-${i}`, 0.35, 1.1, 0.85, 25.5 + i * 0.9, baseY + 1.1, -60.0, shirtMats[i]);
+    }
+
+    // 4G. Bodega / Mercadinho (x: -113..-99, z: -86..-73)
+    this.addSign('bodega', -98.85, baseY + 3.9, -79.5, 10.0, 1.35, -Math.PI / 2, '#ca8a04', '#ffffff', 'MERCADINHO DA ESQUINA', 'ESTIVA • FRIGORÍFICO • GÁS');
+    this.box('bod-shelf', 0.65, 2.2, 8.0, -110.5, baseY + 1.1, -79.5, m.shelfProducts);
+    this.box('bod-counter', 1.1, 0.98, 5.0, -104.5, baseY + 0.49, -79.5, m.wood);
+  }
+
+  // =========================================================================
+  // 5. ESCOLA MUNICIPAL EMEF JOANA FORTUNATO (x: -87..-60, z: -41..-6)
+  // =========================================================================
+  private buildSchoolClassrooms(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    this.addSign('escola', -59.6, baseY + 3.2, -23.0, 8.5, 1.4, -Math.PI / 2, '#1d4ed8', '#facc15', 'EMEF JOANA FORTUNATO', 'ESCOLA MUNICIPAL • BAYEUX - PB');
+
+    for (const bz of [-39, -18]) {
+      const zMid = bz + 4.5;
+      // Green chalkboard with chalk math/Portuguese writing on West wall
+      this.box(`sch-board-${bz}`, 0.14, 1.85, 4.6, -83.85, baseY + 2.1, zMid, m.board);
+      // Teacher desk
+      this.box(`sch-tdesk-${bz}`, 1.0, 0.82, 1.8, -81.5, baseY + 0.41, zMid, m.wood);
+      // Student desks & chairs rows!
+      for (const dx of [-77.5, -74.0, -70.5, -67.0]) {
+        for (const dz of [bz + 2.2, bz + 4.5, bz + 6.8]) {
+          this.box(`sch-dk-${bz}-${dx}-${dz}`, 0.85, 0.08, 1.15, dx, baseY + 0.72, dz, m.kraft);
+          this.box(`sch-dkl-${bz}-${dx}-${dz}`, 0.75, 0.68, 0.95, dx, baseY + 0.34, dz, m.metal);
+          this.box(`sch-ch-${bz}-${dx}-${dz}`, 0.42, 0.45, 0.52, dx + 0.75, baseY + 0.23, dz, m.blue);
+        }
+      }
+    }
+
+    // Real diagonal mesh nets inside school courtyard sports court goals!
+    this.box('sch-net-w', 0.08, 1.9, 2.6, -83.3, baseY + 0.95, -24.0, m.net);
+    this.box('sch-net-e', 0.08, 1.9, 2.6, -66.7, baseY + 0.95, -24.0, m.net);
+  }
+
+  // =========================================================================
+  // 6. IGREJA / TEMPLO COMUNITÁRIO (x: -40..-18, z: 59..79)
+  // =========================================================================
+  private buildChurch(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    this.floorOverlay('ch-floor', -39, -18, 60, 79, baseY, this.makeTileFloorMat('church', '#fefce8', '#f5f5f4', '#d6d3d1', 6, 4, 4));
+    this.addSign('igreja', -29.0, baseY + 4.5, 58.85, 9.0, 1.35, 0, '#78350f', '#facc15', 'IGREJA COMUNITÁRIA', 'MÁRIO ANDREAZZA • BEM-VINDOS');
+
+    // Raised wooden altar stage + pulpit + glowing wall cross
+    this.box('ch-stage', 14.0, 0.45, 4.2, -29.0, baseY + 0.23, 76.2, m.darkWood);
+    this.box('ch-pulpit', 1.1, 1.25, 0.85, -29.0, baseY + 1.08, 74.8, m.wood);
+    this.box('ch-cross-v', 0.28, 3.2, 0.16, -29.0, baseY + 3.4, 78.6, m.ledWarm);
+    this.box('ch-cross-h', 1.9, 0.28, 0.16, -29.0, baseY + 4.0, 78.6, m.ledWarm);
+
+    // 10 Wooden pews in two clean columns
+    for (let z = 63.0; z <= 73.0; z += 2.4) {
+      for (const px of [-34.0, -24.0]) {
+        this.box(`ch-pew-s-${px}-${z}`, 5.2, 0.48, 0.56, px, baseY + 0.24, z, m.wood);
+        this.box(`ch-pew-b-${px}-${z}`, 5.2, 0.62, 0.12, px, baseY + 0.72, z - 0.26, m.darkWood);
+      }
+    }
+  }
+
+  // =========================================================================
+  // 7. CRECHE MÃE MANDA (x: -41..-17, z: -83..-68)
+  // =========================================================================
+  private buildDaycare(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    this.floorOverlay('creche-eva', -40, -17, -82, -68, baseY, this.makeTileFloorMat('eva', '#fde047', '#60a5fa', '#22c55e', 4, 4, 3));
+    this.addSign('creche', -29.0, baseY + 3.6, -67.85, 9.2, 1.35, Math.PI, '#2563eb', '#facc15', 'CRECHE MÃE MANDA', 'EDUCAÇÃO INFANTIL • BAYEUX');
+
+    // Low kid-sized rainbow tables & chairs
+    const tColors = [m.red, m.yellow, m.green, m.blue];
+    let idx = 0;
+    for (const tx of [-35.0, -23.0]) {
+      for (const tz of [-78.0, -73.0]) {
+        this.box(`cr-tbl-${idx}`, 2.1, 0.52, 1.4, tx, baseY + 0.26, tz, tColors[idx % 4]);
+        for (const ox of [-0.6, 0.6]) {
+          this.box(`cr-ch-${idx}-${ox}`, 0.36, 0.3, 0.36, tx + ox, baseY + 0.15, tz + 1.0, tColors[(idx + 1) % 4]);
+        }
+        idx++;
+      }
+    }
+    this.box('cr-toys', 4.5, 1.4, 0.7, -29.0, baseY + 0.7, -81.8, m.white);
+  }
+
+  // =========================================================================
+  // 8. OFICINA MECÂNICA & LAVA-JATO (x: 4..28, z: 62..82)
+  // =========================================================================
+  private buildMechanicShop(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    this.floorOverlay('ofic-fl', 5, 28, 63, 82, baseY, this.makeTileFloorMat('ofic', '#64748b', '#475569', '#334155', 6, 4, 4));
+    this.addSign('oficina', 16.5, baseY + 4.9, 61.85, 12.0, 1.6, 0, '#991b1b', '#facc15', 'OFICINA & LAVA-JATO 24H', 'MECÂNICA • ALINHAMENTO • POLIMENTO');
+
+    // Red 2-post hydraulic car lift!
+    for (const lx of [9.0, 13.0]) {
+      this.box(`ofic-lift-${lx}`, 0.38, 3.6, 0.44, lx, baseY + 1.8, 70.0, m.red);
+    }
+    this.box('ofic-lift-bar', 4.3, 0.22, 0.35, 11.0, baseY + 3.6, 70.0, m.red);
+
+    // Red rolling tool cabinet & workbench + blue oil drums!
+    this.box('ofic-toolbox', 1.6, 1.25, 0.75, 25.0, baseY + 0.63, 66.5, m.red);
+    this.box('ofic-bench', 4.6, 0.92, 1.1, 16.5, baseY + 0.46, 80.5, m.darkMetal);
+    for (let i = 0; i < 3; i++) {
+      this.cyl(`ofic-drum-${i}`, 1.08, 0.62, 0.62, 6.2 + i * 0.78, baseY + 0.54, 79.8, m.blue, 10);
+    }
+    // Tire rack filled with round rubber tires!
+    for (let i = 0; i < 5; i++) {
+      this.cyl(`ofic-tire-${i}`, 0.28, 0.78, 0.78, 25.8, baseY + 0.42, 74.0 + i * 0.85, m.black, 12).rotation.x = Math.PI / 2;
+    }
+  }
+
+  // =========================================================================
+  // 9. PRAÇA (FEIRINHA CHEIA DE FRUTAS!) & CAMPO DE PELADA (REDES REAIS!)
+  // =========================================================================
+  private buildPlazaStallsAndField(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
+    this.addSign('praca', 16.0, baseY + 2.4, -40.5, 6.8, 1.1, 0, '#15803d', '#fde047', 'PRAÇA MÁRIO ANDREAZZA', 'FEIRINHA & LAZER');
+
+    // Fill the 6 plaza market stalls with heaped 3D fruits & goods!
+    const stallGoods = [m.red, m.green, m.orange, m.yellow, m.white, m.pink];
+    for (let i = 0; i < 6; i++) {
+      const sx = 2.0 + i * 5.0;
+      for (let ox = 0.7; ox <= 3.3; ox += 0.6) {
+        const s = MeshBuilder.CreateSphere(`stall-g-${i}-${ox}`, { diameter: 0.36, segments: 6 }, this.scene);
+        s.position.set(sx + ox, baseY + 1.18, -16.5);
+        s.material = stallGoods[i];
+        s.isPickable = false;
+        s.parent = this.root;
+      }
+    }
+
+    // Real diagonal mesh nets on Campo de Pelada soccer goals!
+    this.box('fld-net-s', 5.8, 2.7, 0.08, 102.0, baseY + 1.35, -39.9, m.net);
+    this.box('fld-net-n', 5.8, 2.7, 0.08, 102.0, baseY + 1.35, -2.1, m.net);
+    // Corner flags
+    for (const [fx, fz] of [[90, -40], [113, -40], [90, -3], [113, -3]] as Array<[number, number]>) {
+      this.cyl(`fld-flag-p-${fx}-${fz}`, 1.3, 0.05, 0.05, fx, baseY + 0.65, fz, m.white, 6);
+      this.box(`fld-flag-${fx}-${fz}`, 0.45, 0.28, 0.04, fx + 0.22, baseY + 1.15, fz, m.yellow);
+    }
+  }
+
+  public update(dt: number): void {
+    if (this.disposed) return;
+    this.animTime += dt;
+    // Gentle barber pole spin
+    if (this.barberPole) {
+      this.barberPole.rotation.y += dt * 1.8;
+    }
+    // Warm flickering wood-fired pizza oven glow!
+    if (this.fireMat) {
+      const f = 0.85 + Math.sin(this.animTime * 8.5) * 0.15 + Math.cos(this.animTime * 13.0) * 0.08;
+      this.fireMat.emissiveColor = new Color3(f, f * 0.42, 0.06);
+    }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.glowLights.forEach((l) => l.dispose());
+    this.glowLights = [];
+    this.textures.forEach((t) => t.dispose());
+    this.textures = [];
+    this.root.dispose(false, true);
+  }
+}

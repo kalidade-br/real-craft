@@ -7,12 +7,15 @@ export interface TownCell {
   meta: number;
 }
 
+/**
+ * Spawn right on the sidewalk of Rua Manoel Francisco facing the user's house (x: -44..-12, z: 3..18).
+ */
 export const TOWN_SPAWN = {
-  x: 0.5,
-  y: 6.12,
-  z: -15.5,
-  yaw: 0.06,
-  pitch: -0.04,
+  x: -10.5,
+  y: 6.2,
+  z: 11.0,
+  yaw: -Math.PI / 2,
+  pitch: -0.08,
 };
 
 interface TownBlueprint {
@@ -22,34 +25,94 @@ interface TownBlueprint {
 
 let cachedBlueprint: TownBlueprint | null = null;
 
+// Full Mário Andreazza (Bayeux-PB) neighborhood bounds (~236 x 236 blocks)
+const AREA_MIN_X = -118;
+const AREA_MAX_X = 118;
+const AREA_MIN_Z = -116;
+const AREA_MAX_Z = 116;
+
+// Strictly protect the user's house (loaded from src/data/userHouseSave.json) — never overwrite any cell inside!
+function isUserHouseFootprint(wx: number, wz: number): boolean {
+  return wx >= -44 && wx <= -12 && wz >= 3 && wz <= 18;
+}
+
 function keyOf(wx: number, wy: number, wz: number): string {
   return `${wx},${wy},${wz}`;
 }
 
 export function isInTownArea(wx: number, wz: number): boolean {
-  return wx >= -24 && wx <= 23 && wz >= -24 && wz <= 23;
+  return wx >= AREA_MIN_X && wx <= AREA_MAX_X && wz >= AREA_MIN_Z && wz <= AREA_MAX_Z;
 }
 
 export function getTownGroundBlend(wx: number, wz: number, rawHeight: number): number {
-  const dx = Math.max(0, Math.abs(wx) - 24);
-  const dz = Math.max(0, Math.abs(wz) - 24);
+  const dx = Math.max(0, Math.max(AREA_MIN_X - wx, wx - AREA_MAX_X));
+  const dz = Math.max(0, Math.max(AREA_MIN_Z - wz, wz - AREA_MAX_Z));
   const distOutside = Math.hypot(dx, dz);
   if (distOutside <= 0.001) return 5;
-  if (distOutside >= 10) return rawHeight;
-  const u = distOutside / 10;
+  if (distOutside >= 16) return rawHeight;
+  const u = distOutside / 16;
   const t = u * u * (3 - 2 * u);
   return 5 * (1 - t) + rawHeight * t;
 }
 
+// Deterministic fast PRNG so every house, stall, tree, and detail is unique yet consistent for all multiplayer clients
+function createRng(seed: number) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+const HOUSE_PALETTES = [
+  '#f5d0b5', // salmão claro
+  '#fef3c7', // creme baunilha
+  '#a7f3d0', // verde água suave
+  '#bfdbfe', // azul bebê
+  '#e2e8f0', // cinza reboco claro
+  '#fde68a', // amarelo pastel
+  '#fecaca', // rosa salmão
+  '#f1f5f9', // branco fosco
+  '#fed7aa', // pêssego
+  '#d6d3d1', // areia / cimento
+  '#ddd6fe', // lilás claro
+  '#dcfce7', // menta clara
+  '#fcd34d', // ocre/mostarda
+  '#cbd5e1', // cinza chumbo claro
+  '#ffe4e6', // rosa claro (#35B vibe)
+  '#bae6fd', // azul celeste
+];
+
+const FENCE_PALETTES = ['#cbd5e1', '#e2e8f0', '#94a3b8', '#d6d3d1', '#fef3c7', '#f1f5f9', '#9ca3af', '#fed7aa'];
+const CAR_PALETTES = ['#1f2937', '#111827', '#334155', '#7f1d1d', '#1e3a8a', '#e2e8f0', '#991b1b', '#0f766e', '#64748b'];
+const AWNING_PAIRS: Array<[BlockIdType, BlockIdType]> = [
+  [BlockId.WOOL_RED, BlockId.CONCRETE_WHITE],
+  [BlockId.GOLD, BlockId.CONCRETE_WHITE],
+  [BlockId.DIAMOND, BlockId.CONCRETE_WHITE],
+  [BlockId.GRASS, BlockId.GOLD],
+  [BlockId.WOOL_RED, BlockId.GOLD],
+  [BlockId.ASPHALT, BlockId.CONCRETE_WHITE],
+];
+
+type Cardinal = 'E' | 'W' | 'N' | 'S';
+
 function buildTownBlueprint(): TownBlueprint {
   const cells = new Map<string, TownCell>();
   const finishes = new Map<string, BlockFaceFinishes>();
+  const rng = createRng(58112336);
+
+  const pick = <T,>(arr: T[]): T => arr[Math.floor(rng() * arr.length)];
+  const rInt = (min: number, max: number) => min + Math.floor(rng() * (max - min + 1));
 
   const set = (wx: number, wy: number, wz: number, id: BlockIdType, meta = 0) => {
+    if (isUserHouseFootprint(wx, wz)) return;
+    if (wx < AREA_MIN_X || wx > AREA_MAX_X || wz < AREA_MIN_Z || wz > AREA_MAX_Z) return;
+    if (wy < 1 || wy >= 46) return;
     cells.set(keyOf(wx, wy, wz), { id, meta });
   };
 
   const clear = (wx: number, wy: number, wz: number) => {
+    if (isUserHouseFootprint(wx, wz)) return;
     const k = keyOf(wx, wy, wz);
     cells.set(k, { id: BlockId.AIR, meta: 0 });
     finishes.delete(k);
@@ -91,24 +154,41 @@ function buildTownBlueprint(): TownBlueprint {
   };
 
   const paintFace = (wx: number, wy: number, wz: number, face: FaceDirection, paintColor?: string) => {
+    if (isUserHouseFootprint(wx, wz)) return;
     const k = keyOf(wx, wy, wz);
     const cur = finishes.get(k) ?? {};
     cur[face] = paintColor ? { plastered: true, paintColor } : { plastered: true };
     finishes.set(k, cur);
   };
 
-  const paintSides = (
-    wx: number,
-    wy: number,
-    wz: number,
-    extFace: FaceDirection,
-    extColor?: string,
-    intFace?: FaceDirection,
-    intColor = '#f8fafc'
+  const paintAllSides = (wx: number, wy: number, wz: number, color: string) => {
+    paintFace(wx, wy, wz, FaceDir.NORTH, color);
+    paintFace(wx, wy, wz, FaceDir.SOUTH, color);
+    paintFace(wx, wy, wz, FaceDir.EAST, color);
+    paintFace(wx, wy, wz, FaceDir.WEST, color);
+  };
+
+  const setPainted = (wx: number, wy: number, wz: number, color: string, meta = 0) => {
+    set(wx, wy, wz, BlockId.CONCRETE_WHITE, meta);
+    paintAllSides(wx, wy, wz, color);
+  };
+
+  const fillPainted = (
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    color: string,
+    meta = 0
   ) => {
-    paintFace(wx, wy, wz, extFace, extColor);
-    if (intFace !== undefined) {
-      paintFace(wx, wy, wz, intFace, intColor);
+    for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) {
+      for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++) {
+        for (let z = Math.min(z0, z1); z <= Math.max(z0, z1); z++) {
+          setPainted(x, y, z, color, meta);
+        }
+      }
     }
   };
 
@@ -117,773 +197,957 @@ function buildTownBlueprint(): TownBlueprint {
     set(wx, wy + 1, wz, id, packMeta(BlockShape.FULL, rot, false, true));
   };
 
-  const placePitchedRoof = (
-    x0: number,
-    z0: number,
-    x1: number,
-    z1: number,
-    eaveY: number,
-    ridgeAxis: 'x' | 'z',
-    gableId: BlockIdType,
-    gableExtColor?: string
-  ) => {
-    if (ridgeAxis === 'x') {
-      const midZ = Math.floor((z0 + z1) / 2);
-      const halfSpan = midZ - z0;
-      // Overhanging eaves + slopes along X from x0 - 1 to x1 + 1
-      for (let x = x0 - 1; x <= x1 + 1; x++) {
-        for (let step = 0; step <= halfSpan; step++) {
-          const ry = eaveY - 1 + step;
-          const zS = z0 - 1 + step;
-          const zN = z1 + 1 - step;
+  const placeRoofPitchedZ = (x0: number, x1: number, z0: number, z1: number, eaveY: number, gableColor: string, useBricks = false) => {
+    const midX = Math.floor((x0 + x1) / 2);
+    const halfSpan = Math.min(4, Math.max(1, midX - x0));
+    for (let z = z0; z <= z1; z++) {
+      for (let s = 0; s <= halfSpan; s++) {
+        const ry = eaveY + Math.floor(s * 0.5);
+        const xW = x0 + s;
+        const xE = x1 - s;
+        if (xW < xE) {
+          set(xW, ry, z, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_TIMBER, 3));
+          set(xE, ry, z, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_TIMBER, 1));
+        } else {
+          set(xW, ry, z, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_RIDGE, 1));
+        }
+      }
+      const topY = eaveY + Math.floor(halfSpan * 0.5);
+      if ((x1 - x0) % 2 === 0) set(midX, topY, z, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_RIDGE, 1));
+    }
+    for (const gz of [z0, z1]) {
+      for (let x = x0 + 1; x <= x1 - 1; x++) {
+        const dist = Math.abs(x - midX);
+        const h = Math.max(0, Math.floor((halfSpan - dist) * 0.5));
+        for (let y = eaveY; y < eaveY + h; y++) {
+          if (useBricks) set(x, y, gz, BlockId.BRICKS);
+          else setPainted(x, y, gz, gableColor);
+        }
+      }
+    }
+  };
+
+  const placeRoofPitchedX = (x0: number, x1: number, z0: number, z1: number, eaveY: number, gableColor: string, useBricks = false) => {
+    const midZ = Math.floor((z0 + z1) / 2);
+    const halfSpan = Math.min(4, Math.max(1, midZ - z0));
+    for (let x = x0; x <= x1; x++) {
+      for (let s = 0; s <= halfSpan; s++) {
+        const ry = eaveY + Math.floor(s * 0.5);
+        const zS = z0 + s;
+        const zN = z1 - s;
+        if (zS < zN) {
           set(x, ry, zS, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_TIMBER, 0));
           set(x, ry, zN, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_TIMBER, 2));
+        } else {
+          set(x, ry, zS, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_RIDGE, 0));
         }
-        set(x, eaveY + halfSpan, midZ, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_RIDGE, 0));
       }
-      // Solid gable walls closing West (x0) and East (x1) ends
-      for (const gx of [x0, x1]) {
-        const extFace = gx === x0 ? FaceDir.WEST : FaceDir.EAST;
-        for (let z = z0 + 1; z <= z1 - 1; z++) {
-          const distFromCenter = Math.abs(z - midZ);
-          const maxFillY = eaveY + (halfSpan - distFromCenter) - 1;
-          for (let y = eaveY; y <= maxFillY; y++) {
-            set(gx, y, z, gableId);
-            if (gableExtColor) paintFace(gx, y, z, extFace, gableExtColor);
+      const topY = eaveY + Math.floor(halfSpan * 0.5);
+      if ((z1 - z0) % 2 === 0) set(x, topY, midZ, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_RIDGE, 0));
+    }
+    for (const gx of [x0, x1]) {
+      for (let z = z0 + 1; z <= z1 - 1; z++) {
+        const dist = Math.abs(z - midZ);
+        const h = Math.max(0, Math.floor((halfSpan - dist) * 0.5));
+        for (let y = eaveY; y < eaveY + h; y++) {
+          if (useBricks) set(gx, y, z, BlockId.BRICKS);
+          else setPainted(gx, y, z, gableColor);
+        }
+      }
+    }
+  };
+
+  const placeTree = (tx: number, tz: number, height = 5, lush = false) => {
+    for (let y = 6; y < 6 + height; y++) set(tx, y, tz, BlockId.LOG);
+    const topY = 5 + height;
+    const rad = lush ? 3 : 2;
+    for (let dx = -rad; dx <= rad; dx++) {
+      for (let dz = -rad; dz <= rad; dz++) {
+        for (let dy = -1; dy <= (lush ? 2 : 1); dy++) {
+          const dist = Math.abs(dx) + Math.abs(dz) + Math.abs(dy);
+          if (dist <= (lush ? 4 : 3) && !(dx === 0 && dz === 0 && dy <= 0)) {
+            set(tx + dx, topY + dy, tz + dz, BlockId.LEAVES);
+          }
+        }
+      }
+    }
+    set(tx, topY + (lush ? 2 : 1), tz, BlockId.LEAVES);
+  };
+
+  const placeWaterTank = (wx: number, wy: number, wz: number) => {
+    fillPainted(wx, wy, wz, wx + 1, wy + 1, wz + 1, '#1d4ed8');
+  };
+
+  const placeSatDish = (wx: number, wy: number, wz: number) => {
+    set(wx, wy, wz, BlockId.IRON_BARS);
+    set(wx, wy + 1, wz, BlockId.CONCRETE_WHITE, packMeta(BlockShape.SLAB_BOTTOM));
+  };
+
+  const placeUtilityPole = (px: number, pz: number, lampDirX: number, lampDirZ = 0, tall = false, transformer = false) => {
+    const top = tall ? 16 : 14;
+    for (let y = 6; y <= top; y++) {
+      set(px, y, pz, BlockId.STONE, packMeta(BlockShape.PILLAR));
+    }
+    // Crossbars for high & low voltage lines
+    if (lampDirZ === 0) {
+      set(px - 1, top - 1, pz, BlockId.IRON_BARS);
+      set(px, top - 1, pz, BlockId.IRON_BARS);
+      set(px + 1, top - 1, pz, BlockId.IRON_BARS);
+    } else {
+      set(px, top - 1, pz - 1, BlockId.IRON_BARS);
+      set(px, top - 1, pz, BlockId.IRON_BARS);
+      set(px, top - 1, pz + 1, BlockId.IRON_BARS);
+    }
+    if (transformer) {
+      setPainted(px, top - 4, pz + (lampDirZ === 0 ? 1 : 0), '#64748b');
+    }
+    // Streetlamp arm
+    if (lampDirX !== 0) {
+      set(px + lampDirX, top - 3, pz, BlockId.IRON_BARS);
+      set(px + lampDirX * 2, top - 3, pz, BlockId.LAMP_ON);
+    } else if (lampDirZ !== 0) {
+      set(px, top - 3, pz + lampDirZ, BlockId.IRON_BARS);
+      set(px, top - 3, pz + lampDirZ * 2, BlockId.LAMP_ON);
+    }
+  };
+
+  const placeWire = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, sag = 0.8) => {
+    const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), Math.abs(z1 - z0));
+    if (steps === 0) return;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const wx = Math.round(x0 + (x1 - x0) * t);
+      const wy = Math.round(y0 + (y1 - y0) * t - Math.sin(t * Math.PI) * sag);
+      const wz = Math.round(z0 + (z1 - z0) * t);
+      set(wx, wy, wz, BlockId.IRON_BARS);
+    }
+  };
+
+  const placeCar = (wx: number, wz: number, alongZ: boolean, bodyColor: string, hasRedCover = false) => {
+    if (alongZ) {
+      for (let z = wz; z <= wz + 3; z++) {
+        for (let x = wx; x <= wx + 1; x++) {
+          const isWheel = z === wz || z === wz + 3;
+          set(x, 6, z, isWheel ? BlockId.ASPHALT : BlockId.CONCRETE_WHITE);
+          if (!isWheel) paintAllSides(x, 6, z, bodyColor);
+        }
+      }
+      set(wx, 7, wz + 1, BlockId.GLASS);
+      set(wx + 1, 7, wz + 1, BlockId.GLASS);
+      set(wx, 7, wz + 2, hasRedCover ? BlockId.WOOL_RED : BlockId.GLASS);
+      set(wx + 1, 7, wz + 2, hasRedCover ? BlockId.WOOL_RED : BlockId.GLASS);
+      if (hasRedCover) {
+        set(wx, 7, wz, BlockId.WOOL_RED);
+        set(wx + 1, 7, wz, BlockId.WOOL_RED);
+      } else {
+        set(wx, 6, wz + 3, BlockId.LAMP_ON);
+        set(wx + 1, 6, wz + 3, BlockId.WOOL_RED);
+      }
+      setPainted(wx, 7, wz + 1, hasRedCover ? '#b91c1c' : bodyColor, packMeta(BlockShape.SLAB_TOP));
+      setPainted(wx + 1, 7, wz + 1, hasRedCover ? '#b91c1c' : bodyColor, packMeta(BlockShape.SLAB_TOP));
+    } else {
+      for (let x = wx; x <= wx + 3; x++) {
+        for (let z = wz; z <= wz + 1; z++) {
+          const isWheel = x === wx || x === wx + 3;
+          set(x, 6, z, isWheel ? BlockId.ASPHALT : BlockId.CONCRETE_WHITE);
+          if (!isWheel) paintAllSides(x, 6, z, bodyColor);
+        }
+      }
+      set(wx + 1, 7, wz, BlockId.GLASS);
+      set(wx + 1, 7, wz + 1, BlockId.GLASS);
+      set(wx + 2, 7, wz, BlockId.GLASS);
+      set(wx + 2, 7, wz + 1, BlockId.GLASS);
+      setPainted(wx + 1, 7, wz, bodyColor, packMeta(BlockShape.SLAB_TOP));
+      setPainted(wx + 1, 7, wz + 1, bodyColor, packMeta(BlockShape.SLAB_TOP));
+      set(wx + 3, 6, wz, BlockId.LAMP_ON);
+      set(wx + 3, 6, wz + 1, BlockId.WOOL_RED);
+    }
+  };
+
+  const placeMotorcycle = (wx: number, wz: number, color: BlockIdType = BlockId.WOOL_RED) => {
+    set(wx, 6, wz, BlockId.ASPHALT, packMeta(BlockShape.SLAB_BOTTOM));
+    set(wx, 6, wz + 1, color, packMeta(BlockShape.SLAB_BOTTOM));
+    set(wx, 7, wz + 1, BlockId.IRON_BARS);
+  };
+
+  const placeMarketStall = (x0: number, z0: number, w: number, d: number, c1: BlockIdType, c2: BlockIdType, goods: BlockIdType) => {
+    const x1 = x0 + w - 1;
+    const z1 = z0 + d - 1;
+    // Counter base & goods
+    for (let x = x0; x <= x1; x++) {
+      set(x, 6, z0, BlockId.PLANKS);
+      set(x, 6, z1, BlockId.PLANKS);
+      if (d >= 3) set(x, 6, z0 + 1, goods, packMeta(BlockShape.SLAB_BOTTOM));
+    }
+    // Corner wood poles
+    for (const px of [x0, x1]) {
+      for (const pz of [z0, z1]) {
+        set(px, 7, pz, BlockId.LOG, packMeta(BlockShape.PILLAR));
+        set(px, 8, pz, BlockId.LOG, packMeta(BlockShape.PILLAR));
+      }
+    }
+    // Striped canvas awning
+    for (let x = x0; x <= x1; x++) {
+      for (let z = z0; z <= z1; z++) {
+        set(x, 9, z, (x + z) % 2 === 0 ? c1 : c2, packMeta(BlockShape.SLAB_BOTTOM));
+      }
+    }
+    set(Math.floor((x0 + x1) / 2), 8, Math.floor((z0 + z1) / 2), BlockId.LAMP_ON);
+  };
+
+  /**
+   * Procedural unique Brazilian house generator — ensures NO two neighboring houses share the same facade!
+   */
+  let prevColorIdx = -1;
+  const buildUniqueHouse = (x0: number, x1: number, z0: number, z1: number, facing: Cardinal, forcedOpts?: {
+    wallColor?: string;
+    floors?: number;
+    hasBricks?: boolean;
+    hasCobogo?: boolean;
+    hasWaterTank?: boolean;
+    hasSatDish?: boolean;
+    fenceStyle?: number;
+    roofStyle?: number;
+  }) => {
+    // Pick distinct color from previous house
+    let cIdx = Math.floor(rng() * HOUSE_PALETTES.length);
+    if (cIdx === prevColorIdx) cIdx = (cIdx + 1 + Math.floor(rng() * 5)) % HOUSE_PALETTES.length;
+    prevColorIdx = cIdx;
+
+    const wallColor = forcedOpts?.wallColor ?? HOUSE_PALETTES[cIdx];
+    const fenceColor = pick(FENCE_PALETTES);
+    const hasBricks = forcedOpts?.hasBricks ?? rng() < 0.22;
+    const floors = forcedOpts?.floors ?? (rng() < 0.26 ? 2 : rng() < 0.08 ? 3 : 1);
+    const floorH = 3;
+    const wallH = floors * floorH + (rng() < 0.35 && floors === 1 ? 1 : 0);
+    const fenceStyle = forcedOpts?.fenceStyle ?? rInt(0, 5); // 0=none, 1=closed wall, 2=low+bars, 3=portico, 4=open garage, 5=low wall+garden
+    const roofStyle = forcedOpts?.roofStyle ?? rInt(0, 4); // 0=pitchedZ, 1=pitchedX, 2=flat parapet, 3=stepped platibanda, 4=brick rooftop annex
+    const setback = fenceStyle === 0 ? 0 : rInt(1, 2);
+    const doorBlock: BlockIdType = pick([BlockId.DOOR_WOOD, BlockId.DOOR_WHITE, BlockId.DOOR_MODERN, BlockId.DOOR_VENEZIANA]);
+    const windowBlock: BlockIdType = pick([BlockId.VENEZIANA_WINDOW_3, BlockId.WINDOW_FRAME, BlockId.GLASS]);
+    const gateBlock: BlockIdType = pick([BlockId.IRON_BARS, BlockId.DOOR_MODERN, BlockId.DOOR_VENEZIANA]);
+
+    // Footprint adjusted by setback for front yard/porch
+    let bx0 = x0, bx1 = x1, bz0 = z0, bz1 = z1;
+    if (facing === 'E') bx1 -= setback;
+    if (facing === 'W') bx0 += setback;
+    if (facing === 'N') bz1 -= setback;
+    if (facing === 'S') bz0 += setback;
+    if (bx1 - bx0 < 4 || bz1 - bz0 < 4) {
+      bx0 = x0; bx1 = x1; bz0 = z0; bz1 = z1;
+    }
+
+    const wallId = hasBricks ? BlockId.BRICKS : BlockId.CONCRETE_WHITE;
+    const rot: BlockRotation = facing === 'E' ? 1 : facing === 'W' ? 3 : facing === 'N' ? 2 : 0;
+
+    // Ground floor ceramic/concrete base matching user's architectural finish
+    fill(x0, 5, z0, x1, 5, z1, pick([BlockId.WHITE_CERAMIC, BlockId.DIAGONAL_CERAMIC, BlockId.COBBLESTONE]));
+    clearBox(bx0 + 1, 6, bz0 + 1, bx1 - 1, 5 + wallH, bz1 - 1);
+
+    // Helper: realistic thin WALL_CENTER blocks along straight spans, FULL at corners so joints seal cleanly!
+    const rectWallMeta = (x: number, z: number, rx0: number, rx1: number, rz0: number, rz1: number) => {
+      const onX = x === rx0 || x === rx1;
+      const onZ = z === rz0 || z === rz1;
+      if (onX && onZ) return packMeta(BlockShape.FULL);
+      return packMeta(BlockShape.WALL_CENTER, onX ? 1 : 0);
+    };
+
+    // Outer shell walls (thin architectural masonry walls instead of bulky 1x1 cubes!)
+    for (let x = bx0; x <= bx1; x++) {
+      for (let z = bz0; z <= bz1; z++) {
+        if (x !== bx0 && x !== bx1 && z !== bz0 && z !== bz1) continue;
+        const wm = rectWallMeta(x, z, bx0, bx1, bz0, bz1);
+        for (let y = 6; y <= 5 + wallH; y++) {
+          const upperBrick = !hasBricks && floors >= 2 && y >= 9 && rng() < 0.08;
+          if (hasBricks || upperBrick) {
+            set(x, y, z, BlockId.BRICKS, wm);
+          } else {
+            setPainted(x, y, z, wallColor, wm);
+          }
+        }
+      }
+    }
+
+    // Internal floor slabs for multi-story houses
+    for (let f = 1; f < floors; f++) {
+      fill(bx0, 5 + f * floorH + 1, bz0, bx1, 5 + f * floorH + 1, bz1, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+    }
+
+    // Roof variation
+    const eaveY = 6 + wallH;
+    fill(bx0, eaveY, bz0, bx1, eaveY, bz1, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+    if (roofStyle === 0) {
+      placeRoofPitchedZ(bx0, bx1, bz0, bz1, eaveY, wallColor, hasBricks);
+    } else if (roofStyle === 1) {
+      placeRoofPitchedX(bx0, bx1, bz0, bz1, eaveY, wallColor, hasBricks);
+    } else if (roofStyle === 2) {
+      for (let x = bx0; x <= bx1; x++) {
+        const wmN = rectWallMeta(x, bz0, bx0, bx1, bz0, bz1);
+        const wmS = rectWallMeta(x, bz1, bx0, bx1, bz0, bz1);
+        set(x, eaveY + 1, bz0, wallId, wmN); set(x, eaveY + 1, bz1, wallId, wmS);
+        if (!hasBricks) { paintAllSides(x, eaveY + 1, bz0, wallColor); paintAllSides(x, eaveY + 1, bz1, wallColor); }
+      }
+      for (let z = bz0; z <= bz1; z++) {
+        const wmW = rectWallMeta(bx0, z, bx0, bx1, bz0, bz1);
+        const wmE = rectWallMeta(bx1, z, bx0, bx1, bz0, bz1);
+        set(bx0, eaveY + 1, z, wallId, wmW); set(bx1, eaveY + 1, z, wallId, wmE);
+        if (!hasBricks) { paintAllSides(bx0, eaveY + 1, z, wallColor); paintAllSides(bx1, eaveY + 1, z, wallColor); }
+      }
+    } else if (roofStyle === 3) {
+      // Modern stepped Brazilian platibanda (thin masonry parapet!)
+      for (let x = bx0; x <= bx1; x++) {
+        const wmN = rectWallMeta(x, bz0, bx0, bx1, bz0, bz1);
+        const wmS = rectWallMeta(x, bz1, bx0, bx1, bz0, bz1);
+        setPainted(x, eaveY + 1, bz0, wallColor, wmN); setPainted(x, eaveY + 1, bz1, wallColor, wmS);
+        if (facing === 'N' || facing === 'S') {
+          if (Math.abs(x - Math.floor((bx0 + bx1) / 2)) <= 1) {
+            setPainted(x, eaveY + 2, facing === 'N' ? bz1 : bz0, fenceColor, packMeta(BlockShape.WALL_CENTER, 0));
+          }
+        }
+      }
+      for (let z = bz0; z <= bz1; z++) {
+        const wmW = rectWallMeta(bx0, z, bx0, bx1, bz0, bz1);
+        const wmE = rectWallMeta(bx1, z, bx0, bx1, bz0, bz1);
+        setPainted(bx0, eaveY + 1, z, wallColor, wmW); setPainted(bx1, eaveY + 1, z, wallColor, wmE);
+        if (facing === 'E' || facing === 'W') {
+          if (Math.abs(z - Math.floor((bz0 + bz1) / 2)) <= 1) {
+            setPainted(facing === 'E' ? bx1 : bx0, eaveY + 2, z, fenceColor, packMeta(BlockShape.WALL_CENTER, 1));
           }
         }
       }
     } else {
-      const midX = Math.floor((x0 + x1) / 2);
-      const halfSpan = midX - x0;
-      for (let z = z0 - 1; z <= z1 + 1; z++) {
-        for (let step = 0; step <= halfSpan; step++) {
-          const ry = eaveY - 1 + step;
-          const xW = x0 - 1 + step;
-          const xE = x1 + 1 - step;
-          set(xW, ry, z, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_TIMBER, 1));
-          set(xE, ry, z, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_TIMBER, 3));
+      // Half-built brick rooftop room with thin brick walls (classic Bayeux skyline!)
+      const ax0 = bx0 + 1;
+      const ax1 = Math.min(bx1, ax0 + Math.max(3, Math.floor((bx1 - bx0) * 0.55)));
+      const az0 = bz0 + 1;
+      const az1 = Math.min(bz1, az0 + Math.max(3, Math.floor((bz1 - bz0) * 0.55)));
+      clearBox(ax0 + 1, eaveY + 1, az0 + 1, ax1 - 1, eaveY + 3, az1 - 1);
+      for (let x = ax0; x <= ax1; x++) {
+        for (let z = az0; z <= az1; z++) {
+          if (x !== ax0 && x !== ax1 && z !== az0 && z !== az1) continue;
+          const wm = rectWallMeta(x, z, ax0, ax1, az0, az1);
+          for (let y = eaveY + 1; y <= eaveY + 3; y++) set(x, y, z, BlockId.BRICKS, wm);
         }
-        set(midX, eaveY + halfSpan, z, BlockId.ROOF_TILES, packMeta(BlockShape.ROOF_RIDGE, 1));
       }
-      // Solid gable walls closing South (z0) and North (z1) ends
-      for (const gz of [z0, z1]) {
-        const extFace = gz === z0 ? FaceDir.SOUTH : FaceDir.NORTH;
-        for (let x = x0 + 1; x <= x1 - 1; x++) {
-          const distFromCenter = Math.abs(x - midX);
-          const maxFillY = eaveY + (halfSpan - distFromCenter) - 1;
-          for (let y = eaveY; y <= maxFillY; y++) {
-            set(x, y, gz, gableId);
-            if (gableExtColor) paintFace(x, y, gz, extFace, gableExtColor);
+      fill(ax0, eaveY + 4, az0, ax1, eaveY + 4, az1, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+    }
+
+    // Facade door, windows, upper balcony / cobogó
+    const midX = Math.floor((bx0 + bx1) / 2);
+    const midZ = Math.floor((bz0 + bz1) / 2);
+    const doorOff = rInt(-1, 1);
+
+    if (facing === 'E' || facing === 'W') {
+      const fx = facing === 'E' ? bx1 : bx0;
+      const dz = Math.max(bz0 + 1, Math.min(bz1 - 1, midZ + doorOff));
+      placeDoor(fx, 6, dz, doorBlock, rot);
+      for (let z = bz0 + 1; z <= bz1 - 1; z += 2) {
+        if (Math.abs(z - dz) >= 2) {
+          set(fx, 7, z, windowBlock, packMeta(BlockShape.FULL, rot));
+        }
+      }
+      for (let f = 1; f < floors; f++) {
+        const wy = 6 + f * floorH + 1;
+        for (let z = bz0 + 1; z <= bz1 - 1; z++) {
+          if (forcedOpts?.hasCobogo || (z % 2 === 0 && rng() < 0.65)) {
+            set(fx, wy, z, f === 1 && forcedOpts?.hasCobogo ? BlockId.IRON_BARS : windowBlock, packMeta(BlockShape.FULL, rot));
+            if (forcedOpts?.hasCobogo) set(fx, wy - 1, z, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, rot));
+          }
+        }
+      }
+    } else {
+      const fz = facing === 'N' ? bz1 : bz0;
+      const dx = Math.max(bx0 + 1, Math.min(bx1 - 1, midX + doorOff));
+      placeDoor(dx, 6, fz, doorBlock, rot);
+      for (let x = bx0 + 1; x <= bx1 - 1; x += 2) {
+        if (Math.abs(x - dx) >= 2) {
+          set(x, 7, fz, windowBlock, packMeta(BlockShape.FULL, rot));
+        }
+      }
+      for (let f = 1; f < floors; f++) {
+        const wy = 6 + f * floorH + 1;
+        for (let x = bx0 + 1; x <= bx1 - 1; x++) {
+          if (x % 2 === 0 && rng() < 0.65) {
+            set(x, wy, fz, windowBlock, packMeta(BlockShape.FULL, rot));
           }
         }
       }
     }
+
+    // Interior warm light
+    set(midX, 5 + floorH, midZ, BlockId.LAMP_ON);
+
+    // Front yard wall / gate / portico (thin masonry WALL_CENTER muros with corner pillars!)
+    if (fenceStyle > 0 && setback > 0) {
+      const isZLine = facing === 'E' || facing === 'W';
+      const wallShapeZ = packMeta(BlockShape.WALL_CENTER, 1);
+      const wallShapeX = packMeta(BlockShape.WALL_CENTER, 0);
+      if (isZLine) {
+        const wx = facing === 'E' ? x1 : x0;
+        const gateZ = Math.max(z0 + 1, Math.min(z1 - 1, midZ + rInt(-1, 1)));
+        for (let z = z0; z <= z1; z++) {
+          if (fenceStyle === 4 && Math.abs(z - gateZ) <= 1) continue; // open garage
+          const fm = z === z0 || z === z1 ? packMeta(BlockShape.FULL) : wallShapeZ;
+          setPainted(wx, 6, z, fenceColor, fm);
+          if (fenceStyle === 1 || fenceStyle === 3) setPainted(wx, 7, z, fenceColor, fm);
+          else if (fenceStyle === 2) set(wx, 7, z, BlockId.IRON_BARS);
+        }
+        if (fenceStyle !== 4) placeDoor(wx, 6, gateZ, gateBlock, rot);
+        if (fenceStyle === 3) {
+          set(wx, 8, gateZ, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+          set(wx, 8, Math.min(z1, gateZ + 1), BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+        }
+        if (fenceStyle === 5) {
+          set(wx + (facing === 'E' ? -1 : 1), 6, z0 + 1, BlockId.LEAVES);
+        }
+      } else {
+        const wz = facing === 'N' ? z1 : z0;
+        const gateX = Math.max(x0 + 1, Math.min(x1 - 1, midX + rInt(-1, 1)));
+        for (let x = x0; x <= x1; x++) {
+          if (fenceStyle === 4 && Math.abs(x - gateX) <= 1) continue;
+          const fm = x === x0 || x === x1 ? packMeta(BlockShape.FULL) : wallShapeX;
+          setPainted(x, 6, wz, fenceColor, fm);
+          if (fenceStyle === 1 || fenceStyle === 3) setPainted(x, 7, wz, fenceColor, fm);
+          else if (fenceStyle === 2) set(x, 7, wz, BlockId.IRON_BARS);
+        }
+        if (fenceStyle !== 4) placeDoor(gateX, 6, wz, gateBlock, rot);
+        if (fenceStyle === 3) {
+          set(gateX, 8, wz, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+        }
+        if (fenceStyle === 5) {
+          set(x0 + 1, 6, wz + (facing === 'N' ? -1 : 1), BlockId.LEAVES);
+        }
+      }
+    }
+
+    // Rooftop Brazilian props
+    if (forcedOpts?.hasWaterTank || (rng() < 0.25 && bx1 - bx0 >= 5)) {
+      placeWaterTank(bx0 + 1, eaveY + 1, bz0 + 1);
+    }
+    if (forcedOpts?.hasSatDish || rng() < 0.22) {
+      placeSatDish(bx1 - 1, eaveY + 1, bz1 - 1);
+    }
   };
 
-  const placeStreetLamp = (wx: number, wz: number) => {
-    set(wx, 5, wz, BlockId.STONE);
-    set(wx, 6, wz, BlockId.STONE, packMeta(BlockShape.PILLAR));
-    set(wx, 7, wz, BlockId.STONE, packMeta(BlockShape.PILLAR));
-    set(wx, 8, wz, BlockId.LAMP_ON);
+  /**
+   * Builds a row of tightly packed UNIQUE houses along a street segment!
+   */
+  const fillHouseRowZ = (x0: number, x1: number, zStart: number, zEnd: number, facing: 'E' | 'W') => {
+    let cur = zStart;
+    while (cur <= zEnd - 5) {
+      const rem = zEnd - cur + 1;
+      const lotLen = rem <= 12 ? rem : rInt(7, 11);
+      const lotEnd = Math.min(zEnd, cur + lotLen - 1);
+      // Avoid clipping the user's house on the West side of Manoel Francisco
+      if (facing === 'E' && x1 >= -44 && x0 <= -12 && lotEnd >= 3 && cur <= 18) {
+        cur = lotEnd + 1;
+        continue;
+      }
+      buildUniqueHouse(x0, x1, cur, lotEnd, facing);
+      cur = lotEnd + 1;
+    }
   };
 
-  // =====================================================================
-  // 1. CLEAN FLAT TOWN BASE + ASPHALT ROADS (STRAIGHT, CURVED, 1-WIDE & 3-WIDE)
-  // =====================================================================
-  fill(-23, 5, -23, 22, 5, 22, BlockId.GRASS);
-
-  // Main 3-wide looping avenue around the Central Square (inner edge ±9, outer edge ±11)
-  for (let x = -11; x <= 11; x++) {
-    for (let z = -11; z <= 11; z++) {
-      const m = Math.max(Math.abs(x), Math.abs(z));
-      if (m >= 9 && m <= 11) {
-        set(x, 5, z, BlockId.STONE);
-        set(x, 6, z, BlockId.ASPHALT);
-      }
+  const fillHouseRowX = (xStart: number, xEnd: number, z0: number, z1: number, facing: 'N' | 'S') => {
+    let cur = xStart;
+    while (cur <= xEnd - 5) {
+      const rem = xEnd - cur + 1;
+      const lotLen = rem <= 12 ? rem : rInt(7, 11);
+      const lotEnd = Math.min(xEnd, cur + lotLen - 1);
+      buildUniqueHouse(cur, lotEnd, z0, z1, facing);
+      cur = lotEnd + 1;
     }
-  }
+  };
 
-  // South entrance avenue spur (3-wide straight boulevard leading in from spawn)
-  for (let x = -1; x <= 1; x++) {
-    for (let z = -20; z <= -12; z++) {
-      set(x, 5, z, BlockId.STONE);
-      set(x, 6, z, BlockId.ASPHALT);
-    }
-  }
-  // West & East sidewalks along the South entrance boulevard
-  fill(-2, 5, -20, -2, 5, -12, BlockId.STONE);
-  fill(2, 5, -20, 2, 5, -12, BlockId.STONE);
-
-  // 1-wide curved delivery street branching East & turning North to the Mercadinho
-  for (let x = 12; x <= 17; x++) {
-    set(x, 5, -10, BlockId.STONE);
-    set(x, 6, -10, BlockId.ASPHALT);
-  }
-  for (let z = -9; z <= -5; z++) {
-    set(17, 5, z, BlockId.STONE);
-    set(17, 6, z, BlockId.ASPHALT);
-  }
-
-  // Outer avenue sidewalks (1-block STONE curb bordering buildings & yards)
-  fill(-12, 5, -12, -12, 5, 12, BlockId.STONE);
-  fill(12, 5, -12, 12, 5, 12, BlockId.STONE);
-  fill(-12, 5, 12, 12, 5, 12, BlockId.STONE);
-  fill(-12, 5, -12, -2, 5, -12, BlockId.STONE);
-  fill(2, 5, -12, 12, 5, -12, BlockId.STONE);
-
-  // Corner streetlamps along the avenues
-  placeStreetLamp(-12, -12);
-  placeStreetLamp(12, -12);
-  placeStreetLamp(-12, 12);
-  placeStreetLamp(12, 12);
-
-  // =====================================================================
-  // 2. PRAÇA CENTRAL (x ∈ [-8, 8], z ∈ [-8, 8])
-  // =====================================================================
-  // Outer STONE sidewalk ring around square
-  for (let i = -8; i <= 8; i++) {
-    set(i, 5, -8, BlockId.STONE);
-    set(i, 5, 8, BlockId.STONE);
-    set(-8, 5, i, BlockId.STONE);
-    set(8, 5, i, BlockId.STONE);
-  }
-  // COBBLESTONE cross paths & central plaza circle
-  fill(-1, 5, -7, 1, 5, 7, BlockId.COBBLESTONE);
-  fill(-7, 5, -1, 7, 5, 1, BlockId.COBBLESTONE);
-  fill(-2, 5, -2, 2, 5, 2, BlockId.COBBLESTONE);
-
-  // Central illuminated stone monument
-  set(0, 6, 0, BlockId.STONE);
-  set(0, 7, 0, BlockId.STONE, packMeta(BlockShape.PILLAR));
-  set(0, 8, 0, BlockId.GLOWSTONE);
-  for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
-    set(dx, 6, dz, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
-  }
-
-  // Park iron railings (IRON_BARS), benches, trees & streetlamps in the 4 quadrants
-  for (const sx of [-1, 1] as const) {
-    for (const sz of [-1, 1] as const) {
-      // Corner streetlamp
-      placeStreetLamp(sx * 7, sz * 7);
-
-      // Wrought-iron fence along outer perimeter (leaving gate gap near cross paths)
-      for (let k = 3; k <= 6; k++) {
-        set(sx * k, 6, sz * 7, BlockId.IRON_BARS);
-        set(sx * 7, 6, sz * k, BlockId.IRON_BARS);
-      }
-      // Corner & gate stone posts
-      set(sx * 3, 6, sz * 7, BlockId.STONE, packMeta(BlockShape.PILLAR));
-      set(sx * 7, 6, sz * 3, BlockId.STONE, packMeta(BlockShape.PILLAR));
-
-      // Wooden park benches facing the center plaza
-      set(sx * 3, 6, sz * 2, BlockId.PLANKS, packMeta(BlockShape.SLAB_BOTTOM));
-      set(sx * 4, 6, sz * 2, BlockId.PLANKS, packMeta(BlockShape.SLAB_BOTTOM));
-
-      // Decorative shrubs / shade trees
-      if (sx !== sz) {
-        const tx = sx * 5;
-        const tz = sz * 5;
-        for (let y = 6; y <= 8; y++) set(tx, y, tz, BlockId.LOG);
-        for (let dx = -1; dx <= 1; dx++) {
-          for (let dz = -1; dz <= 1; dz++) {
-            set(tx + dx, 8, tz + dz, BlockId.LEAVES);
-            if (Math.abs(dx) + Math.abs(dz) <= 1) {
-              set(tx + dx, 9, tz + dz, BlockId.LEAVES);
-            }
-          }
-        }
-        set(tx, 8, tz, BlockId.LOG);
-      } else {
-        set(sx * 5, 6, sz * 5, BlockId.LEAVES);
-        set(sx * 5, 7, sz * 5, BlockId.LEAVES);
-        set(sx * 4, 6, sz * 5, BlockId.LEAVES);
-        set(sx * 5, 6, sz * 4, BlockId.LEAVES);
-      }
-    }
-  }
-
-  // =====================================================================
-  // 3. CASA 1 — RESIDÊNCIA CLÁSSICA TIJOLO & CREME (x ∈ [-11, -3], z ∈ [-21, -15])
-  // Faces North (+Z) toward South Avenue
-  // =====================================================================
-  fill(-11, 5, -21, -3, 5, -15, BlockId.STONE);
-  fill(-10, 6, -20, -4, 6, -16, BlockId.WHITE_CERAMIC);
-
-  // Exterior walls y = 6..8 (BRICKS base + corners; plastered & painted cream upper walls)
-  for (let x = -11; x <= -3; x++) {
-    for (let z = -21; z <= -15; z++) {
-      const isCorner = (x === -11 || x === -3) && (z === -21 || z === -15);
-      const isEdge = x === -11 || x === -3 || z === -21 || z === -15;
-      if (!isEdge) continue;
-
-      if (isCorner) {
-        fill(x, 6, z, x, 8, z, BlockId.BRICKS);
-        continue;
-      }
-
-      if (z === -15) {
-        // Front North wall (+Z, rot = 2)
-        if (x === -7) continue; // door goes here
-        if (x === -8) {
-          // Boneca left of door (extends from West side of cell to door edge)
-          fill(x, 6, z, x, 7, z, BlockId.BRICKS, packMeta(BlockShape.BONECA, 2, false, false, 'right', 2));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-          paintSides(x, 8, z, FaceDir.NORTH, '#fef3c7', FaceDir.SOUTH);
-        } else if (x === -6) {
-          // Boneca right of door
-          fill(x, 6, z, x, 7, z, BlockId.BRICKS, packMeta(BlockShape.BONECA, 2, false, false, 'left', 2));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-          paintSides(x, 8, z, FaceDir.NORTH, '#fef3c7', FaceDir.SOUTH);
-        } else if (x === -9 || x === -5) {
-          set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-          paintFace(x, 6, z, FaceDir.SOUTH);
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 2));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-          paintSides(x, 8, z, FaceDir.NORTH, '#fef3c7', FaceDir.SOUTH);
-        } else {
-          set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-          paintFace(x, 6, z, FaceDir.SOUTH);
-          fill(x, 7, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-          paintSides(x, 7, z, FaceDir.NORTH, '#fef3c7', FaceDir.SOUTH);
-          paintSides(x, 8, z, FaceDir.NORTH, '#fef3c7', FaceDir.SOUTH);
-        }
-      } else if (z === -21) {
-        // Back South wall (-Z, rot = 0)
-        set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-        paintFace(x, 6, z, FaceDir.NORTH);
-        if (x === -7 || x === -6) {
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 0));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          paintSides(x, 8, z, FaceDir.SOUTH, '#fef3c7', FaceDir.NORTH);
-        } else {
-          fill(x, 7, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          paintSides(x, 7, z, FaceDir.SOUTH, '#fef3c7', FaceDir.NORTH);
-          paintSides(x, 8, z, FaceDir.SOUTH, '#fef3c7', FaceDir.NORTH);
-        }
-      } else {
-        // Side West (x=-11, rot=1) & East (x=-3, rot=3) walls
-        const isWest = x === -11;
-        const rot: BlockRotation = isWest ? 1 : 3;
-        const extF = isWest ? FaceDir.WEST : FaceDir.EAST;
-        const intF = isWest ? FaceDir.EAST : FaceDir.WEST;
-        set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-        paintFace(x, 6, z, intF);
-        if (z === -18) {
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, rot));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-          paintSides(x, 8, z, extF, '#fef3c7', intF);
-        } else {
-          fill(x, 7, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-          paintSides(x, 7, z, extF, '#fef3c7', intF);
-          paintSides(x, 8, z, extF, '#fef3c7', intF);
+  /**
+   * Helper for a colorful street shop / storefront along the avenue.
+   */
+  const buildShop = (
+    x0: number,
+    x1: number,
+    z0: number,
+    z1: number,
+    facing: Cardinal,
+    color: string,
+    awningA: BlockIdType,
+    awningB: BlockIdType,
+    signColor: string,
+    height = 4,
+    hasUpperFloor = false
+  ) => {
+    const totalH = height + (hasUpperFloor ? 3 : 0);
+    const rot: BlockRotation = facing === 'E' ? 1 : facing === 'W' ? 3 : facing === 'N' ? 2 : 0;
+    fill(x0, 5, z0, x1, 5, z1, BlockId.WHITE_CERAMIC);
+    clearBox(x0 + 1, 6, z0 + 1, x1 - 1, 5 + totalH, z1 - 1);
+    for (let x = x0; x <= x1; x++) {
+      for (let z = z0; z <= z1; z++) {
+        if (x !== x0 && x !== x1 && z !== z0 && z !== z1) continue;
+        const onX = x === x0 || x === x1;
+        const onZ = z === z0 || z === z1;
+        const wm = onX && onZ ? packMeta(BlockShape.FULL) : packMeta(BlockShape.WALL_CENTER, onX ? 1 : 0);
+        for (let y = 6; y <= 5 + totalH; y++) {
+          setPainted(x, y, z, y >= 6 + height ? pick(HOUSE_PALETTES) : color, wm);
         }
       }
     }
-  }
-  placeDoor(-7, 6, -15, BlockId.DOOR_WOOD, 2);
-
-  // Casa 1 Interior furniture & ceiling lights
-  set(-10, 6, -20, BlockId.FURNACE, packMeta(BlockShape.FULL, 0));
-  set(-9, 6, -20, BlockId.CRAFTING_TABLE);
-  set(-4, 6, -20, BlockId.CHEST, packMeta(BlockShape.FULL, 0));
-  set(-5, 6, -20, BlockId.CHEST, packMeta(BlockShape.FULL, 0));
-  set(-7, 9, -18, BlockId.LAMP_ON);
-  set(-4, 9, -17, BlockId.PLANKS, packMeta(BlockShape.BEAM, 0));
-  set(-10, 9, -17, BlockId.PLANKS, packMeta(BlockShape.BEAM, 0));
-
-  // Casa 1 Roof & Front Iron Fence
-  placePitchedRoof(-11, -21, -3, -15, 9, 'x', BlockId.BRICKS, '#fef3c7');
-  fill(-7, 5, -14, -7, 5, -13, BlockId.COBBLESTONE);
-  for (let x = -11; x <= -3; x++) {
-    if (x === -7) continue;
-    set(x, 6, -13, BlockId.IRON_BARS);
-  }
-  set(-8, 6, -13, BlockId.BRICKS, packMeta(BlockShape.PILLAR));
-  set(-6, 6, -13, BlockId.BRICKS, packMeta(BlockShape.PILLAR));
-  set(-11, 6, -14, BlockId.IRON_BARS);
-  set(-3, 6, -14, BlockId.IRON_BARS);
-
-  // =====================================================================
-  // 4. CASA 4 — RESIDÊNCIA ARDÓSIA & TIJOLOS (x ∈ [3, 11], z ∈ [-21, -15])
-  // Faces North (+Z) balancing the South entrance boulevard
-  // =====================================================================
-  fill(3, 5, -21, 11, 5, -15, BlockId.STONE);
-  fill(4, 6, -20, 10, 6, -16, BlockId.DIAGONAL_CERAMIC);
-
-  for (let x = 3; x <= 11; x++) {
-    for (let z = -21; z <= -15; z++) {
-      const isCorner = (x === 3 || x === 11) && (z === -21 || z === -15);
-      const isEdge = x === 3 || x === 11 || z === -21 || z === -15;
-      if (!isEdge) continue;
-
-      if (isCorner) {
-        fill(x, 6, z, x, 8, z, BlockId.BRICKS);
-        continue;
+    fill(x0, 6 + totalH, z0, x1, 6 + totalH, z1, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+    const midZ = Math.floor((z0 + z1) / 2);
+    const midX = Math.floor((x0 + x1) / 2);
+    if (facing === 'E' || facing === 'W') {
+      const fx = facing === 'E' ? x1 : x0;
+      const ax = fx + (facing === 'E' ? 1 : -1);
+      for (let z = z0 + 1; z <= z1 - 1; z++) {
+        set(fx, 6, z, z === midZ || z === midZ + 1 ? BlockId.AIR : BlockId.GLASS);
+        set(fx, 7, z, z === midZ || z === midZ + 1 ? BlockId.AIR : BlockId.GLASS);
+        set(ax, 8, z, z % 2 === 0 ? awningA : awningB, packMeta(BlockShape.SLAB_BOTTOM));
+        setPainted(fx, 9, z, signColor);
       }
+    } else {
+      const fz = facing === 'N' ? z1 : z0;
+      const az = fz + (facing === 'N' ? 1 : -1);
+      for (let x = x0 + 1; x <= x1 - 1; x++) {
+        set(x, 6, fz, x === midX || x === midX + 1 ? BlockId.AIR : BlockId.GLASS);
+        set(x, 7, fz, x === midX || x === midX + 1 ? BlockId.AIR : BlockId.GLASS);
+        set(x, 8, az, x % 2 === 0 ? awningA : awningB, packMeta(BlockShape.SLAB_BOTTOM));
+        setPainted(x, 9, fz, signColor);
+      }
+    }
+    // Ceiling light inside (3D counters, shelves, products & signs come from CityInteriors3D!)
+    set(midX, 5 + height, midZ, BlockId.LAMP_ON);
+    void rot;
+  };
 
-      if (z === -15) {
-        if (x === 7) continue;
-        if (x === 6) {
-          fill(x, 6, z, x, 7, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.BONECA, 2, false, false, 'right', 2));
-          set(x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 2));
-          paintSides(x, 8, z, FaceDir.NORTH, '#e2e8f0', FaceDir.SOUTH);
-        } else if (x === 8) {
-          fill(x, 6, z, x, 7, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.BONECA, 2, false, false, 'left', 2));
-          set(x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 2));
-          paintSides(x, 8, z, FaceDir.NORTH, '#e2e8f0', FaceDir.SOUTH);
-        } else if (x === 5 || x === 9) {
-          set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 2));
-          set(x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 2));
-          paintSides(x, 8, z, FaceDir.NORTH, '#e2e8f0', FaceDir.SOUTH);
-        } else {
-          set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-          fill(x, 7, z, x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 2));
-          paintSides(x, 7, z, FaceDir.NORTH, '#e2e8f0', FaceDir.SOUTH);
-          paintSides(x, 8, z, FaceDir.NORTH, '#e2e8f0', FaceDir.SOUTH);
-        }
-      } else if (z === -21) {
-        set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-        if (x === 7 || x === 8) {
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 0));
-          set(x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 0));
-          paintSides(x, 8, z, FaceDir.SOUTH, '#e2e8f0', FaceDir.NORTH);
-        } else {
-          fill(x, 7, z, x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 0));
-          paintSides(x, 7, z, FaceDir.SOUTH, '#e2e8f0', FaceDir.NORTH);
-          paintSides(x, 8, z, FaceDir.SOUTH, '#e2e8f0', FaceDir.NORTH);
-        }
-      } else {
-        const isWest = x === 3;
-        const rot: BlockRotation = isWest ? 1 : 3;
-        const extF = isWest ? FaceDir.WEST : FaceDir.EAST;
-        const intF = isWest ? FaceDir.EAST : FaceDir.WEST;
-        set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-        if (z === -18) {
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, rot));
-          set(x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, rot));
-          paintSides(x, 8, z, extF, '#e2e8f0', intF);
-        } else {
-          fill(x, 7, z, x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, rot));
-          paintSides(x, 7, z, extF, '#e2e8f0', intF);
-          paintSides(x, 8, z, extF, '#e2e8f0', intF);
-        }
+  // =========================================================================
+  // 1. MALHA VIÁRIA COMPLETA DE MÁRIO ANDREAZZA (Bayeux - PB)
+  // =========================================================================
+  // Smooth drivable asphalt roads — painted yellow dashed lines & crosswalks come from PowerGrid3D!
+  const drawRoadZ = (x0: number, x1: number, z0: number, z1: number) => {
+    fill(x0, 5, z0, x1, 5, z1, BlockId.ASPHALT);
+    // Flush sidewalks
+    fill(x0 - 2, 5, z0, x0 - 1, 5, z1, BlockId.COBBLESTONE);
+    fill(x1 + 1, 5, z0, x1 + 2, 5, z1, BlockId.COBBLESTONE);
+  };
+
+  const drawRoadX = (x0: number, x1: number, z0: number, z1: number) => {
+    fill(x0, 5, z0, x1, 5, z1, BlockId.ASPHALT);
+    fill(x0, 5, z0 - 2, x1, 5, z0 - 1, BlockId.COBBLESTONE);
+    fill(x0, 5, z1 + 1, x1, 5, z1 + 2, BlockId.COBBLESTONE);
+  };
+
+  // --- Avenidas e Ruas Principais ---
+  // Av. Mário Andreazza (avenida larga mão dupla — totalmente livre para dirigir!)
+  drawRoadZ(35, 46, -114, 114);
+  // Rua dos Anjos (leste)
+  drawRoadZ(80, 86, -114, 114);
+  // Rua Manoel Francisco (RUA DO USUÁRIO — preservando casa x:-44..-12, z:3..18!)
+  drawRoadZ(-9, -4, -114, 114);
+  fill(-11, 5, 3, -10, 5, 18, BlockId.CONCRETE_WHITE); // calçada lisa em frente à casa do usuário
+  // Rua São João Batista (oeste, com curva suave após a escola!)
+  drawRoadZ(-57, -52, -114, 2);
+  drawRoadZ(-67, -62, 1, 114);
+  fill(-67, 5, -2, -52, 5, 4, BlockId.ASPHALT);
+  fill(-67, 5, -4, -58, 5, -3, BlockId.COBBLESTONE);
+  fill(-61, 5, 5, -52, 5, 6, BlockId.COBBLESTONE);
+  // Rua Chico Mendes (extremo oeste)
+  drawRoadZ(-96, -90, -114, 114);
+
+  // --- Ruas Transversais (Leste–Oeste) ---
+  // Av. Vereador Genival Guedes (grande avenida transversal sul)
+  drawRoadX(-116, 116, -51, -44);
+  // Rua Severina Alexandre da Silva (esquina norte da Rua Manoel Francisco!)
+  drawRoadX(-116, 116, 44, 50);
+  // Rua Compositor Luiz Gonzaga (extremo sul)
+  drawRoadX(-116, 116, -96, -90);
+  // Rua Margarida Maria Alves (extremo norte)
+  drawRoadX(-116, 116, 89, 95);
+  // Travessa Santa Luzia (ligação Manoel Francisco -> Av. Mário Andreazza)
+  drawRoadX(-3, 34, 16, 20);
+
+  // =========================================================================
+  // 2. ÍCONES DA RUA MANOEL FRANCISCO (Fotos 1 e 2 + Sua Casa Intacta!)
+  // =========================================================================
+  // #35 — Muro cinza c/ caixa de correio preta + pórtico + parabólica
+  buildUniqueHouse(-24, -12, -6, 2, 'E', {
+    wallColor: '#f5d0b5',
+    floors: 1,
+    fenceStyle: 3,
+    roofStyle: 0,
+    hasSatDish: true,
+    hasBricks: false,
+  });
+  set(-12, 7, 1, BlockId.ASPHALT); // caixa de correio preta embutida
+
+  // Sobrado da Varanda de Cobogó (Foto 1 — z: -17..-7)
+  fill(-25, 5, -17, -12, 5, -7, BlockId.COBBLESTONE);
+  clearBox(-24, 6, -16, -14, 8, -8);
+  for (let x = -25; x <= -13; x++) {
+    for (let z = -17; z <= -7; z++) {
+      if (x !== -25 && x !== -13 && z !== -17 && z !== -7) continue;
+      for (let y = 6; y <= 8; y++) {
+        if (z === -17 && y >= 7) set(x, y, z, BlockId.BRICKS);
+        else setPainted(x, y, z, '#f2c8d2');
       }
     }
   }
-  placeDoor(7, 6, -15, BlockId.DOOR_MODERN, 2);
-
-  set(4, 6, -20, BlockId.NOTE_BLOCK);
-  set(5, 6, -20, BlockId.CHEST, packMeta(BlockShape.FULL, 0));
-  set(10, 6, -20, BlockId.CRAFTING_TABLE);
-  set(7, 9, -18, BlockId.LAMP_ON);
-
-  placePitchedRoof(3, -21, 11, -15, 9, 'x', BlockId.CONCRETE_WHITE, '#e2e8f0');
-  fill(7, 5, -14, 7, 5, -13, BlockId.COBBLESTONE);
-  for (let x = 3; x <= 11; x++) {
-    if (x === 7) continue;
-    set(x, 6, -13, BlockId.IRON_BARS);
+  placeDoor(-13, 6, -10, BlockId.DOOR_MODERN, 1);
+  set(-13, 7, -13, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 1));
+  set(-13, 7, -15, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 1));
+  for (let z = -17; z <= -7; z++) setPainted(-12, 6, z, '#cbd5e1');
+  clear(-12, 6, -10);
+  // External concrete stairs on South side
+  for (let i = 0; i < 4; i++) {
+    set(-12, 6 + i, -16 + i, BlockId.STONE, packMeta(BlockShape.STAIRS, 2));
+    set(-13, 6 + i, -16 + i, BlockId.STONE);
   }
-  set(6, 6, -13, BlockId.BRICKS, packMeta(BlockShape.PILLAR));
-  set(8, 6, -13, BlockId.BRICKS, packMeta(BlockShape.PILLAR));
-  set(3, 6, -14, BlockId.IRON_BARS);
-  set(11, 6, -14, BlockId.IRON_BARS);
+  fill(-25, 9, -17, -12, 9, -7, BlockId.STONE);
+  clearBox(-24, 10, -16, -13, 12, -8);
+  for (let y = 10; y <= 12; y++) {
+    for (let z = -17; z <= -7; z++) set(-25, y, z, BlockId.BRICKS);
+    for (let x = -25; x <= -12; x++) { set(x, y, -17, BlockId.BRICKS); setPainted(x, y, -7, '#dcfce7'); }
+  }
+  for (let z = -16; z <= -8; z++) {
+    set(-12, 10, z, BlockId.VENEZIANA_WINDOW_3, packMeta(BlockShape.FULL, 1));
+    set(-12, 11, z, BlockId.IRON_BARS);
+  }
+  for (const pz of [-17, -12, -7]) {
+    set(-12, 10, pz, BlockId.CONCRETE_WHITE, packMeta(BlockShape.PILLAR));
+    set(-12, 11, pz, BlockId.CONCRETE_WHITE, packMeta(BlockShape.PILLAR));
+    set(-12, 12, pz, BlockId.CONCRETE_WHITE, packMeta(BlockShape.PILLAR));
+  }
+  placeRoofPitchedZ(-25, -12, -17, -7, 13, '#e2e8f0');
 
-  // =====================================================================
-  // 5. CASA 2 — SOBRADO MODERNO AZUL & BRANCO C/ VARANDA (x ∈ [-21, -15], z ∈ [-6, 4])
-  // Faces East (+X) toward West Avenue
-  // =====================================================================
-  fill(-21, 5, -6, -15, 5, 4, BlockId.STONE);
-  fill(-20, 6, -5, -16, 6, 3, BlockId.WHITE_CERAMIC);
+  // Rest of West side South of user's house down to Av. Genival Guedes
+  fillHouseRowZ(-24, -12, -41, -18, 'E');
 
-  // Ground floor walls y = 6..8 + Second floor slab y = 9 + Upper floor walls y = 10..12
-  for (let x = -21; x <= -15; x++) {
-    for (let z = -6; z <= 4; z++) {
-      const isCorner = (x === -21 || x === -15) && (z === -6 || z === 4);
-      const isEdge = x === -21 || x === -15 || z === -6 || z === 4;
-      if (!isEdge) continue;
+  // #4 — Muro branco c/ pórtico piramidal + parabólica (Foto 2 — z: 19..26)
+  buildUniqueHouse(-24, -12, 19, 26, 'E', {
+    wallColor: '#f5d0b5',
+    floors: 1,
+    fenceStyle: 3,
+    roofStyle: 0,
+    hasSatDish: true,
+    hasBricks: false,
+  });
+  // Muro longo + monte de areia na calçada (Foto 2 — z: 27..31)
+  for (let z = 27; z <= 31; z++) {
+    setPainted(-12, 6, z, '#9ca3af');
+    setPainted(-12, 7, z, '#9ca3af');
+    setPainted(-12, 8, z, '#cbd5e1', packMeta(BlockShape.SLAB_BOTTOM));
+  }
+  set(-11, 6, 29, BlockId.SAND, packMeta(BlockShape.SLAB_BOTTOM));
+  set(-11, 6, 30, BlockId.SAND, packMeta(BlockShape.SLAB_BOTTOM));
+  set(-11, 6, 28, BlockId.SAND, packMeta(BlockShape.RAMP, 3));
 
-      if (isCorner) {
-        fill(x, 6, z, x, 12, z, BlockId.BRICKS);
-        continue;
+  // Prédio/Sobrado alto de tijolo aparente 3 ANDARES (Ícone da Foto 2 — z: 32..41)
+  fill(-25, 5, 32, -13, 5, 41, BlockId.COBBLESTONE);
+  clearBox(-24, 6, 33, -15, 16, 40);
+  for (let x = -25; x <= -15; x++) {
+    for (let z = 32; z <= 41; z++) {
+      if (x !== -25 && x !== -15 && z !== 32 && z !== 41) continue;
+      for (let y = 6; y <= 16; y++) set(x, y, z, BlockId.BRICKS);
+    }
+  }
+  for (const wy of [10, 14]) {
+    clear(-15, wy, 35); clear(-15, wy + 1, 35);
+    clear(-15, wy, 38); clear(-15, wy + 1, 38);
+    clear(-18, wy, 32); clear(-18, wy + 1, 32);
+    clear(-21, wy, 32); clear(-21, wy + 1, 32);
+  }
+  fill(-25, 17, 32, -15, 17, 41, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+  fillPainted(-14, 6, 32, -12, 8, 41, '#fef3c7');
+  clearBox(-14, 6, 33, -13, 7, 40);
+  placeDoor(-12, 6, 35, BlockId.DOOR_VENEZIANA, 1);
+  placeDoor(-12, 6, 39, BlockId.DOOR_MODERN, 1);
+
+  // =========================================================================
+  // 3. GRANDES PONTOS REAIS DE MÁRIO ANDREAZZA (Escola, Praça, Pizzaria, Bar, Mercado, Igreja, Creche, Campo, Oficina!)
+  // =========================================================================
+
+  // --- ESCOLA MUNICIPAL EMEF JOANA FORTUNATO (x: -87..-60, z: -41..-6) ---
+  fill(-87, 5, -41, -60, 5, -6, BlockId.STONE);
+  // Blue/white school perimeter wall with wide front gate on East side
+  for (let x = -87; x <= -60; x++) {
+    setPainted(x, 6, -41, '#1d4ed8'); setPainted(x, 7, -41, '#f8fafc');
+    setPainted(x, 6, -6, '#1d4ed8'); setPainted(x, 7, -6, '#f8fafc');
+  }
+  for (let z = -41; z <= -6; z++) {
+    setPainted(-87, 6, z, '#1d4ed8'); setPainted(-87, 7, z, '#f8fafc');
+    if (z < -25 || z > -21) {
+      setPainted(-60, 6, z, '#1d4ed8'); setPainted(-60, 7, z, '#f8fafc');
+    } else {
+      set(-60, 7, z, BlockId.IRON_BARS);
+    }
+  }
+  // Two classroom blocks (ground + 2nd floor awning)
+  for (const bz of [-39, -18]) {
+    fillPainted(-85, 6, bz, -64, 10, bz + 9, '#f8fafc');
+    clearBox(-84, 6, bz + 1, -65, 9, bz + 8);
+    // Blue school trim stripe & doors/windows
+    for (let x = -84; x <= -65; x++) {
+      setPainted(x, 6, bz, '#1d4ed8');
+      setPainted(x, 6, bz + 9, '#1d4ed8');
+      if (x % 4 === 0) {
+        set(x, 7, bz + 9, BlockId.GLASS); set(x, 8, bz + 9, BlockId.GLASS);
       }
+    }
+    placeDoor(-78, 6, bz + 9, BlockId.DOOR_WOOD, 2);
+    placeDoor(-70, 6, bz + 9, BlockId.DOOR_WOOD, 2);
+    set(-75, 9, bz + 4, BlockId.LAMP_ON);
+    set(-69, 9, bz + 4, BlockId.LAMP_ON);
+    placeRoofPitchedX(-85, -64, bz, bz + 9, 11, '#dbeafe');
+  }
+  // School courtyard sports court (Quadra Poliesportiva)
+  fill(-84, 5, -28, -66, 5, -20, BlockId.ASPHALT);
+  for (let x = -83; x <= -67; x++) { set(x, 5, -28, BlockId.CONCRETE_WHITE); set(x, 5, -20, BlockId.CONCRETE_WHITE); }
+  for (let z = -28; z <= -20; z++) { set(-83, 5, z, BlockId.CONCRETE_WHITE); set(-75, 5, z, BlockId.CONCRETE_WHITE); set(-67, 5, z, BlockId.CONCRETE_WHITE); }
+  // Goals
+  for (const gx of [-83, -67]) {
+    set(gx, 6, -25, BlockId.IRON_BARS); set(gx, 6, -23, BlockId.IRON_BARS);
+    set(gx, 7, -25, BlockId.IRON_BARS); set(gx, 7, -24, BlockId.IRON_BARS); set(gx, 7, -23, BlockId.IRON_BARS);
+  }
+  // Flagpole
+  for (let y = 6; y <= 11; y++) set(-62, y, -29, BlockId.IRON_BARS);
+  set(-61, 11, -29, BlockId.GRASS); set(-61, 10, -29, BlockId.GOLD);
 
-      if (x === -15) {
-        // East facade (+X, rot = 3)
-        // Ground floor (y = 6..8): door at z = -1 with Bonecas at z = -2, 0; panoramic windows at z = 1..2
-        if (z === -2) {
-          fill(x, 6, z, x, 7, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.BONECA, 3, false, false, 'left', 1));
-          set(x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 3));
-          paintSides(x, 8, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-        } else if (z === 0) {
-          fill(x, 6, z, x, 7, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.BONECA, 3, false, false, 'right', 1));
-          set(x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 3));
-          paintSides(x, 8, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-        } else if (z === -1) {
-          // Door placed below
-        } else if (z === 1 || z === 2 || z === -4) {
-          set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 3));
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 3));
-          set(x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 3));
-          paintSides(x, 8, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-        } else {
-          set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 3));
-          fill(x, 7, z, x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 3));
-          paintSides(x, 7, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-          paintSides(x, 8, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-        }
+  // --- PRAÇA DO MÁRIO ANDREAZZA + FEIRINHA & BARRACAS (x: -1..32, z: -41..-16) ---
+  fill(-1, 5, -41, 32, 5, -16, BlockId.COBBLESTONE);
+  fill(2, 5, -38, 12, 5, -19, BlockId.GRASS);
+  fill(19, 5, -38, 29, 5, -19, BlockId.GRASS);
+  // Central covered kiosk (coreto)
+  fill(11, 5, -33, 20, 5, -24, BlockId.STONE);
+  for (const kx of [12, 19]) {
+    for (const kz of [-32, -25]) {
+      for (let y = 6; y <= 9; y++) set(kx, y, kz, BlockId.CONCRETE_WHITE, packMeta(BlockShape.PILLAR));
+    }
+  }
+  fill(11, 10, -33, 20, 10, -24, BlockId.ROOF_TILES, packMeta(BlockShape.SLAB_BOTTOM));
+  set(15, 9, -28, BlockId.LAMP_ON);
+  set(16, 9, -28, BlockId.LAMP_ON);
+  // Plaza benches & lush trees
+  for (const bx of [5, 8, 23, 26]) {
+    set(bx, 6, -30, BlockId.PLANKS, packMeta(BlockShape.SLAB_BOTTOM));
+    set(bx + 1, 6, -30, BlockId.PLANKS, packMeta(BlockShape.SLAB_BOTTOM));
+  }
+  placeTree(4, -36, 6, true);
+  placeTree(27, -36, 6, true);
+  placeTree(4, -21, 5, true);
+  placeTree(27, -21, 5, true);
+  // 6 Colorful street market stalls (barracas de feira!)
+  placeMarketStall(2, -17, 4, 2, BlockId.WOOL_RED, BlockId.CONCRETE_WHITE, BlockId.WOOL_RED);
+  placeMarketStall(7, -17, 4, 2, BlockId.GRASS, BlockId.GOLD, BlockId.GRASS);
+  placeMarketStall(12, -17, 4, 2, BlockId.DIAMOND, BlockId.CONCRETE_WHITE, BlockId.SAND);
+  placeMarketStall(17, -17, 4, 2, BlockId.GOLD, BlockId.WOOL_RED, BlockId.GOLD);
+  placeMarketStall(22, -17, 4, 2, BlockId.CONCRETE_WHITE, BlockId.WOOL_RED, BlockId.CONCRETE_WHITE);
+  placeMarketStall(27, -17, 4, 2, BlockId.DIAMOND, BlockId.GOLD, BlockId.LEAVES);
 
-        // Floor divider band y = 9
-        set(x, 9, z, BlockId.CONCRETE_WHITE);
-
-        // Second floor East wall (y = 10..12): balcony door at z = -1, panoramic windows at z = 1..2 & -3
-        if (z === -1) {
-          // Balcony door placed below
-        } else if (z === -2) {
-          fill(x, 10, z, x, 11, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.BONECA, 3, false, false, 'left', 1));
-          set(x, 12, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 3));
-          paintSides(x, 12, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-        } else if (z === 0) {
-          fill(x, 10, z, x, 11, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.BONECA, 3, false, false, 'right', 1));
-          set(x, 12, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 3));
-          paintSides(x, 12, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-        } else if (z === 1 || z === 2 || z === -3) {
-          set(x, 10, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 3));
-          paintSides(x, 10, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-          set(x, 11, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 3));
-          set(x, 12, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 3));
-          paintSides(x, 12, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-        } else {
-          fill(x, 10, z, x, 12, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, 3));
-          for (let y = 10; y <= 12; y++) paintSides(x, y, z, FaceDir.EAST, '#bfdbfe', FaceDir.WEST);
-        }
-      } else {
-        // West (x=-21, rot=1), South (z=-6, rot=0), North (z=4, rot=2) walls
-        let rot: BlockRotation = 1;
-        let extF: FaceDirection = FaceDir.WEST;
-        let intF: FaceDirection = FaceDir.EAST;
-        if (z === -6) {
-          rot = 0;
-          extF = FaceDir.SOUTH;
-          intF = FaceDir.NORTH;
-        } else if (z === 4) {
-          rot = 2;
-          extF = FaceDir.NORTH;
-          intF = FaceDir.SOUTH;
-        }
-
-        const isWinCol =
-          (x === -21 && (z === -2 || z === 1)) ||
-          ((z === -6 || z === 4) && (x === -18 || x === -17));
-
-        set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-        fill(x, 7, z, x, 8, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, rot));
-        set(x, 9, z, BlockId.CONCRETE_WHITE);
-        fill(x, 10, z, x, 12, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.WALL_EDGE, rot));
-
-        if (isWinCol) {
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, rot));
-          set(x, 11, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, rot));
-        }
-
-        for (const y of [7, 8, 10, 11, 12]) {
-          if (isWinCol && (y === 7 || y === 11)) continue;
-          paintSides(x, y, z, extF, '#bfdbfe', intF);
-        }
+  // --- SUPERMERCADO & PADARIA MÁRIO ANDREAZZA (x: 49..77, z: -18..18) ---
+  fill(49, 5, -18, 77, 5, 18, BlockId.ASPHALT); // estacionamento
+  fill(56, 5, -16, 76, 5, 16, BlockId.WHITE_CERAMIC);
+  clearBox(57, 6, -15, 75, 11, 15);
+  for (let x = 56; x <= 76; x++) {
+    for (let z = -16; z <= 16; z++) {
+      if (x !== 56 && x !== 76 && z !== -16 && z !== 16) continue;
+      for (let y = 6; y <= 11; y++) {
+        setPainted(x, y, z, y >= 10 ? '#1d4ed8' : y === 9 ? '#facc15' : '#f8fafc');
       }
     }
   }
-
-  placeDoor(-15, 6, -1, BlockId.DOOR_MODERN, 3);
-  placeDoor(-15, 10, -1, BlockId.DOOR_MODERN, 3);
-
-  // Second floor deck & DIAGONAL_CERAMIC floor + walkable stairwell
-  fill(-20, 9, -5, -16, 9, 3, BlockId.CONCRETE_WHITE);
-  fill(-20, 10, -5, -16, 10, 3, BlockId.DIAGONAL_CERAMIC);
-  // Open stairwell along z = -5, x = -16..-19
-  clearBox(-19, 9, -5, -16, 10, -5);
-  set(-16, 6, -5, BlockId.PLANKS, packMeta(BlockShape.STAIRS, 3));
-  set(-17, 7, -5, BlockId.PLANKS, packMeta(BlockShape.STAIRS, 3));
-  set(-18, 8, -5, BlockId.PLANKS, packMeta(BlockShape.STAIRS, 3));
-  set(-19, 9, -5, BlockId.PLANKS, packMeta(BlockShape.STAIRS, 3));
-
-  // Second-story balcony cantilevered over front door + IRON_BARS railing
-  for (let z = -3; z <= 1; z++) {
-    set(-14, 9, z, BlockId.CONCRETE_WHITE, packMeta(BlockShape.SLAB_TOP));
-    set(-14, 10, z, BlockId.IRON_BARS);
+  fill(56, 12, -16, 76, 12, 16, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+  // Wide glass storefront & double entrance
+  for (let z = -12; z <= 12; z++) {
+    if (Math.abs(z) <= 2) { clear(56, 6, z); clear(56, 7, z); clear(56, 8, z); }
+    else { set(56, 6, z, BlockId.GLASS); set(56, 7, z, BlockId.GLASS); }
   }
-  set(-14, 10, -3, BlockId.CONCRETE_WHITE, packMeta(BlockShape.PILLAR));
-  set(-14, 10, 1, BlockId.CONCRETE_WHITE, packMeta(BlockShape.PILLAR));
+  // Supermarket ceiling lights (aisles, coolers, bakery, checkouts & carts come from CityInteriors3D!)
+  for (const lz of [-10, 0, 10]) { set(60, 11, lz, BlockId.LAMP_ON); set(68, 11, lz, BlockId.LAMP_ON); }
+  placeCar(50, -12, true, '#e2e8f0');
+  placeCar(50, 4, true, '#1e3a8a');
 
-  // Front yard path + IRON_BARS garden fence along East road curb (x = -13)
-  fill(-14, 5, -1, -13, 5, -1, BlockId.COBBLESTONE);
-  for (let z = -6; z <= 4; z++) {
-    if (z === -1) continue;
-    set(-13, 6, z, BlockId.IRON_BARS);
+  // --- PIZZARIA & LANCHONETE DA AVENIDA (x: 49..77, z: 22..41) ---
+  fill(49, 5, 22, 77, 5, 41, BlockId.STONE);
+  buildShop(55, 76, 23, 40, 'W', '#b91c1c', BlockId.WOOL_RED, BlockId.CONCRETE_WHITE, '#111827', 5, false);
+  // Domed oven, pizzas, counter, boxes, menu, tables & patio umbrellas come from CityInteriors3D!
+  for (const tz of [26, 36]) {
+    set(52, 10, tz, BlockId.LAMP_ON);
   }
-  set(-13, 6, -2, BlockId.BRICKS, packMeta(BlockShape.PILLAR));
-  set(-13, 6, 0, BlockId.BRICKS, packMeta(BlockShape.PILLAR));
 
-  // Interior furniture & lights for Sobrado
-  set(-20, 6, 3, BlockId.CHEST, packMeta(BlockShape.FULL, 1));
-  set(-20, 6, 2, BlockId.NOTE_BLOCK);
-  set(-18, 8, 0, BlockId.LAMP_ON);
-  set(-20, 10, 3, BlockId.CHEST, packMeta(BlockShape.FULL, 1));
-  set(-18, 12, 0, BlockId.LAMP_ON);
-
-  // Pitched ROOF_TILES roof over 2nd floor
-  placePitchedRoof(-21, -6, -15, 4, 13, 'z', BlockId.CONCRETE_WHITE, '#bfdbfe');
-
-  // =====================================================================
-  // 6. LOJINHA 1 — PADARIA & CAFÉ DA VILA (x ∈ [-10, -2], z ∈ [14, 20])
-  // Faces South (-Z) toward North Avenue & Praça
-  // =====================================================================
-  fill(-10, 5, 14, -2, 5, 20, BlockId.STONE);
-  fill(-10, 5, 12, -2, 5, 13, BlockId.COBBLESTONE); // front café patio
-  fill(-9, 6, 15, -3, 6, 19, BlockId.DIAGONAL_CERAMIC);
-
-  for (let x = -10; x <= -2; x++) {
-    for (let z = 14; z <= 20; z++) {
-      const isCorner = (x === -10 || x === -2) && (z === 14 || z === 20);
-      const isEdge = x === -10 || x === -2 || z === 14 || z === 20;
-      if (!isEdge) continue;
-
-      if (isCorner) {
-        fill(x, 6, z, x, 8, z, BlockId.BRICKS);
-        continue;
-      }
-
-      if (z === 14) {
-        // Storefront South wall (-Z, rot = 0)
-        if (x === -6) continue;
-        if (x === -7) {
-          fill(x, 6, z, x, 7, z, BlockId.BRICKS, packMeta(BlockShape.BONECA, 0, false, false, 'left', 2));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          paintSides(x, 8, z, FaceDir.SOUTH, '#fed7aa', FaceDir.NORTH);
-        } else if (x === -5) {
-          fill(x, 6, z, x, 7, z, BlockId.BRICKS, packMeta(BlockShape.BONECA, 0, false, false, 'right', 2));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          paintSides(x, 8, z, FaceDir.SOUTH, '#fed7aa', FaceDir.NORTH);
-        } else if (x === -9 || x === -8 || x === -4 || x === -3) {
-          // Wide bakery display windows
-          set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 0));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          paintSides(x, 8, z, FaceDir.SOUTH, '#fed7aa', FaceDir.NORTH);
-        }
-      } else if (z === 20) {
-        set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-        fill(x, 7, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-        paintSides(x, 7, z, FaceDir.NORTH, '#fed7aa', FaceDir.SOUTH);
-        paintSides(x, 8, z, FaceDir.NORTH, '#fed7aa', FaceDir.SOUTH);
-      } else {
-        const isWest = x === -10;
-        const rot: BlockRotation = isWest ? 1 : 3;
-        const extF = isWest ? FaceDir.WEST : FaceDir.EAST;
-        const intF = isWest ? FaceDir.EAST : FaceDir.WEST;
-        set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-        if (z === 17) {
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, rot));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-          paintSides(x, 8, z, extF, '#fed7aa', intF);
-        } else {
-          fill(x, 7, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-          paintSides(x, 7, z, extF, '#fed7aa', intF);
-          paintSides(x, 8, z, extF, '#fed7aa', intF);
-        }
-      }
-    }
+  // --- BAR & ESPETINHO DO ANDREAZZA (x: 49..77, z: -41..-22) ---
+  fill(49, 5, -41, 77, 5, -22, BlockId.COBBLESTONE);
+  buildShop(56, 76, -40, -23, 'W', '#1e293b', BlockId.GOLD, BlockId.ASPHALT, '#facc15', 4, true);
+  // Warm patio string lights (bar counter, taps, bottles, pool table, grill & tables come from CityInteriors3D!)
+  for (let z = -39; z <= -25; z += 4) {
+    set(51, 9, z, BlockId.LAMP_ON);
   }
-  placeDoor(-6, 6, 14, BlockId.DOOR_MODERN, 0);
 
-  // Red & white striped bakery awning (rot = 0: low at -Z, rises into storefront at +Z)
-  for (let x = -10; x <= -2; x++) {
-    const awningId = Math.abs(x) % 2 === 0 ? BlockId.WOOL_RED : BlockId.CONCRETE_WHITE;
-    set(x, 8, 13, awningId, packMeta(BlockShape.THIN_RAMP, 0));
+  // --- CORREDOR DE LOJAS & BARRACAS NA AV. MÁRIO ANDREAZZA (Oeste: x: 19..32) ---
+  buildShop(20, 32, -13, -4, 'E', '#f8fafc', BlockId.WOOL_RED, BlockId.CONCRETE_WHITE, '#dc2626', 4, false); // Farmácia
+  buildShop(20, 32, -3, 5, 'E', '#fbcfe8', BlockId.CONCRETE_WHITE, BlockId.WOOL_RED, '#db2777', 4, false); // Salão de Beleza
+  buildShop(20, 32, 6, 14, 'E', '#1e293b', BlockId.DIAMOND, BlockId.CONCRETE_WHITE, '#f59e0b', 4, false); // Barbearia / Celular
+  buildShop(20, 32, 23, 32, 'E', '#7e22ce', BlockId.CONCRETE_WHITE, BlockId.GOLD, '#6b21a8', 4, false); // Açaiteria
+  buildShop(20, 32, 33, 41, 'E', '#fb923c', BlockId.GOLD, BlockId.ASPHALT, '#ea580c', 4, false); // Material de Construção
+  // Building sand & brick pile outside construction shop
+  set(32, 6, 40, BlockId.BRICKS, packMeta(BlockShape.SLAB_BOTTOM));
+  set(33, 6, 41, BlockId.SAND, packMeta(BlockShape.SLAB_BOTTOM));
+  // Street food carts/stalls along avenue edge
+  placeMarketStall(31, -40, 2, 3, BlockId.GOLD, BlockId.CONCRETE_WHITE, BlockId.LEAVES); // água de coco / tapioca
+
+  // --- IGREJA / TEMPLO COMUNITÁRIO (x: -44..-14, z: 54..84) ---
+  fill(-44, 5, 54, -14, 5, 84, BlockId.STONE);
+  fillPainted(-40, 6, 59, -18, 12, 79, '#fef9c3');
+  clearBox(-39, 6, 60, -19, 11, 78);
+  // Front South double doors facing Rua Severina Alexandre
+  placeDoor(-30, 6, 59, BlockId.DOOR_WOOD, 0);
+  placeDoor(-28, 6, 59, BlockId.DOOR_WOOD, 0);
+  // Tall bell tower with golden cross
+  fillPainted(-31, 13, 58, -27, 20, 62, '#fef08a');
+  clear(-29, 17, 58); clear(-29, 18, 58);
+  for (let y = 21; y <= 25; y++) set(-29, y, 60, BlockId.GOLD);
+  set(-30, 23, 60, BlockId.GOLD); set(-28, 23, 60, BlockId.GOLD);
+  // Ceiling warm lights inside church (stage, pulpit, glowing cross & pews come from CityInteriors3D!)
+  set(-29, 11, 68, BlockId.LAMP_ON);
+  set(-29, 11, 74, BlockId.LAMP_ON);
+  placeRoofPitchedZ(-40, -18, 59, 79, 13, '#fef08a');
+
+  // --- CRECHE MÃE MANDA (x: -44..-14, z: -86..-55) ---
+  fill(-44, 5, -86, -14, 5, -55, BlockId.GRASS);
+  fillPainted(-41, 6, -83, -17, 9, -68, '#fef08a');
+  clearBox(-40, 6, -82, -18, 8, -69);
+  for (let x = -41; x <= -17; x += 4) {
+    setPainted(x, 6, -68, '#ef4444'); setPainted(x + 1, 6, -68, '#3b82f6');
+    setPainted(x + 2, 6, -68, '#22c55e'); setPainted(x + 3, 6, -68, '#f59e0b');
   }
-  // Café patio iron railings + outdoor table
-  for (const x of [-10, -9, -8, -4, -3, -2]) {
-    set(x, 6, 12, BlockId.IRON_BARS);
+  placeDoor(-29, 6, -68, BlockId.DOOR_WHITE, 2);
+  placeRoofPitchedX(-41, -17, -83, -68, 10, '#fde047');
+  // Low colorful fence & playground slide
+  for (let x = -44; x <= -14; x++) {
+    if (Math.abs(x - -29) > 2) set(x, 6, -55, BlockId.IRON_BARS);
   }
-  set(-8, 6, 13, BlockId.PLANKS, packMeta(BlockShape.SLAB_BOTTOM));
-  set(-4, 6, 13, BlockId.PLANKS, packMeta(BlockShape.SLAB_BOTTOM));
+  for (let i = 0; i < 3; i++) set(-36 + i, 6 + i, -62, BlockId.PLANKS);
+  for (let i = 0; i < 3; i++) set(-33 + i, 8 - i, -62, BlockId.GOLD, packMeta(BlockShape.RAMP, 1));
+  placeTree(-20, -60, 5, true);
 
-  // Bakery counter, ovens & display lights
-  fill(-8, 6, 17, -4, 6, 17, BlockId.PLANKS, packMeta(BlockShape.SLAB_BOTTOM));
-  set(-9, 6, 19, BlockId.FURNACE, packMeta(BlockShape.FULL, 2));
-  set(-8, 6, 19, BlockId.FURNACE, packMeta(BlockShape.FULL, 2));
-  set(-3, 6, 19, BlockId.CHEST, packMeta(BlockShape.FULL, 2));
-  set(-6, 9, 17, BlockId.LAMP_ON);
-  set(-4, 9, 17, BlockId.LAMP_ON);
-  set(-8, 9, 17, BlockId.LAMP_ON);
+  // --- QUADRA / CAMPO DE PELADA & BARZINHO DO CAMPO (x: 89..114, z: -41..-2) ---
+  fill(89, 5, -41, 114, 5, -2, BlockId.SAND);
+  for (let x = 90; x <= 113; x++) { set(x, 5, -40, BlockId.CONCRETE_WHITE); set(x, 5, -3, BlockId.CONCRETE_WHITE); }
+  for (let z = -40; z <= -3; z++) { set(90, 5, z, BlockId.CONCRETE_WHITE); set(113, 5, z, BlockId.CONCRETE_WHITE); }
+  for (let x = 90; x <= 113; x++) set(x, 5, -21, BlockId.CONCRETE_WHITE);
+  // Goals
+  for (const gz of [-40, -3]) {
+    for (let x = 99; x <= 104; x++) { set(x, 8, gz, BlockId.IRON_BARS); }
+    set(99, 6, gz, BlockId.IRON_BARS); set(99, 7, gz, BlockId.IRON_BARS);
+    set(104, 6, gz, BlockId.IRON_BARS); set(104, 7, gz, BlockId.IRON_BARS);
+  }
+  // Tall floodlight poles around the soccer field
+  for (const [fx, fz] of [[89, -41], [114, -41], [89, -2], [114, -2]] as Array<[number, number]>) {
+    for (let y = 6; y <= 14; y++) set(fx, y, fz, BlockId.IRON_BARS);
+    set(fx, 15, fz, BlockId.LAMP_ON);
+  }
 
-  placePitchedRoof(-10, 14, -2, 20, 9, 'x', BlockId.BRICKS, '#fed7aa');
-
-  // =====================================================================
-  // 7. CASA 3 — CASINHA DE TIJOLO COM CIMENTO (x ∈ [2, 10], z ∈ [14, 20])
-  // Faces South (-Z) toward North Avenue — showcases exposed brick & mortar!
-  // =====================================================================
-  fill(2, 5, 14, 10, 5, 20, BlockId.STONE);
-  fill(3, 6, 15, 9, 6, 19, BlockId.WHITE_CERAMIC);
-
-  for (let x = 2; x <= 10; x++) {
-    for (let z = 14; z <= 20; z++) {
-      const isCorner = (x === 2 || x === 10) && (z === 14 || z === 20);
-      const isEdge = x === 2 || x === 10 || z === 14 || z === 20;
-      if (!isEdge) continue;
-
-      if (isCorner) {
-        fill(x, 6, z, x, 8, z, BlockId.BRICKS);
-        continue;
-      }
-
-      if (z === 14) {
-        if (x === 6) continue;
-        if (x === 5) {
-          fill(x, 6, z, x, 7, z, BlockId.BRICKS, packMeta(BlockShape.BONECA, 0, false, false, 'left', 2));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          paintFace(x, 8, z, FaceDir.NORTH);
-        } else if (x === 7) {
-          fill(x, 6, z, x, 7, z, BlockId.BRICKS, packMeta(BlockShape.BONECA, 0, false, false, 'right', 2));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          paintFace(x, 8, z, FaceDir.NORTH);
-        } else if (x === 4 || x === 8) {
-          set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 0));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-        } else {
-          fill(x, 6, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 0));
-          paintFace(x, 7, z, FaceDir.NORTH, '#fef08a');
-          paintFace(x, 8, z, FaceDir.NORTH, '#fef08a');
-        }
-      } else if (z === 20) {
-        fill(x, 6, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 2));
-        if (x === 6) {
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 2));
-        }
-      } else {
-        const isWest = x === 2;
-        const rot: BlockRotation = isWest ? 1 : 3;
-        const intF = isWest ? FaceDir.EAST : FaceDir.WEST;
-        fill(x, 6, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-        if (z === 17) {
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, rot));
-        } else {
-          paintFace(x, 7, z, intF, '#fef08a');
-          paintFace(x, 8, z, intF, '#fef08a');
-        }
+  // --- OFICINA MECÂNICA & LAVA-JATO (x: -1..32, z: 54..84) ---
+  fill(-1, 5, 54, 32, 5, 84, BlockId.ASPHALT);
+  fill(4, 5, 62, 28, 5, 82, BlockId.STONE);
+  clearBox(5, 6, 63, 27, 11, 81);
+  for (let x = 4; x <= 28; x++) {
+    for (let z = 62; z <= 82; z++) {
+      if (x !== 4 && x !== 28 && z !== 62 && z !== 82) continue;
+      for (let y = 6; y <= 11; y++) {
+        if (z === 62 && x >= 8 && x <= 24 && y <= 9) continue; // open wide garage bays
+        set(x, y, z, BlockId.BRICKS);
       }
     }
   }
-  placeDoor(6, 6, 14, BlockId.DOOR_WOOD, 0);
+  fill(4, 12, 62, 28, 12, 82, BlockId.STONE, packMeta(BlockShape.SLAB_BOTTOM));
+  set(12, 10, 72, BlockId.LAMP_ON);
+  set(20, 10, 72, BlockId.LAMP_ON);
+  placeCar(10, 68, true, '#991b1b');
+  placeCar(18, 68, true, '#334155');
+  // Tire stack
+  set(26, 6, 63, BlockId.ASPHALT); set(26, 7, 63, BlockId.ASPHALT); set(25, 6, 63, BlockId.ASPHALT);
 
-  // Brick chimney on East wall & cozy interior
-  fill(10, 9, 17, 10, 12, 17, BlockId.BRICKS);
-  set(9, 6, 17, BlockId.FURNACE, packMeta(BlockShape.FULL, 3));
-  set(3, 6, 19, BlockId.CHEST, packMeta(BlockShape.FULL, 2));
-  set(6, 9, 17, BlockId.LAMP_ON);
+  // =========================================================================
+  // 4. TODAS AS DEMAIS QUADRAS RESIDENCIAIS (Casas 100% únicas e sem repetição!)
+  // =========================================================================
+  // East side of Rua Manoel Francisco (between Manoel Francisco & Av. Mário Andreazza / Praça)
+  fillHouseRowZ(-1, 16, -13, 13, 'W');
+  fillHouseRowZ(-1, 16, 23, 41, 'W');
+  // South & North corners of Manoel Francisco (beyond Av. Genival Guedes & Rua Severina)
+  fillHouseRowZ(-24, -12, -87, -54, 'E');
+  fillHouseRowZ(-1, 16, -87, -54, 'W');
+  fillHouseRowZ(-1, 16, -114, -99, 'W');
+  fillHouseRowZ(-24, -12, -114, -99, 'E');
+  fillHouseRowZ(-24, -12, 98, 114, 'E');
+  fillHouseRowZ(-1, 16, 98, 114, 'W');
 
-  placePitchedRoof(2, 14, 10, 20, 9, 'x', BlockId.BRICKS);
-  // Restore chimney top cleanly above roof
-  fill(10, 9, 17, 10, 12, 17, BlockId.BRICKS);
+  // West of user's house / Rua São João Batista
+  fillHouseRowZ(-49, -28, -41, -1, 'E');
+  fillHouseRowZ(-49, -28, 22, 41, 'E');
+  fillHouseRowZ(-49, -28, 54, 86, 'E'); // beside church
+  fillHouseRowZ(-59, -46, 54, 86, 'W');
+  fillHouseRowZ(-87, -70, 5, 41, 'E');
+  fillHouseRowZ(-87, -70, 54, 86, 'E');
+  fillHouseRowZ(-87, -70, -87, -54, 'E');
+  fillHouseRowZ(-49, -45, -87, -54, 'W');
+  fillHouseRowZ(-114, -99, -41, 41, 'E');
+  fillHouseRowZ(-114, -99, 54, 86, 'E');
+  fillHouseRowZ(-114, -99, -87, -54, 'E');
 
-  // Front yard wrought-iron fence along z = 12
-  fill(6, 5, 12, 6, 5, 13, BlockId.COBBLESTONE);
-  for (let x = 2; x <= 10; x++) {
-    if (x === 6) continue;
-    set(x, 6, 12, BlockId.IRON_BARS);
+  // East of Av. Mário Andreazza & Rua dos Anjos
+  fillHouseRowZ(49, 64, 54, 86, 'W');
+  fillHouseRowZ(66, 77, 54, 86, 'E');
+  fillHouseRowZ(49, 64, -87, -54, 'W');
+  fillHouseRowZ(66, 77, -87, -54, 'E');
+  fillHouseRowZ(89, 103, 5, 41, 'W');
+  fillHouseRowZ(89, 103, 54, 86, 'W');
+  fillHouseRowZ(89, 103, -87, -54, 'W');
+  fillHouseRowZ(105, 116, 5, 41, 'W');
+  fillHouseRowZ(105, 116, 54, 86, 'W');
+  fillHouseRowZ(105, 116, -87, -54, 'W');
+
+  // North & South border streets (Compositor Luiz Gonzaga & Margarida Maria Alves)
+  fillHouseRowX(20, 32, 98, 113, 'S');
+  fillHouseRowX(49, 77, 98, 113, 'S');
+  fillHouseRowX(89, 114, 98, 113, 'S');
+  fillHouseRowX(-87, -70, 98, 113, 'S');
+  fillHouseRowX(-59, -28, 98, 113, 'S');
+  fillHouseRowX(20, 32, -113, -99, 'N');
+  fillHouseRowX(49, 77, -113, -99, 'N');
+  fillHouseRowX(89, 114, -113, -99, 'N');
+  fillHouseRowX(-87, -70, -113, -99, 'N');
+  fillHouseRowX(-49, -28, -113, -99, 'N');
+
+  // Extra corner shops & bodegas along Av. Genival Guedes (varied facades instead of one huge block)
+  buildShop(20, 32, -86, -77, 'E', '#bae6fd', BlockId.DIAMOND, BlockId.CONCRETE_WHITE, '#0369a1', 4, true); // Padaria & Confeitaria
+  buildShop(20, 32, -76, -66, 'E', '#fde68a', BlockId.GOLD, BlockId.WOOL_RED, '#b45309', 4, false); // Depósito de Bebidas
+  buildShop(20, 32, -65, -54, 'E', '#fecaca', BlockId.WOOL_RED, BlockId.CONCRETE_WHITE, '#b91c1c', 4, true); // Loja de Roupas & Variedades
+  buildShop(-113, -99, -86, -73, 'E', '#fef08a', BlockId.GOLD, BlockId.CONCRETE_WHITE, '#b45309', 4, false); // Bodega / Mercadinho da Esquina
+  fillHouseRowZ(-113, -99, -71, -54, 'E');
+
+  // =========================================================================
+  // 5. CARROS, MOTOS, POSTES DE CONCRETO, TRANSFORMADORES & FIAÇÃO AÉREA REAL!
+  // =========================================================================
+  // Keep roads completely clear for the REAL drivable 3-seat 3D cars (Vehicles3D)!
+  void placeCar;
+  void CAR_PALETTES;
+  placeMotorcycle(-3, 10);
+  placeMotorcycle(33, 26, BlockId.DIAMOND);
+  placeMotorcycle(52, -26, BlockId.GOLD);
+
+  // Smooth tapered 3D concrete utility poles, crossarms, transformers, curved streetlamps,
+  // thick sagging catenary overhead power lines, and street signs are rendered by PowerGrid3D!
+  void placeUtilityPole;
+  void placeWire;
+
+  // Neighborhood tropical trees framing streets, yards, and corners (kept strictly off road asphalt!)
+  const treeCoords: Array<[number, number, number, boolean]> = [
+    [-26, -30, 5, true], [-26, 36, 6, true], [14, 13, 4, false], [29, -40, 5, false],
+    [-46, -42, 6, true], [-46, 42, 6, true], [33, -55, 6, true], [48, 55, 6, true],
+    [-88, -55, 6, true], [-88, 42, 6, true], [88, 42, 5, true], [88, -42, 6, true],
+    [16, -98, 5, true], [-30, 86, 6, true], [112, 86, 5, false], [-110, -86, 5, false],
+    [-110, 42, 6, true], [110, -98, 5, true],
+  ];
+  for (const [tx, tz, th, lush] of treeCoords) {
+    placeTree(tx, tz, th, lush);
   }
-  set(5, 6, 12, BlockId.BRICKS, packMeta(BlockShape.PILLAR));
-  set(7, 6, 12, BlockId.BRICKS, packMeta(BlockShape.PILLAR));
-
-  // =====================================================================
-  // 8. LOJINHA 2 — MERCADINHO & FERRAGEM (x ∈ [14, 20], z ∈ [-4, 4])
-  // Faces West (-X) toward East Avenue + connects to 1-wide curved alley at z = -5..-10
-  // =====================================================================
-  fill(14, 5, -4, 20, 5, 4, BlockId.STONE);
-  fill(12, 5, -4, 13, 5, 4, BlockId.COBBLESTONE); // covered sidewalk porch
-  fill(15, 6, -3, 19, 6, 3, BlockId.WHITE_CERAMIC);
-
-  for (let x = 14; x <= 20; x++) {
-    for (let z = -4; z <= 4; z++) {
-      const isCorner = (x === 14 || x === 20) && (z === -4 || z === 4);
-      const isEdge = x === 14 || x === 20 || z === -4 || z === 4;
-      if (!isEdge) continue;
-
-      if (isCorner) {
-        fill(x, 6, z, x, 8, z, BlockId.BRICKS);
-        continue;
-      }
-
-      if (x === 14) {
-        // Storefront West facade (-X, rot = 1)
-        if (z === 0) continue;
-        if (z === -1) {
-          fill(x, 6, z, x, 7, z, BlockId.BRICKS, packMeta(BlockShape.BONECA, 1, false, false, 'right', 2));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 1));
-          paintSides(x, 8, z, FaceDir.WEST, '#bbf7d0', FaceDir.EAST);
-        } else if (z === 1) {
-          fill(x, 6, z, x, 7, z, BlockId.BRICKS, packMeta(BlockShape.BONECA, 1, false, false, 'left', 2));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 1));
-          paintSides(x, 8, z, FaceDir.WEST, '#bbf7d0', FaceDir.EAST);
-        } else if (z === -3 || z === -2 || z === 2 || z === 3) {
-          set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 1));
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, 1));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 1));
-          paintSides(x, 8, z, FaceDir.WEST, '#bbf7d0', FaceDir.EAST);
-        }
-      } else if (x === 20) {
-        set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 3));
-        fill(x, 7, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, 3));
-        paintSides(x, 7, z, FaceDir.EAST, '#bbf7d0', FaceDir.WEST);
-        paintSides(x, 8, z, FaceDir.EAST, '#bbf7d0', FaceDir.WEST);
-      } else {
-        const isSouth = z === -4;
-        const rot: BlockRotation = isSouth ? 0 : 2;
-        const extF = isSouth ? FaceDir.SOUTH : FaceDir.NORTH;
-        const intF = isSouth ? FaceDir.NORTH : FaceDir.SOUTH;
-        set(x, 6, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-        if (x === 17) {
-          set(x, 7, z, BlockId.WINDOW_FRAME, packMeta(BlockShape.FULL, rot));
-          set(x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-          paintSides(x, 8, z, extF, '#bbf7d0', intF);
-        } else {
-          fill(x, 7, z, x, 8, z, BlockId.BRICKS, packMeta(BlockShape.WALL_EDGE, rot));
-          paintSides(x, 7, z, extF, '#bbf7d0', intF);
-          paintSides(x, 8, z, extF, '#bbf7d0', intF);
-        }
-      }
-    }
-  }
-  placeDoor(14, 6, 0, BlockId.DOOR_WOOD, 1);
-
-  // Striped shop awning along West storefront (rot = 1: low at -X, rises toward +X)
-  for (let z = -4; z <= 4; z++) {
-    const awningId = Math.abs(z) % 2 === 0 ? BlockId.WOOL_RED : BlockId.CONCRETE_WHITE;
-    set(13, 8, z, awningId, packMeta(BlockShape.THIN_RAMP, 1));
-  }
-
-  // Iron security grille along the delivery alley border (z = -5, x = 14..16, tall 2 blocks)
-  for (let x = 14; x <= 16; x++) {
-    set(x, 6, -5, BlockId.IRON_BARS);
-    set(x, 7, -5, BlockId.IRON_BARS);
-  }
-  set(13, 6, -5, BlockId.STONE, packMeta(BlockShape.PILLAR));
-
-  // Mercadinho display shelves & checkout counter
-  set(19, 6, -3, BlockId.GOLD);
-  set(19, 7, -3, BlockId.GLOWSTONE);
-  set(19, 6, -2, BlockId.DIAMOND);
-  set(19, 6, 2, BlockId.CRAFTING_TABLE);
-  set(19, 6, 3, BlockId.CHEST, packMeta(BlockShape.FULL, 3));
-  set(16, 6, 2, BlockId.PLANKS, packMeta(BlockShape.SLAB_BOTTOM));
-  set(16, 6, 3, BlockId.PLANKS, packMeta(BlockShape.SLAB_BOTTOM));
-  set(17, 9, 0, BlockId.LAMP_ON);
-  set(17, 9, -2, BlockId.LAMP_ON);
-  set(17, 9, 2, BlockId.LAMP_ON);
-
-  placePitchedRoof(14, -4, 20, 4, 9, 'z', BlockId.BRICKS, '#bbf7d0');
 
   return { cells, finishes };
 }

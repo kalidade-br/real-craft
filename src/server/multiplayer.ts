@@ -1231,6 +1231,35 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
         return;
       }
 
+      if (msg.type === 'vehicle:update' && msg.vehicle && typeof msg.vehicle.id === 'string') {
+        const v = msg.vehicle;
+        const safeSeats: [string | null, string | null, string | null] = [
+          typeof v.seats?.[0] === 'string' ? (v.seats[0] === 'local' ? activeClient.id : v.seats[0]) : null,
+          typeof v.seats?.[1] === 'string' ? (v.seats[1] === 'local' ? activeClient.id : v.seats[1]) : null,
+          typeof v.seats?.[2] === 'string' ? (v.seats[2] === 'local' ? activeClient.id : v.seats[2]) : null,
+        ];
+        broadcastRoom(
+          room,
+          {
+            type: 'vehicle:update',
+            fromId: activeClient.id,
+            vehicle: {
+              id: String(v.id).slice(0, 48),
+              x: Number(v.x) || 0,
+              y: Number(v.y) || 6,
+              z: Number(v.z) || 0,
+              yaw: Number(v.yaw) || 0,
+              speed: Number(v.speed) || 0,
+              steer: Number(v.steer) || 0,
+              seats: safeSeats,
+              t: Date.now(),
+            },
+          },
+          activeClient.id
+        );
+        return;
+      }
+
       if (msg.type === 'chat:send') {
         const text = typeof msg.message === 'string' ? msg.message.trim().slice(0, 220) : '';
         if (!text) return;

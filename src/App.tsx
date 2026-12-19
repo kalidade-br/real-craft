@@ -3,6 +3,7 @@ import {
   Armchair,
   ArrowUpFromLine,
   Box,
+  Car,
   Compass,
   Download,
   Droplets,
@@ -10,6 +11,7 @@ import {
   EyeOff,
   Feather,
   Gamepad2,
+  LogOut,
   Maximize2,
   Minimize2,
   Monitor,
@@ -18,6 +20,7 @@ import {
   Pause,
   Play,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Smartphone,
   Sun,
@@ -100,6 +103,7 @@ import { BlockRotation, BlockShape, BlockShapeType, NIB_SIZE_OPTIONS, NibSizeInd
 import { soundManager } from './game/sound';
 import { getBlockPreviewUrl } from './game/textures';
 import { ControlMode, ScreenYouTubeInfo, SeatedFurnitureInfo, TimeOfDay, TvRemoteInfo, VoxelEngine } from './game/VoxelEngine';
+import type { NearbyVehicleInfo, VehicleHudInfo } from './game/vehicles3D';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
@@ -310,6 +314,8 @@ export default function App() {
   const [furniturePreviews, setFurniturePreviews] = useState<Record<string, string>>({});
   const [furnitureSizes, setFurnitureSizes] = useState<Record<string, [number, number, number]>>({});
   const [seatedInfo, setSeatedInfo] = useState<SeatedFurnitureInfo | null>(null);
+  const [vehicleHud, setVehicleHud] = useState<VehicleHudInfo | null>(null);
+  const [nearbyVehicle, setNearbyVehicle] = useState<NearbyVehicleInfo | null>(null);
   const [tvRemote, setTvRemote] = useState<TvRemoteInfo | null>(null);
   const [screenYt, setScreenYt] = useState<ScreenYouTubeInfo | null>(null);
   const [youtubeOpen, setYoutubeOpen] = useState(false);
@@ -665,12 +671,22 @@ export default function App() {
       onWorldDelta: (voxels, furniture) => {
         mpClientRef.current?.sendWorldDelta(voxels, furniture);
       },
+      onVehicleHudChange: (hud) => {
+        setVehicleHud(hud);
+      },
+      onNearbyVehicleChange: (nearby) => {
+        setNearbyVehicle(nearby);
+      },
+      onVehicleStateEmit: (state) => {
+        mpClientRef.current?.sendVehicleUpdate(state);
+      },
     });
 
     engineRef.current = engine;
 
     const mpClient = new MultiplayerClient(skinRef.current, {
       onJoined: (info) => {
+        engine.setVehicleSelfPlayerId(info.selfId);
         setChatMessages(info.messages);
         setTimeOfDay(info.timeOfDay);
         engine.setTimeOfDay(info.timeOfDay);
@@ -682,6 +698,9 @@ export default function App() {
       },
       onWorldDelta: (voxels, furniture) => {
         engine.applyRemoteWorldDelta(voxels, furniture);
+      },
+      onVehicleUpdate: (_fromId, vehicle) => {
+        engine.applyRemoteVehicleState(vehicle);
       },
       onTimeChange: (tod) => {
         setTimeOfDay(tod);
@@ -1837,10 +1856,71 @@ export default function App() {
             />
           )}
 
-          {/* Bottom-Center: Seated Bar / Furniture Bar / Block Shape Selector + Hotbar */}
+          {/* Bottom-Center: Vehicle Bar / Seated Bar / Furniture Bar / Block Shape Selector + Hotbar */}
           <div className="flex flex-col items-center gap-1.5 pb-0.5">
 
-            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && seatedInfo && (
+            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && vehicleHud && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl bg-slate-950/90 backdrop-blur-md border border-sky-400/35 px-3 py-2 shadow-2xl"
+              >
+                <div className="flex items-center gap-1.5 pr-1 border-r border-white/15">
+                  <Car className="w-4 h-4 text-sky-400" />
+                  <span className="text-xs font-semibold text-white whitespace-nowrap">
+                    {vehicleHud.carName}
+                  </span>
+                </div>
+                <span className="text-[11px] font-medium text-sky-200 whitespace-nowrap">
+                  {vehicleHud.seatLabel}
+                </span>
+                <span className="text-xs font-mono font-bold text-emerald-300 tabular-nums whitespace-nowrap px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/25">
+                  {vehicleHud.speedKmh} km/h
+                </span>
+                <span className="text-[11px] font-mono text-slate-300 whitespace-nowrap">
+                  {vehicleHud.occupiedCount}/3
+                </span>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.cycleCarSeat()}
+                  className="flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 active:scale-95 px-2 py-1.5 text-xs font-semibold text-white transition-all cursor-pointer"
+                  title="Trocar banco (C)"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Trocar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.exitCurrentCar()}
+                  className="flex items-center gap-1 rounded-lg bg-rose-500/90 hover:bg-rose-400 active:scale-95 px-2.5 py-1.5 text-xs font-semibold text-white transition-all cursor-pointer"
+                  title="Sair do carro (E / F)"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sair</span>
+                </button>
+              </div>
+            )}
+
+            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && !vehicleHud && nearbyVehicle && nearbyVehicle.freeSeat !== null && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                className="pointer-events-auto"
+              >
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.enterNearestCar()}
+                  className="flex items-center gap-2 rounded-xl bg-sky-500/95 hover:bg-sky-400 active:scale-95 border border-sky-200/50 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-2xl transition-all cursor-pointer"
+                >
+                  <Car className="w-4 h-4" />
+                  <span>
+                    Entrar: {nearbyVehicle.carName} ({nearbyVehicle.occupiedCount}/3)
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && !vehicleHud && seatedInfo && (
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
