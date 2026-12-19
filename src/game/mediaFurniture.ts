@@ -711,36 +711,19 @@ export function buildMediaMesh(id: string, scene: Scene, material: StandardMater
     b.addBox(0, screenY - h * 0.5 + 0.016, 0.038, 0.1, 0.01, 0.004, '#94a3b8');
   } else if (id === 'tv_panel_ripado' || id === 'tv_home_theater') {
     const w = id === 'tv_home_theater' ? 2.24 : 2.22;
-    // Dark recessed backing shadow board (compact height to fit 3-block walls with room above)
+    // Dark recessed backing shadow board (wall-mounted clean panel, no lower cabinet!)
     b.addBox(0, 1.11, -0.145, w - 0.08, 1.24, 0.036, '#29201a');
-    // Vertical Brazilian Freijó wood slats
+    // Vertical Brazilian Freijó wood slats framing both sides
     addWoodSlats(-w * 0.5 + 0.035, w * 0.5 - 0.035, 1.11, 1.28, -0.108, 0.068, 0.026, 0.048, '#b67c4b', '#a86e3e');
-    // Horizontal floating center panel backing behind TV mount zone
-    b.addBox(0, 1.15, -0.068, 1.66, 0.98, 0.032, '#8c5a32');
-    // Lower floating graphite console rack (lower profile)
-    b.addBox(0, 0.29, -0.01, w, 0.28, 0.36, '#27272a');
-    // Drawer fronts & sleek aluminum handles
-    b.addBox(-0.71, 0.29, 0.175, 0.69, 0.21, 0.018, '#3f3f46');
-    b.addBox(0.71, 0.29, 0.175, 0.69, 0.21, 0.018, '#3f3f46');
-    b.addBox(-0.71, 0.355, 0.188, 0.24, 0.016, 0.016, '#cbd5e1');
-    b.addBox(0.71, 0.355, 0.188, 0.24, 0.016, 0.016, '#cbd5e1');
-    // Central recessed niche for console / decoder
-    b.addBox(0, 0.28, 0.155, 0.66, 0.16, 0.055, '#09090b');
-    // Warm oak top countertop on rack (top at y = 0.46)
-    b.addBox(0, 0.445, 0.0, w + 0.01, 0.032, 0.38, '#c08754');
-    // Subtle dark recessed plinth below floating rack (grounded to floor y = 0)
-    b.addBox(0, 0.075, -0.07, w - 0.32, 0.15, 0.22, '#18181b');
+    // Clean smooth off-white / light-grey center backing panel behind TV (matching photo!)
+    b.addBox(0, 1.11, -0.068, 1.66, 1.22, 0.032, '#d5d7da');
+    // Sleek floating top shelf right above the TV for placing decor items!
+    b.addBox(0, 1.665, 0.015, 1.66, 0.044, 0.23, '#d7d9dc');
+    b.addBox(0, 1.683, 0.128, 1.66, 0.012, 0.012, '#eef0f2');
+    b.addBox(0, 1.640, 0.005, 1.64, 0.008, 0.2, '#94a3b8');
 
-    // If complete Home Theater, include mounted Smart TV + sleek soundbar!
+    // If complete Home Theater, include mounted Smart TV 75" directly below the top shelf!
     if (id === 'tv_home_theater') {
-      // Soundbar on rack top
-      b.addBox(0, 0.498, 0.08, 0.92, 0.072, 0.095, '#0f172a');
-      b.addBox(0, 0.498, 0.13, 0.84, 0.044, 0.006, '#475569');
-      // Small decor books & vase on sides of rack
-      b.addBox(0.86, 0.502, 0.03, 0.2, 0.08, 0.14, '#e2e8f0');
-      b.addBox(0.86, 0.548, 0.03, 0.16, 0.026, 0.11, '#38bdf8');
-      b.addBox(-0.88, 0.535, 0.03, 0.085, 0.145, 0.085, '#d6d3d1');
-      // Mounted Smart TV body (centered at y = 1.15, screen 1.54 x 0.86)
       b.addBox(0, 1.15, -0.002, 1.61, 0.92, 0.076, '#0f172a');
       b.addBox(0, 1.15, 0.038, 1.62, 0.93, 0.008, '#334155');
     }
@@ -870,26 +853,24 @@ export function renderMediaPreviewDataUrl(id: string): string {
     ctx.fillRect(59, 69, 14, 3);
   } else if (id === 'tv_panel_ripado' || id === 'tv_home_theater') {
     // LED halo glow
-    ctx.fillStyle = 'rgba(251, 191, 36, 0.32)';
-    ctx.fillRect(8, 12, 80, 52);
-    // Vertical wood slats
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.28)';
+    ctx.fillRect(8, 16, 80, 56);
+    // Vertical wood slats on left & right wings
     for (let x = 12; x < 84; x += 6) {
       ctx.fillStyle = x % 12 === 0 ? '#b67c4b' : '#9a6539';
-      ctx.fillRect(x, 16, 4.5, 48);
+      ctx.fillRect(x, 20, 4.5, 50);
     }
+    // Smooth off-white center backing board
+    ctx.fillStyle = '#d5d7da';
+    ctx.fillRect(22, 22, 52, 46);
+    // Floating top decor shelf right above the TV
+    ctx.fillStyle = '#eef0f2';
+    ctx.fillRect(20, 22, 56, 4);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(20, 26, 56, 1.5);
     if (id === 'tv_home_theater') {
-      drawTvScreen(24, 22, 48, 28);
+      drawTvScreen(24, 30, 48, 28);
     }
-    // Lower floating dark console
-    ctx.fillStyle = '#27272a';
-    ctx.fillRect(10, 62, 76, 16);
-    ctx.fillStyle = '#c08754';
-    ctx.fillRect(9, 60, 78, 3);
-    ctx.fillStyle = '#09090b';
-    ctx.fillRect(36, 66, 24, 8);
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(16, 67, 12, 2);
-    ctx.fillRect(68, 67, 12, 2);
   } else if (id === 'tv_panel_marmore') {
     ctx.fillStyle = 'rgba(125, 211, 252, 0.32)';
     ctx.fillRect(8, 12, 80, 52);

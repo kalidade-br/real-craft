@@ -849,7 +849,7 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     name: 'Painel Ripado + Smart TV 75"',
     category: 'TV & Painéis',
     rawCtr: [0, 0, 0],
-    rawSize: [2.24, 1.76, 0.4],
+    rawSize: [2.24, 1.28, 0.3],
     scale: 1,
     frontYaw: 0,
     interactiveKind: 'tv',
@@ -861,12 +861,25 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     ledLocal: { w: 2.14, h: 1.18, yCenter: 1.12, z: -0.135 },
   },
   {
-    id: 'tv_panel_ripado',
+    id: 'rack_som_sony_conjunto',
     meshIndex: -1,
-    name: 'Painel Ripado c/ Rack',
+    name: 'Rack Retrô c/ Som SONY (Conjunto TV 75")',
     category: 'TV & Painéis',
     rawCtr: [0, 0, 0],
-    rawSize: [2.22, 1.76, 0.4],
+    rawSize: [2.56, 1.06, 0.56],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#aa7648',
+    isProcedural: true,
+  },
+  {
+    id: 'tv_panel_ripado',
+    meshIndex: -1,
+    name: 'Painel Ripado c/ Prateleira',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.22, 1.28, 0.3],
     scale: 1,
     frontYaw: 0,
     interactiveKind: 'panel',
@@ -1338,6 +1351,146 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     interactiveKind: 'wood',
     accentColor: '#7b9c80',
     isProcedural: true,
+  },
+  // =========================================================================
+  // SOFÁ COM CAPA BEGE + TRAVESSEIRO VERDE (LIMPO, SEM BAGUNÇA!)
+  // =========================================================================
+  {
+    id: 'sofa_capa_bege_verde',
+    meshIndex: -1,
+    name: 'Sofá Capa Bege c/ Travesseiro Verde',
+    category: 'Sala & Sofás',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.18, 0.88, 0.94],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    seat: {
+      kind: 'sit',
+      eyeOffsetY: 1.08,
+      forwardOffset: 0.14,
+      label: 'Sentado no sofá bege',
+      spots: [
+        { x: -0.58, z: 0.14 },
+        { x: 0, z: 0.14 },
+        { x: 0.58, z: 0.14 },
+      ],
+    },
+    accentColor: '#c8baa3',
+    isProcedural: true,
+  },
+  // =========================================================================
+  // CADEIRA DE BALANÇO DE FIBRA SINTÉTICA MARROM C/ BASE DE AÇO
+  // =========================================================================
+  {
+    id: 'cadeira_balanco_fibra',
+    meshIndex: -1,
+    name: 'Cadeira de Balanço de Fibra',
+    category: 'Mesas & Cadeiras',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.62, 1.12, 0.78],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    seat: {
+      kind: 'sit',
+      eyeOffsetY: 1.06,
+      forwardOffset: 0.08,
+      label: 'Balançando na cadeira de fibra',
+    },
+    accentColor: '#8b664b',
+    isProcedural: true,
+  },
+  // =========================================================================
+  // CAMA BOX CASAL PRETA C/ LISTRAS BRANCAS (4 BLOCOS · 2 PESSOAS DEITAM!)
+  // =========================================================================
+  {
+    id: 'cama_box_preta_4b',
+    meshIndex: -1,
+    name: 'Cama Box Casal Preta (4 blocos)',
+    category: 'Quartos',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.0, 0.78, 2.0],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    seat: {
+      kind: 'lie',
+      eyeOffsetY: 0.88,
+      forwardOffset: 0.1,
+      label: 'Deitado na cama box',
+      spots: [
+        { x: -0.48, z: 0.08 },
+        { x: 0.48, z: 0.08 },
+      ],
+    },
+    accentColor: '#141518',
+    isProcedural: true,
+  },
+  // =========================================================================
+  // GUARDA-ROUPA TABACO (3 PORTAS, 1 GAVETA PEQUENA + 1 GRANDE)
+  // =========================================================================
+  {
+    id: 'guarda_roupa_tabaco_3b',
+    meshIndex: -1,
+    name: 'Guarda-Roupa Tabaco 3 Portas',
+    category: 'Quartos',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.18, 1.92, 0.84],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#4c4237',
+    isProcedural: true,
+  },
+  // =========================================================================
+  // VENTILADOR DE COLUNA PRETO ARNO (1.5 BLOCOS · GIRA E FUNCIONA!)
+  // =========================================================================
+  {
+    id: 'ventilador_coluna_arno',
+    meshIndex: -1,
+    name: 'Ventilador de Coluna ARNO',
+    category: 'Sala & Sofás',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.62, 1.5, 0.56],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'appliance',
+    accentColor: '#1f232b',
+    isProcedural: true,
+  },
+  // =========================================================================
+  // JARRO DE DECORAÇÃO BRANCO COM GIRASSÓIS E FOLHAGENS (1,26m)
+  // =========================================================================
+  {
+    id: 'jarro_girassol_decoracao',
+    meshIndex: -1,
+    name: 'Jarro Branco c/ Girassóis (1,26m)',
+    category: 'Decoração & Lazer',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.62, 1.26, 0.56],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'stone',
+    accentColor: '#f59e0b',
+    isProcedural: true,
+  },
+  // =========================================================================
+  // VENTILADOR DE MESA ARNO (PODE COLOCAR EM CIMA DE CADEIRA, MESA, RACK!)
+  // =========================================================================
+  {
+    id: 'ventilador_mesa_arno',
+    meshIndex: -1,
+    name: 'Ventilador de Mesa ARNO',
+    category: 'Sala & Sofás',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.4, 0.56, 0.3],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'appliance',
+    accentColor: '#1f232b',
+    isProcedural: true,
+    tabletop: true,
   },
 ];
 

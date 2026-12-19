@@ -40,6 +40,14 @@ import { FLORAL_CHAIR_ID, MARBLE_TABLE_ID } from './marbleFloralDiningSet';
 import { PARROT_CAGE_IDS } from './parrotCageSet';
 import { TV_RACK_CLUTTER_IDS } from './tvRackClutterSet';
 import { SANTA_FLOOR_RACK_IDS } from './santaShelfFloorRackSet';
+import { BEIGE_SOFA_ID } from './beigeSofaSet';
+import { ROCKING_CHAIR_ID } from './rockingChairSet';
+import { DOUBLE_BOX_BED_ID } from './doubleBoxBedSet';
+import { DARK_WARDROBE_IDS } from './darkWardrobeSet';
+import { PEDESTAL_FAN_IDS } from './pedestalFanSet';
+import { SONY_RACK_ID, SONY_RACK_IDS } from './sonyRackSet';
+import { SUNFLOWER_VASE_IDS } from './sunflowerVaseSet';
+import { TABLE_FAN_IDS } from './tableFanSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
   AABB,
@@ -1649,7 +1657,8 @@ export class VoxelEngine {
       this.heldFurnitureId === 'tv_panel_ripado' ||
       this.heldFurnitureId === 'tv_panel_marmore' ||
       this.heldFurnitureId === 'tv_home_theater' ||
-      this.heldFurnitureId === 'tv_rack_moderno';
+      this.heldFurnitureId === 'tv_rack_moderno' ||
+      this.heldFurnitureId === SONY_RACK_ID;
     const isTabletopItem =
       Boolean(heldDef?.tabletop) ||
       this.heldFurnitureId === 'microwave' ||
@@ -1743,6 +1752,26 @@ export class VoxelEngine {
 
     if (this.heldFurnitureId === 'white_tubular_chair' || this.heldFurnitureId === FLORAL_CHAIR_ID) {
       const snap = this.furnitureManager.findGraniteTableSnap(px, py, pz);
+      if (snap) {
+        px = snap.x;
+        py = snap.y;
+        pz = snap.z;
+        placeYaw = snap.yaw;
+      }
+    }
+    if (this.heldFurnitureId === SONY_RACK_ID) {
+      const snap = this.furnitureManager.findSonyRackTvSnap(px, py, pz);
+      if (snap) {
+        px = snap.x;
+        py = snap.y;
+        pz = snap.z;
+        placeYaw = snap.yaw;
+      }
+    } else if (
+      this.heldFurnitureId === 'tv_home_theater' ||
+      this.heldFurnitureId === 'tv_panel_ripado'
+    ) {
+      const snap = this.furnitureManager.findTvPanelForSonyRackSnap(px, py, pz);
       if (snap) {
         px = snap.x;
         py = snap.y;
@@ -2447,7 +2476,26 @@ export class VoxelEngine {
     if (!def) return;
 
     this.swingTimer = 0.7;
+    if (def.id === BEIGE_SOFA_ID && hit.partKey === 'pillow') {
+      const res = this.furnitureManager.interactBeigeSofaPart(hit.uid, hit.partKey);
+      if (res) {
+        soundManager.playFabricSway();
+        this.callbacks.onToast?.(res.msg);
+      }
+      return;
+    }
+    if (def.id === DOUBLE_BOX_BED_ID && (hit.partKey === 'pillow' || hit.partKey === 'blanket')) {
+      const res = this.furnitureManager.interactDoubleBoxBedPart(hit.uid, hit.partKey);
+      if (res) {
+        soundManager.playFabricSway();
+        this.callbacks.onToast?.(res.msg);
+      }
+      return;
+    }
     if (def.seat) {
+      if (def.id === ROCKING_CHAIR_ID) {
+        this.furnitureManager.kickRockingChair(hit.uid);
+      }
       this.sitOnFurniture(hit.uid, hit.hitX, hit.hitY, hit.hitZ);
       return;
     }
@@ -2609,6 +2657,45 @@ export class VoxelEngine {
         else soundManager.playSelect();
         this.callbacks.onToast?.(res.msg);
       }
+    } else if (DARK_WARDROBE_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactDarkWardrobePart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'door') soundManager.playDoor(Boolean(res.flag));
+        else if (res.sound === 'drawer') soundManager.playFabricSway();
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (PEDESTAL_FAN_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactPedestalFanPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (SONY_RACK_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactSonyRackPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'door') soundManager.playDoor(Boolean(res.flag));
+        else if (res.sound === 'drawer' || res.sound === 'fabric') soundManager.playFabricSway();
+        else if (res.sound === 'clatter') soundManager.playDishClatter();
+        else if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (SUNFLOWER_VASE_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactSunflowerVasePart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'fabric') soundManager.playFabricSway();
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (TABLE_FAN_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactTableFanPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
     } else if (def.interactiveKind === 'appliance') {
       soundManager.playApplianceBeep();
       const applianceMsg: Record<string, string> = {
@@ -2674,6 +2761,18 @@ export class VoxelEngine {
         placement.yaw
       );
       if (placed) {
+        let pairedMsg = '';
+        if (this.heldFurnitureId === SONY_RACK_ID) {
+          const snap = this.furnitureManager.findSonyRackTvSnap(
+            placement.x,
+            placement.y,
+            placement.z
+          );
+          if (snap) {
+            this.furnitureManager.liftPairedTvPanel(snap.tvUid, placement.y);
+            pairedMsg = ' · Encaixado com Painel Ripado + TV 75"!';
+          }
+        }
         this.captureFurnitureAfter();
         const def = FURNITURE_BY_ID[this.heldFurnitureId];
         soundManager.playPlace(
@@ -2681,7 +2780,7 @@ export class VoxelEngine {
             ? BlockId.STONE
             : BlockId.PLANKS
         );
-        this.callbacks.onToast?.(`${def?.name ?? 'Móvel'} colocado`);
+        this.callbacks.onToast?.(`${def?.name ?? 'Móvel'} colocado${pairedMsg}`);
       }
       return;
     }

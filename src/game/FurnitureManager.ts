@@ -155,6 +155,73 @@ import {
   SANTA_WALL_SHELF_ID,
   SantaRackHandle,
 } from './santaShelfFloorRackSet';
+import {
+  attachBeigeSofaParts,
+  BEIGE_SOFA_IDS,
+  BeigeSofaHandle,
+  buildBeigeSofaCarcassMesh,
+  buildBeigeSofaTemplateMesh,
+  renderBeigeSofaPreviewDataUrl,
+} from './beigeSofaSet';
+import {
+  attachRockingChairParts,
+  buildRockingChairCarcassMesh,
+  buildRockingChairTemplateMesh,
+  renderRockingChairPreviewDataUrl,
+  ROCKING_CHAIR_IDS,
+  RockingChairHandle,
+} from './rockingChairSet';
+import {
+  attachDoubleBoxBedParts,
+  buildDoubleBoxBedCarcassMesh,
+  buildDoubleBoxBedTemplateMesh,
+  DOUBLE_BOX_BED_IDS,
+  DoubleBoxBedHandle,
+  renderDoubleBoxBedPreviewDataUrl,
+} from './doubleBoxBedSet';
+import {
+  attachDarkWardrobeParts,
+  buildDarkWardrobeCarcassMesh,
+  buildDarkWardrobeTemplateMesh,
+  DARK_WARDROBE_IDS,
+  DarkWardrobeHandle,
+  renderDarkWardrobePreviewDataUrl,
+} from './darkWardrobeSet';
+import {
+  attachPedestalFanParts,
+  buildPedestalFanCarcassMesh,
+  buildPedestalFanTemplateMesh,
+  PEDESTAL_FAN_IDS,
+  PedestalFanHandle,
+  renderPedestalFanPreviewDataUrl,
+} from './pedestalFanSet';
+import {
+  attachSonyRackParts,
+  buildSonyRackCarcassMesh,
+  buildSonyRackTemplateMesh,
+  renderSonyRackPreviewDataUrl,
+  SONY_RACK_ID,
+  SONY_RACK_IDS,
+  SonyRackHandle,
+  TV_PAIR_FORWARD_OFFSET,
+  TV_PAIR_LIFT_Y,
+} from './sonyRackSet';
+import {
+  attachSunflowerVaseParts,
+  buildSunflowerVaseCarcassMesh,
+  buildSunflowerVaseTemplateMesh,
+  renderSunflowerVasePreviewDataUrl,
+  SUNFLOWER_VASE_IDS,
+  SunflowerVaseHandle,
+} from './sunflowerVaseSet';
+import {
+  attachTableFanParts,
+  buildTableFanCarcassMesh,
+  buildTableFanTemplateMesh,
+  renderTableFanPreviewDataUrl,
+  TABLE_FAN_IDS,
+  TableFanHandle,
+} from './tableFanSet';
 import { AABB } from './shapes';
 
 export interface FurnitureTemplate {
@@ -200,6 +267,14 @@ interface ActiveFurnitureInstance {
   marbleDiningRig?: MarbleDiningHandle;
   tvRackRig?: TvRackHandle;
   santaRackRig?: SantaRackHandle;
+  beigeSofaRig?: BeigeSofaHandle;
+  rockingChairRig?: RockingChairHandle;
+  doubleBoxBedRig?: DoubleBoxBedHandle;
+  darkWardrobeRig?: DarkWardrobeHandle;
+  pedestalFanRig?: PedestalFanHandle;
+  sonyRackRig?: SonyRackHandle;
+  sunflowerVaseRig?: SunflowerVaseHandle;
+  tableFanRig?: TableFanHandle;
 }
 
 function linearToSrgbChannel(c: number): number {
@@ -447,6 +522,14 @@ export class FurnitureManager {
   private tvRackCarcassMesh: Mesh | null = null;
   private santaShelfCarcassMesh: Mesh | null = null;
   private floorRackCarcassMesh: Mesh | null = null;
+  private beigeSofaCarcassMesh: Mesh | null = null;
+  private rockingChairCarcassMesh: Mesh | null = null;
+  private doubleBoxBedCarcassMesh: Mesh | null = null;
+  private darkWardrobeCarcassMesh: Mesh | null = null;
+  private pedestalFanCarcassMesh: Mesh | null = null;
+  private sonyRackCarcassMesh: Mesh | null = null;
+  private sunflowerVaseCarcassMesh: Mesh | null = null;
+  private tableFanCarcassMesh: Mesh | null = null;
   private onCornerEventCallback?: (msg: string) => void;
   private onReadyCallback?: (previews: Record<string, string>) => void;
 
@@ -958,6 +1041,174 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (BEIGE_SOFA_IDS.has(def.id)) {
+          const fullMesh = buildBeigeSofaTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildBeigeSofaCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.beigeSofaCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderBeigeSofaPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (ROCKING_CHAIR_IDS.has(def.id)) {
+          const fullMesh = buildRockingChairTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildRockingChairCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.rockingChairCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderRockingChairPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (DOUBLE_BOX_BED_IDS.has(def.id)) {
+          const fullMesh = buildDoubleBoxBedTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildDoubleBoxBedCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.doubleBoxBedCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderDoubleBoxBedPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (DARK_WARDROBE_IDS.has(def.id)) {
+          const fullMesh = buildDarkWardrobeTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildDarkWardrobeCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.darkWardrobeCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderDarkWardrobePreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (PEDESTAL_FAN_IDS.has(def.id)) {
+          const fullMesh = buildPedestalFanTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildPedestalFanCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.pedestalFanCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderPedestalFanPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (SONY_RACK_IDS.has(def.id)) {
+          const fullMesh = buildSonyRackTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildSonyRackCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.sonyRackCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderSonyRackPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (SUNFLOWER_VASE_IDS.has(def.id)) {
+          const fullMesh = buildSunflowerVaseTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildSunflowerVaseCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.sunflowerVaseCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderSunflowerVasePreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (TABLE_FAN_IDS.has(def.id)) {
+          const fullMesh = buildTableFanTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildTableFanCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.tableFanCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderTableFanPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -1025,6 +1276,14 @@ export class FurnitureManager {
       inst.marbleDiningRig?.dispose();
       inst.tvRackRig?.dispose();
       inst.santaRackRig?.dispose();
+      inst.beigeSofaRig?.dispose();
+      inst.rockingChairRig?.dispose();
+      inst.doubleBoxBedRig?.dispose();
+      inst.darkWardrobeRig?.dispose();
+      inst.pedestalFanRig?.dispose();
+      inst.sonyRackRig?.dispose();
+      inst.sunflowerVaseRig?.dispose();
+      inst.tableFanRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -1112,6 +1371,14 @@ export class FurnitureManager {
     let marbleDiningRig: MarbleDiningHandle | undefined;
     let tvRackRig: TvRackHandle | undefined;
     let santaRackRig: SantaRackHandle | undefined;
+    let beigeSofaRig: BeigeSofaHandle | undefined;
+    let rockingChairRig: RockingChairHandle | undefined;
+    let doubleBoxBedRig: DoubleBoxBedHandle | undefined;
+    let darkWardrobeRig: DarkWardrobeHandle | undefined;
+    let pedestalFanRig: PedestalFanHandle | undefined;
+    let sonyRackRig: SonyRackHandle | undefined;
+    let sunflowerVaseRig: SunflowerVaseHandle | undefined;
+    let tableFanRig: TableFanHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -1296,6 +1563,86 @@ export class FurnitureManager {
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
       santaRackRig = attachFloorRackParts(cloned, this.scene, item.uid);
       mesh = cloned;
+    } else if (BEIGE_SOFA_IDS.has(item.furnitureId) && this.beigeSofaCarcassMesh) {
+      const cloned = this.beigeSofaCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      beigeSofaRig = attachBeigeSofaParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (ROCKING_CHAIR_IDS.has(item.furnitureId) && this.rockingChairCarcassMesh) {
+      const cloned = this.rockingChairCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      rockingChairRig = attachRockingChairParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (DOUBLE_BOX_BED_IDS.has(item.furnitureId) && this.doubleBoxBedCarcassMesh) {
+      const cloned = this.doubleBoxBedCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      doubleBoxBedRig = attachDoubleBoxBedParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (DARK_WARDROBE_IDS.has(item.furnitureId) && this.darkWardrobeCarcassMesh) {
+      const cloned = this.darkWardrobeCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      darkWardrobeRig = attachDarkWardrobeParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (PEDESTAL_FAN_IDS.has(item.furnitureId) && this.pedestalFanCarcassMesh) {
+      const cloned = this.pedestalFanCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      pedestalFanRig = attachPedestalFanParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (SONY_RACK_IDS.has(item.furnitureId) && this.sonyRackCarcassMesh) {
+      const cloned = this.sonyRackCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      sonyRackRig = attachSonyRackParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (SUNFLOWER_VASE_IDS.has(item.furnitureId) && this.sunflowerVaseCarcassMesh) {
+      const cloned = this.sunflowerVaseCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      sunflowerVaseRig = attachSunflowerVaseParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (TABLE_FAN_IDS.has(item.furnitureId) && this.tableFanCarcassMesh) {
+      const cloned = this.tableFanCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      tableFanRig = attachTableFanParts(cloned, this.scene, item.uid);
+      mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -1354,6 +1701,14 @@ export class FurnitureManager {
       marbleDiningRig,
       tvRackRig,
       santaRackRig,
+      beigeSofaRig,
+      rockingChairRig,
+      doubleBoxBedRig,
+      darkWardrobeRig,
+      pedestalFanRig,
+      sonyRackRig,
+      sunflowerVaseRig,
+      tableFanRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1546,6 +1901,73 @@ export class FurnitureManager {
     return inst.santaRackRig.interact(partKey);
   }
 
+  public interactBeigeSofaPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<BeigeSofaHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.beigeSofaRig) return null;
+    return inst.beigeSofaRig.interact(partKey);
+  }
+
+  public kickRockingChair(uid: string): void {
+    this.instances.get(uid)?.rockingChairRig?.rock();
+  }
+
+  public interactDoubleBoxBedPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<DoubleBoxBedHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.doubleBoxBedRig) return null;
+    return inst.doubleBoxBedRig.interact(partKey);
+  }
+
+  public interactDarkWardrobePart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<DarkWardrobeHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.darkWardrobeRig) return null;
+    return inst.darkWardrobeRig.interact(partKey);
+  }
+
+  public interactPedestalFanPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<PedestalFanHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.pedestalFanRig) return null;
+    return inst.pedestalFanRig.interact(partKey);
+  }
+
+  public interactSonyRackPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<SonyRackHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.sonyRackRig) return null;
+    return inst.sonyRackRig.interact(partKey);
+  }
+
+  public interactSunflowerVasePart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<SunflowerVaseHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.sunflowerVaseRig) return null;
+    return inst.sunflowerVaseRig.interact(partKey);
+  }
+
+  public interactTableFanPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<TableFanHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.tableFanRig) return null;
+    return inst.tableFanRig.interact(partKey);
+  }
+
   public updateAnimations(dt: number): void {
     const speed = Math.min(1, dt * 8.5);
     for (const inst of this.instances.values()) {
@@ -1652,6 +2074,14 @@ export class FurnitureManager {
       inst.marbleDiningRig?.update(dt);
       inst.tvRackRig?.update(dt);
       inst.santaRackRig?.update(dt);
+      inst.beigeSofaRig?.update(dt);
+      inst.rockingChairRig?.update(dt);
+      inst.doubleBoxBedRig?.update(dt);
+      inst.darkWardrobeRig?.update(dt);
+      inst.pedestalFanRig?.update(dt);
+      inst.sonyRackRig?.update(dt);
+      inst.sunflowerVaseRig?.update(dt);
+      inst.tableFanRig?.update(dt);
     }
   }
 
@@ -1799,6 +2229,92 @@ export class FurnitureManager {
       }
     }
     return best ? { x: best.x, y: best.y, z: best.z, yaw: best.yaw } : null;
+  }
+
+  /**
+   * Snaps the Retro Sony Rack directly in front of a nearby Painel Ripado + Smart TV 75"
+   * (or tv_panel_ripado) so the two form one perfectly aligned living-room conjunto!
+   */
+  public findSonyRackTvSnap(
+    wx: number,
+    wy: number,
+    wz: number
+  ): { x: number; y: number; z: number; yaw: number; tvUid: string } | null {
+    let best: { x: number; y: number; z: number; yaw: number; tvUid: string; dist: number } | null = null;
+    for (const inst of this.instances.values()) {
+      const fid = inst.data.furnitureId;
+      if (fid !== 'tv_home_theater' && fid !== 'tv_panel_ripado') continue;
+      const dist = Math.hypot(wx - inst.data.x, wz - inst.data.z);
+      if (dist > 2.15) continue;
+      // Allow snapping against either floor-level or already-lifted TV panel
+      if (Math.abs(wy - inst.data.y) > 0.55 && Math.abs(wy - (inst.data.y - TV_PAIR_LIFT_Y)) > 0.55) continue;
+      const sin = Math.sin(inst.data.yaw);
+      const cos = Math.cos(inst.data.yaw);
+      const sx = inst.data.x + sin * TV_PAIR_FORWARD_OFFSET;
+      const sz = inst.data.z + cos * TV_PAIR_FORWARD_OFFSET;
+      const floorY = inst.data.y - wy > 0.2 ? inst.data.y - TV_PAIR_LIFT_Y : inst.data.y;
+      if (!best || dist < best.dist) {
+        best = { x: sx, y: floorY, z: sz, yaw: inst.data.yaw, tvUid: inst.data.uid, dist };
+      }
+    }
+    return best ? { x: best.x, y: best.y, z: best.z, yaw: best.yaw, tvUid: best.tvUid } : null;
+  }
+
+  /**
+   * Snaps a Painel Ripado + Smart TV 75" (or tv_panel_ripado) directly behind & above
+   * a nearby Retro Sony Rack so the TV sits cleanly above the 3 Sony speakers!
+   */
+  public findTvPanelForSonyRackSnap(
+    wx: number,
+    wy: number,
+    wz: number
+  ): { x: number; y: number; z: number; yaw: number } | null {
+    let best: { x: number; y: number; z: number; yaw: number; dist: number } | null = null;
+    for (const inst of this.instances.values()) {
+      if (inst.data.furnitureId !== SONY_RACK_ID) continue;
+      if (Math.abs(wy - inst.data.y) > 0.45) continue;
+      const dist = Math.hypot(wx - inst.data.x, wz - inst.data.z);
+      if (dist > 2.15) continue;
+      const sin = Math.sin(inst.data.yaw);
+      const cos = Math.cos(inst.data.yaw);
+      const sx = inst.data.x - sin * TV_PAIR_FORWARD_OFFSET;
+      const sz = inst.data.z - cos * TV_PAIR_FORWARD_OFFSET;
+      if (!best || dist < best.dist) {
+        best = { x: sx, y: inst.data.y + TV_PAIR_LIFT_Y, z: sz, yaw: inst.data.yaw, dist };
+      }
+    }
+    return best ? { x: best.x, y: best.y, z: best.z, yaw: best.yaw } : null;
+  }
+
+  /** Smoothly lifts an aligned TV panel above the Sony speakers when paired as a conjunto */
+  public liftPairedTvPanel(tvUid: string, floorY: number): boolean {
+    const inst = this.instances.get(tvUid);
+    if (!inst) return false;
+    const fid = inst.data.furnitureId;
+    if (fid !== 'tv_home_theater' && fid !== 'tv_panel_ripado') return false;
+    const targetY = Number((floorY + TV_PAIR_LIFT_Y).toFixed(3));
+    if (inst.data.y >= targetY - 0.04) return false;
+    const tpl = this.templates.get(fid);
+    if (!tpl) return false;
+
+    inst.data.y = targetY;
+    inst.mesh.position.y = targetY;
+    inst.worldBox = computeRotatedAABB(
+      tpl.localMin,
+      tpl.localMax,
+      inst.data.x,
+      targetY,
+      inst.data.z,
+      inst.data.yaw
+    );
+    if (tpl.def.hasScreen || tpl.def.hasLed) {
+      this.applyMediaVisuals(inst);
+    }
+    const existingIdx = this.userPlaced.findIndex((p) => p.uid === tvUid);
+    if (existingIdx !== -1) this.userPlaced[existingIdx] = { ...inst.data };
+    else this.userPlaced.push({ ...inst.data });
+    this.persist();
+    return true;
   }
 
   public getMediaState(uid: string): MediaInstanceState | null {
@@ -2263,6 +2779,14 @@ export class FurnitureManager {
     inst.marbleDiningRig?.dispose();
     inst.tvRackRig?.dispose();
     inst.santaRackRig?.dispose();
+    inst.beigeSofaRig?.dispose();
+    inst.rockingChairRig?.dispose();
+    inst.doubleBoxBedRig?.dispose();
+    inst.darkWardrobeRig?.dispose();
+    inst.pedestalFanRig?.dispose();
+    inst.sonyRackRig?.dispose();
+    inst.sunflowerVaseRig?.dispose();
+    inst.tableFanRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -2469,6 +2993,22 @@ export class FurnitureManager {
     this.santaShelfCarcassMesh = null;
     this.floorRackCarcassMesh?.dispose();
     this.floorRackCarcassMesh = null;
+    this.beigeSofaCarcassMesh?.dispose();
+    this.beigeSofaCarcassMesh = null;
+    this.rockingChairCarcassMesh?.dispose();
+    this.rockingChairCarcassMesh = null;
+    this.doubleBoxBedCarcassMesh?.dispose();
+    this.doubleBoxBedCarcassMesh = null;
+    this.darkWardrobeCarcassMesh?.dispose();
+    this.darkWardrobeCarcassMesh = null;
+    this.pedestalFanCarcassMesh?.dispose();
+    this.pedestalFanCarcassMesh = null;
+    this.sonyRackCarcassMesh?.dispose();
+    this.sonyRackCarcassMesh = null;
+    this.sunflowerVaseCarcassMesh?.dispose();
+    this.sunflowerVaseCarcassMesh = null;
+    this.tableFanCarcassMesh?.dispose();
+    this.tableFanCarcassMesh = null;
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();
