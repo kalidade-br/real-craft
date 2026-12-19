@@ -88,9 +88,9 @@ export const SHAPE_LIST: ShapeDefinition[] = [
   { id: BlockShape.WALL_CENTER, name: 'Parede Fina (Centro)', shortName: 'Parede', rotatable: true, description: 'Parede fina central que conecta quinas, portas e janelas' },
   { id: BlockShape.WALL_EDGE, name: 'Parede de Borda', shortName: 'Borda', rotatable: true, description: 'Parede fina alinhada na borda com encaixe de canto' },
   { id: BlockShape.BONECA, name: 'Boneca de Alvenaria', shortName: 'Boneca', rotatable: true, description: 'Meia-parede na espessura da parede para portas e divisórias' },
-  { id: BlockShape.SLAB_BOTTOM, name: 'Laje Inferior', shortName: 'Laje ↓', rotatable: false, description: 'Meia altura no chão ou piso' },
-  { id: BlockShape.SLAB_TOP, name: 'Laje Superior', shortName: 'Laje ↑', rotatable: false, description: 'Meia altura no teto ou marquise' },
-  { id: BlockShape.PILLAR, name: 'Pilar Arquitetônico', shortName: 'Pilar', rotatable: false, description: 'Coluna estrutural com base e capitel' },
+  { id: BlockShape.SLAB_BOTTOM, name: 'Laje Inferior / Fina', shortName: 'Laje ↓', rotatable: false, description: 'Laje fina (espessura de parede 24cm) ou meia altura no chão/meio' },
+  { id: BlockShape.SLAB_TOP, name: 'Laje Superior / Fina', shortName: 'Laje ↑', rotatable: false, description: 'Laje fina (espessura de parede 24cm) ou meia altura no teto' },
+  { id: BlockShape.PILLAR, name: 'Pilar Arquitetônico', shortName: 'Pilar', rotatable: true, description: 'Coluna estrutural em pé ou deitada na grossura da parede' },
   { id: BlockShape.BEAM, name: 'Viga Horizontal', shortName: 'Viga', rotatable: true, description: 'Viga de madeira ou concreto para teto' },
 ];
 
@@ -105,8 +105,22 @@ export const SHAPE_MAP: Record<BlockShapeType, ShapeDefinition> = SHAPE_LIST.red
 // Bit-packed metadata inside 1 byte:
 // bits 0..3: shape (0..15; 13=BONECA left, 14=BONECA right, 15=BONECA both)
 // bits 4..5: rotation (0..3 -> 0°, 90°, 180°, 270° around Y)
-// bit 6: open (for doors: 0=closed, 1=open) | bit 0 of nibSize for BONECA
-// bit 7: topHalf (for 2-block-tall doors: 0=bottom, 1=top) | bit 1 of nibSize for BONECA
+// bit 6: open (doors) | isThin (SLAB_BOTTOM/SLAB_TOP = 24cm wall thickness; PILLAR = lying flat) | bit 0 of nibSize (BONECA)
+// bit 7: topHalf (doors) | isCenter (SLAB_BOTTOM when isThin=true -> centered 0.37..0.63; PILLAR when isThin=true -> top 0.74..1.0) | bit 1 of nibSize (BONECA)
+export function getSlabYBounds(
+  shape: BlockShapeType,
+  isThin: boolean,
+  isCenter: boolean
+): [number, number] {
+  if (shape === BlockShape.SLAB_TOP) {
+    return isThin ? [0.76, 1.0] : [0.5, 1.0];
+  }
+  // SLAB_BOTTOM
+  if (!isThin) return [0.0, 0.5];
+  if (isCenter) return [0.37, 0.63];
+  return [0.0, 0.24];
+}
+
 export function packMeta(
   shape: BlockShapeType,
   rot: BlockRotation = 0,
@@ -363,7 +377,8 @@ export function getLocalColliders(
   wallAlignment: WallAlignment = 'center',
   nibSide: NibSide = 'left',
   nibSize: NibSizeIndex = 2,
-  doorExt?: { extLeft: number; extRight: number; xStart?: number; xEnd?: number; isVeneziana?: boolean }
+  doorExt?: { extLeft: number; extRight: number; xStart?: number; xEnd?: number; isVeneziana?: boolean },
+  topHalf = false
 ): AABB[] {
   if (special === 'door') {
     const { z0, z1, flipSwing } = getDoorBoundsForAlignment(wallAlignment);
@@ -412,10 +427,10 @@ export function getLocalColliders(
       return [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 }];
 
     case BlockShape.SLAB_BOTTOM:
-      return [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.5, maxZ: 1 }];
-
-    case BlockShape.SLAB_TOP:
-      return [{ minX: 0, minY: 0.5, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 }];
+    case BlockShape.SLAB_TOP: {
+      const [y0, y1] = getSlabYBounds(shape, open, topHalf);
+      return [{ minX: 0, minY: y0, minZ: 0, maxX: 1, maxY: y1, maxZ: 1 }];
+    }
 
     case BlockShape.WALL_EDGE:
       return [rotateAABB({ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 0.24 }, rot)];
@@ -427,6 +442,11 @@ export function getLocalColliders(
       return getBonecaLocalBoxes(rot, wallAlignment, nibSide, nibSize);
 
     case BlockShape.PILLAR:
+      if (open) {
+        const y0 = topHalf ? 0.74 : 0.0;
+        const y1 = topHalf ? 1.0 : 0.26;
+        return [rotateAABB({ minX: 0.28, minY: y0, minZ: 0, maxX: 0.72, maxY: y1, maxZ: 1 }, rot)];
+      }
       return [{ minX: 0.28, minY: 0, minZ: 0.28, maxX: 0.72, maxY: 1, maxZ: 0.72 }];
 
     case BlockShape.BEAM:
@@ -1327,15 +1347,17 @@ export function emitSculptedShapeMesh(
   faces: BoxFaceUVs,
   woodFaces: BoxFaceUVs,
   emissive = false,
-  faceOverrides?: BlockFaceOverrides
+  faceOverrides?: BlockFaceOverrides,
+  isThin = false,
+  isCenter = false
 ): void {
   switch (shape) {
     case BlockShape.SLAB_BOTTOM:
-      emitSubBox(buf, wx, wy, wz, 0, 0, 0, 0, 1, 0.5, 1, faces, emissive, 1.0, faceOverrides);
+    case BlockShape.SLAB_TOP: {
+      const [y0, y1] = getSlabYBounds(shape, isThin, isCenter);
+      emitSubBox(buf, wx, wy, wz, 0, 0, y0, 0, 1, y1, 1, faces, emissive, 1.0, faceOverrides);
       break;
-    case BlockShape.SLAB_TOP:
-      emitSubBox(buf, wx, wy, wz, 0, 0, 0.5, 0, 1, 1, 1, faces, emissive, 1.0, faceOverrides);
-      break;
+    }
     case BlockShape.WALL_EDGE:
       emitSubBox(buf, wx, wy, wz, rot, 0, 0, 0, 1, 1, 0.24, faces, emissive, 1.0, faceOverrides);
       break;
@@ -1348,10 +1370,17 @@ export function emitSculptedShapeMesh(
       }
       break;
     case BlockShape.PILLAR:
-      // Column shaft + architectural base plinth & top capital
-      emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.0, 0.22, 0.78, 0.12, 0.78, faces, emissive, 0.94, faceOverrides);
-      emitSubBox(buf, wx, wy, wz, 0, 0.30, 0.12, 0.30, 0.70, 0.88, 0.70, faces, emissive, 1.0, faceOverrides);
-      emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.88, 0.22, 0.78, 1.0, 0.78, faces, emissive, 0.96, faceOverrides);
+      if (isThin) {
+        const y0 = isCenter ? 0.74 : 0.0;
+        const y1 = isCenter ? 1.0 : 0.26;
+        // Horizontal lying pillar with wall-thickness profile
+        emitSubBox(buf, wx, wy, wz, rot, 0.28, y0, 0.0, 0.72, y1, 1.0, faces, emissive, 1.0, faceOverrides);
+      } else {
+        // Column shaft + architectural base plinth & top capital
+        emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.0, 0.22, 0.78, 0.12, 0.78, faces, emissive, 0.94, faceOverrides);
+        emitSubBox(buf, wx, wy, wz, 0, 0.30, 0.12, 0.30, 0.70, 0.88, 0.70, faces, emissive, 1.0, faceOverrides);
+        emitSubBox(buf, wx, wy, wz, 0, 0.22, 0.88, 0.22, 0.78, 1.0, 0.78, faces, emissive, 0.96, faceOverrides);
+      }
       break;
     case BlockShape.BEAM:
       emitSubBox(buf, wx, wy, wz, rot, 0.3, 0.62, 0, 0.7, 1, 1, faces, emissive, 1.0, faceOverrides);

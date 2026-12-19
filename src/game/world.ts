@@ -1553,7 +1553,7 @@ export class VoxelWorld {
       }));
     }
 
-    const locals = getLocalColliders(shape, rot, undefined, open);
+    const locals = getLocalColliders(shape, rot, undefined, open, 'center', 'left', 2, undefined, topHalf);
     return locals.map((b) => ({
       minX: wx + b.minX,
       minY: wy + b.minY,
@@ -2752,7 +2752,7 @@ export class VoxelWorld {
             ) {
               this.emitAutoRoofOrStair(targetBuf, wx, y, wz, shape, rot, faces, woodFaces, def.emissive, faceOverrides);
             } else {
-              emitSculptedShapeMesh(targetBuf, wx, y, wz, shape, rot, faces, woodFaces, def.emissive, faceOverrides);
+              emitSculptedShapeMesh(targetBuf, wx, y, wz, shape, rot, faces, woodFaces, def.emissive, faceOverrides, open, topHalf);
             }
             if (shape === BlockShape.WALL_CENTER || shape === BlockShape.WALL_EDGE || shape === BlockShape.BONECA) {
               const venExts = this.getWallVenezianaExtensions(wx, y, wz);

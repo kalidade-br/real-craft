@@ -17,6 +17,10 @@ export type NibSideMode = 'auto' | NibSide;
 interface ShapeBarProps {
   selectedShape: BlockShapeType;
   onSelectShape: (shape: BlockShapeType) => void;
+  slabThin: boolean;
+  onSelectSlabThin: (thin: boolean) => void;
+  slabCenter: boolean;
+  onSelectSlabCenter: (center: boolean) => void;
   rotationMode: RotationMode;
   onCycleRotation: () => void;
   adjustMode: boolean;
@@ -122,13 +126,13 @@ function ShapeSilhouette({ shape, active }: { shape: BlockShapeType; active: boo
     case BlockShape.SLAB_BOTTOM:
       return (
         <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
-          <rect x="3" y="12" width="18" height="8" rx="1" fill={fillPrimary} />
+          <rect x="3" y="15" width="18" height="5" rx="1" fill={fillPrimary} />
         </svg>
       );
     case BlockShape.SLAB_TOP:
       return (
         <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
-          <rect x="3" y="4" width="18" height="8" rx="1" fill={fillPrimary} />
+          <rect x="3" y="4" width="18" height="5" rx="1" fill={fillPrimary} />
           <line x1="3" y1="20" x2="21" y2="20" stroke={fillShade} strokeWidth="1.5" strokeDasharray="2 2" />
         </svg>
       );
@@ -154,6 +158,10 @@ function ShapeSilhouette({ shape, active }: { shape: BlockShapeType; active: boo
 export function ShapeBar({
   selectedShape,
   onSelectShape,
+  slabThin,
+  onSelectSlabThin,
+  slabCenter,
+  onSelectSlabCenter,
   rotationMode,
   onCycleRotation,
   adjustMode,
@@ -171,6 +179,9 @@ export function ShapeBar({
   const rotLabel = rotationMode === 'auto' ? 'Auto' : `${rotationMode * 90}°`;
   const isWallMode =
     selectedShape === BlockShape.WALL_CENTER || selectedShape === BlockShape.WALL_EDGE;
+  const isSlabMode =
+    selectedShape === BlockShape.SLAB_BOTTOM || selectedShape === BlockShape.SLAB_TOP;
+  const isPillarMode = selectedShape === BlockShape.PILLAR;
   const isNormalMode = selectedShape === BlockShape.FULL;
 
   return (
@@ -179,7 +190,7 @@ export function ShapeBar({
       onPointerUp={(e) => e.stopPropagation()}
       className="pointer-events-auto fixed top-14 left-1/2 -translate-x-1/2 z-20 sm:static sm:translate-x-0 flex flex-col items-center gap-1 max-w-[95vw]"
     >
-      {/* Top Info & Quick Normal vs Parede / Orientation / Adjust / Fill Controls */}
+      {/* Top Info & Quick Normal / Parede / Deitada / Orientation / Adjust / Fill Controls */}
       <div className="flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/85 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow max-w-[95vw]">
         {!orientationOnly && (
           <div
@@ -208,7 +219,7 @@ export function ShapeBar({
                 soundManager.playSelect();
                 onSelectShape(isWallMode ? selectedShape : BlockShape.WALL_CENTER);
               }}
-              title="Colocar bloco fino em formato de parede"
+              title="Colocar bloco fino em pé (formato parede)"
               className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] transition-colors whitespace-nowrap ${
                 isWallMode
                   ? 'bg-amber-400 text-slate-950 font-semibold'
@@ -216,6 +227,24 @@ export function ShapeBar({
               }`}
             >
               Parede
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playSelect();
+                onSelectSlabThin(true);
+                if (!isSlabMode) {
+                  onSelectShape(BlockShape.SLAB_BOTTOM);
+                }
+              }}
+              title="Colocar bloco fino deitado (laje na espessura da parede: 24cm)"
+              className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] transition-colors whitespace-nowrap ${
+                isSlabMode
+                  ? 'bg-sky-400 text-slate-950 font-semibold'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Deitada
             </button>
           </div>
         )}
@@ -259,7 +288,176 @@ export function ShapeBar({
           </div>
         )}
 
-        {!orientationOnly && !isNormalMode && !isWallMode && (
+        {!orientationOnly && isSlabMode && (
+          <div className="inline-flex flex-wrap items-center justify-center gap-1 shrink-0">
+            <div
+              role="group"
+              aria-label="Altura da laje"
+              className="inline-flex items-center p-0.5 rounded-md bg-slate-900 border border-sky-400/35"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playSelect();
+                  onSelectSlabCenter(false);
+                  onSelectShape(BlockShape.SLAB_BOTTOM);
+                }}
+                className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                  selectedShape === BlockShape.SLAB_BOTTOM && !(slabThin && slabCenter)
+                    ? 'bg-sky-400 text-slate-950 font-semibold'
+                    : 'text-sky-200 hover:bg-white/10'
+                }`}
+              >
+                Baixo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playSelect();
+                  onSelectSlabThin(true);
+                  onSelectSlabCenter(true);
+                  onSelectShape(BlockShape.SLAB_BOTTOM);
+                }}
+                className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                  selectedShape === BlockShape.SLAB_BOTTOM && slabThin && slabCenter
+                    ? 'bg-sky-400 text-slate-950 font-semibold'
+                    : 'text-sky-200 hover:bg-white/10'
+                }`}
+              >
+                Meio
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playSelect();
+                  onSelectSlabCenter(false);
+                  onSelectShape(BlockShape.SLAB_TOP);
+                }}
+                className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                  selectedShape === BlockShape.SLAB_TOP
+                    ? 'bg-sky-400 text-slate-950 font-semibold'
+                    : 'text-sky-200 hover:bg-white/10'
+                }`}
+              >
+                Cima
+              </button>
+            </div>
+            <div
+              role="group"
+              aria-label="Espessura da laje"
+              className="inline-flex items-center p-0.5 rounded-md bg-slate-900 border border-white/15"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playSelect();
+                  onSelectSlabThin(true);
+                }}
+                title="Espessura fina igual parede (24cm)"
+                className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                  slabThin
+                    ? 'bg-emerald-400 text-slate-950 font-semibold'
+                    : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                Fina 24cm
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playSelect();
+                  onSelectSlabCenter(false);
+                  onSelectSlabThin(false);
+                }}
+                title="Meia altura tradicional (50cm)"
+                className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                  !slabThin
+                    ? 'bg-emerald-400 text-slate-950 font-semibold'
+                    : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                Meia ½
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!orientationOnly && isPillarMode && (
+          <div className="inline-flex flex-wrap items-center justify-center gap-1 shrink-0">
+            <div
+              role="group"
+              aria-label="Orientação do pilar"
+              className="inline-flex items-center p-0.5 rounded-md bg-slate-900 border border-sky-400/35"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playSelect();
+                  onSelectSlabThin(false);
+                }}
+                className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                  !slabThin
+                    ? 'bg-sky-400 text-slate-950 font-semibold'
+                    : 'text-sky-200 hover:bg-white/10'
+                }`}
+              >
+                Em pé
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playSelect();
+                  onSelectSlabThin(true);
+                }}
+                className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                  slabThin
+                    ? 'bg-sky-400 text-slate-950 font-semibold'
+                    : 'text-sky-200 hover:bg-white/10'
+                }`}
+              >
+                Deitado
+              </button>
+            </div>
+            {slabThin && (
+              <div
+                role="group"
+                aria-label="Altura do pilar deitado"
+                className="inline-flex items-center p-0.5 rounded-md bg-slate-900 border border-white/15"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    onSelectSlabCenter(false);
+                  }}
+                  className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                    !slabCenter
+                      ? 'bg-emerald-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  Chão
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    onSelectSlabCenter(true);
+                  }}
+                  className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                    slabCenter
+                      ? 'bg-emerald-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  Teto
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!orientationOnly && !isNormalMode && !isWallMode && !isSlabMode && !isPillarMode && (
           <span className="text-emerald-300 font-semibold truncate max-w-[110px] sm:max-w-none">
             {activeDef.name}
           </span>

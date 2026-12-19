@@ -250,6 +250,8 @@ export class VoxelEngine {
   private activeSlot = 0;
   private sculptShape: BlockShapeType = BlockShape.FULL;
   private sculptRotationMode: 'auto' | BlockRotation = 'auto';
+  private slabThin = true;
+  private slabCenter = false;
   private nibSideMode: 'auto' | NibSide = 'auto';
   private nibSize: NibSizeIndex = 2;
   private adjustMode = false;
@@ -752,7 +754,7 @@ export class VoxelEngine {
       switch (this.sculptShape) {
         case BlockShape.SLAB_BOTTOM:
         case BlockShape.SLAB_TOP:
-          this.handMesh.scaling.set(1, 0.52, 1);
+          this.handMesh.scaling.set(1, this.slabThin ? 0.26 : 0.52, 1);
           break;
         case BlockShape.WALL_CENTER:
         case BlockShape.WALL_EDGE:
@@ -764,7 +766,11 @@ export class VoxelEngine {
           break;
         }
         case BlockShape.PILLAR:
-          this.handMesh.scaling.set(0.54, 1, 0.54);
+          if (this.slabThin) {
+            this.handMesh.scaling.set(0.48, 0.28, 1);
+          } else {
+            this.handMesh.scaling.set(0.54, 1, 0.54);
+          }
           break;
         case BlockShape.BEAM:
           this.handMesh.scaling.set(0.54, 0.45, 1);
@@ -825,6 +831,16 @@ export class VoxelEngine {
 
   public setSculptRotationMode(mode: 'auto' | BlockRotation): void {
     this.sculptRotationMode = mode;
+  }
+
+  public setSlabThin(thin: boolean): void {
+    this.slabThin = thin;
+    this.updateHandBlockUVs(this.selectedBlock);
+  }
+
+  public setSlabCenter(center: boolean): void {
+    this.slabCenter = center;
+    this.updateHandBlockUVs(this.selectedBlock);
   }
 
   public setNibSideMode(mode: 'auto' | NibSide): void {
@@ -2984,13 +3000,20 @@ export class VoxelEngine {
 
     if (!def.sculptable) return false;
 
-    // If holding FULL shape while adjusting an already-sculpted rotatable block, rotate it in place instead of flattening
+    // Respect explicit FULL (Normal) selection when adjusting non-rotatable sculpted blocks,
+    // and apply current thin/center settings to slabs and lying pillars.
     const holdingDef = BLOCKS[this.selectedBlock];
-    const targetShape: BlockShapeType =
-      holdingDef?.sculptable && (this.sculptShape !== BlockShape.FULL || curShape === BlockShape.FULL)
-        ? this.sculptShape
-        : curShape;
+    const targetShape: BlockShapeType = holdingDef?.sculptable ? this.sculptShape : curShape;
     const targetDef = SHAPE_MAP[targetShape];
+    const isSlabOrPillar =
+      targetShape === BlockShape.SLAB_BOTTOM ||
+      targetShape === BlockShape.SLAB_TOP ||
+      targetShape === BlockShape.PILLAR;
+    const nextOpen = isSlabOrPillar ? this.slabThin : false;
+    const nextTopHalf =
+      (targetShape === BlockShape.SLAB_BOTTOM || targetShape === BlockShape.PILLAR) &&
+      this.slabThin &&
+      this.slabCenter;
 
     let nextRot: BlockRotation =
       this.sculptRotationMode !== 'auto' ? this.sculptRotationMode : yawToRotation(this.yaw);
@@ -3010,13 +3033,13 @@ export class VoxelEngine {
         nextRot = ((curRot + 1) % 4) as BlockRotation;
         nextNibSide = 'left';
       }
-    } else if (!targetDef.rotatable) {
+    } else if (!targetDef.rotatable || (targetShape === BlockShape.PILLAR && !nextOpen)) {
       nextRot = 0;
     } else if (curShape === targetShape) {
       nextRot = ((curRot + 1) % 4) as BlockRotation;
     }
 
-    const nextMeta = packMeta(targetShape, nextRot, false, false, nextNibSide, nextNibSize);
+    const nextMeta = packMeta(targetShape, nextRot, nextOpen, nextTopHalf, nextNibSide, nextNibSize);
     if (this.world.setBlockMetaAndUpdate(bx, by, bz, nextMeta)) {
       this.swingTimer = 1.0;
       soundManager.playChisel();
@@ -3026,6 +3049,19 @@ export class VoxelEngine {
         const sideLabel = nextNibSide === 'both' ? 'Ambos' : nextNibSide === 'right' ? 'Dir' : 'Esq';
         const sizeLabel = NIB_SIZE_OPTIONS[nextNibSize]?.label ?? '1/2';
         this.callbacks.onToast?.(`Boneca (${sideLabel} · ${sizeLabel} · ${nextRot * 90}°)`);
+      } else if (targetShape === BlockShape.SLAB_BOTTOM || targetShape === BlockShape.SLAB_TOP) {
+        const lbl = !nextOpen
+          ? targetShape === BlockShape.SLAB_TOP
+            ? 'Laje Meia ↑'
+            : 'Laje Meia ↓'
+          : targetShape === BlockShape.SLAB_TOP
+            ? 'Laje Fina ↑'
+            : nextTopHalf
+              ? 'Laje Fina Meio'
+              : 'Laje Fina ↓';
+        this.callbacks.onToast?.(lbl);
+      } else if (targetShape === BlockShape.PILLAR) {
+        this.callbacks.onToast?.(nextOpen ? `Pilar Deitado (${nextRot * 90}°)` : 'Pilar em pé');
       } else {
         const rotLabel = targetDef.rotatable ? ` (${nextRot * 90}°)` : '';
         this.callbacks.onToast?.(`${targetDef.name}${rotLabel}`);
@@ -3488,7 +3524,16 @@ export class VoxelEngine {
       const align = this.world.getWallAlignmentForOpening(tx, ty, tz, rot, false, false);
       boxes = getBonecaLocalBoxes(rot, align, nibSide, nibSize);
     } else {
-      boxes = getLocalColliders(shape, rot);
+      const isThin =
+        (shape === BlockShape.SLAB_BOTTOM ||
+          shape === BlockShape.SLAB_TOP ||
+          shape === BlockShape.PILLAR) &&
+        this.slabThin;
+      const isCenter =
+        (shape === BlockShape.SLAB_BOTTOM || shape === BlockShape.PILLAR) &&
+        this.slabThin &&
+        this.slabCenter;
+      boxes = getLocalColliders(shape, rot, undefined, isThin, 'center', nibSide, nibSize, undefined, isCenter);
     }
 
     for (const b of boxes) {
@@ -3849,16 +3894,40 @@ export class VoxelEngine {
     }
 
     if (shape === BlockShape.SLAB_BOTTOM) {
+      if (this.slabThin) {
+        const thick = Math.min(fy, 0.24);
+        if (this.slabCenter) {
+          const midY = (free.minY + free.maxY) * 0.5;
+          const minY = Math.max(free.minY, Math.min(free.maxY - thick, midY - thick * 0.5));
+          return cleanBox({ ...free, minY, maxY: minY + thick });
+        }
+        return cleanBox({ ...free, maxY: free.minY + thick });
+      }
       const maxY = free.minY < 0.45 ? Math.min(free.maxY, 0.5) : free.minY + fy * 0.5;
       return cleanBox({ ...free, maxY: maxY - free.minY >= 0.03 ? maxY : free.maxY });
     }
 
     if (shape === BlockShape.SLAB_TOP) {
+      if (this.slabThin) {
+        const thick = Math.min(fy, 0.24);
+        return cleanBox({ ...free, minY: free.maxY - thick });
+      }
       const minY = free.maxY > 0.55 ? Math.max(free.minY, 0.5) : free.maxY - fy * 0.5;
       return cleanBox({ ...free, minY: free.maxY - minY >= 0.03 ? minY : free.minY });
     }
 
     if (shape === BlockShape.PILLAR) {
+      if (this.slabThin) {
+        const thickY = Math.min(fy, 0.26);
+        const minY = this.slabCenter ? free.maxY - thickY : free.minY;
+        const maxY = this.slabCenter ? free.maxY : free.minY + thickY;
+        if (rot % 2 === 0) {
+          const [minX, maxX] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'x', free.minX, free.maxX, px, 0.44, pillarBands);
+          return cleanBox({ minX, minY, minZ: free.minZ, maxX, maxY, maxZ: free.maxZ });
+        }
+        const [minZ, maxZ] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'z', free.minZ, free.maxZ, pz, 0.44, pillarBands);
+        return cleanBox({ minX: free.minX, minY, minZ, maxX: free.maxX, maxY, maxZ });
+      }
       const [minX, maxX] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'x', free.minX, free.maxX, px, 0.44, pillarBands);
       const [minZ, maxZ] = this.snapIntervalToWallOrGrid(tx, ty, tz, 'z', free.minZ, free.maxZ, pz, 0.44, pillarBands);
       return cleanBox({ minX, minY: free.minY, minZ, maxX, maxY: free.maxY, maxZ });
@@ -3966,6 +4035,7 @@ export class VoxelEngine {
         placeShape === BlockShape.WALL_CENTER ||
         placeShape === BlockShape.BONECA ||
         placeShape === BlockShape.PILLAR ||
+        placeShape === BlockShape.SLAB_BOTTOM ||
         (placeShape === BlockShape.FULL && def.solid && !def.interactive && !def.specialShape));
 
     if (shouldGroundOnCeramic) {
@@ -4306,12 +4376,14 @@ export class VoxelEngine {
       }
     }
 
-    // Half-slab stacking: clicking top of a matching bottom slab combines into a FULL block
+    // Half-slab stacking: clicking top of a matching thick (0.5m) bottom slab combines into a FULL block
     if (
       targetShape === BlockShape.SLAB_BOTTOM &&
+      !this.slabThin &&
       hit.ny === 1 &&
       hit.blockId === this.selectedBlock &&
-      hitState.shape === BlockShape.SLAB_BOTTOM
+      hitState.shape === BlockShape.SLAB_BOTTOM &&
+      !hitState.open
     ) {
       if (!this.isOverlappingPlayer(hit.bx, hit.by, hit.bz, 1)) {
         if (this.world.setBlockMetaAndUpdate(hit.bx, hit.by, hit.bz, 0)) {
@@ -4562,6 +4634,18 @@ export class VoxelEngine {
     let metaVal = 0;
     if (targetShape === BlockShape.BONECA) {
       metaVal = packMeta(BlockShape.BONECA, finalRot, false, false, resolvedNibSide, this.nibSize);
+    } else if (
+      targetShape === BlockShape.SLAB_BOTTOM ||
+      targetShape === BlockShape.SLAB_TOP ||
+      targetShape === BlockShape.PILLAR
+    ) {
+      const isThin = this.slabThin;
+      const isCenter =
+        (targetShape === BlockShape.SLAB_BOTTOM || targetShape === BlockShape.PILLAR) &&
+        this.slabThin &&
+        this.slabCenter;
+      const rotForShape: BlockRotation = targetShape === BlockShape.PILLAR && isThin ? finalRot : 0;
+      metaVal = packMeta(targetShape, rotForShape, isThin, isCenter);
     } else if (targetShape !== BlockShape.FULL) {
       metaVal = packMeta(targetShape, finalRot, false, false);
     }

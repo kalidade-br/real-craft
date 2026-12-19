@@ -91,6 +91,8 @@ interface SavedPrefs {
   timeOfDay: TimeOfDay;
   muted: boolean;
   sculptShape: BlockShapeType;
+  slabThin?: boolean;
+  slabCenter?: boolean;
   sculptRotationMode: RotationMode;
   nibSideMode?: NibSideMode;
   nibSize?: NibSizeIndex;
@@ -110,6 +112,8 @@ function loadPrefs(): SavedPrefs {
     timeOfDay: 'day',
     muted: false,
     sculptShape: BlockShape.FULL,
+    slabThin: true,
+    slabCenter: false,
     sculptRotationMode: 'auto',
     nibSideMode: 'auto',
     nibSize: 2,
@@ -217,6 +221,8 @@ function loadPrefs(): SavedPrefs {
       timeOfDay: validTime,
       muted: Boolean(parsed.muted),
       sculptShape: validShape,
+      slabThin: typeof parsed.slabThin === 'boolean' ? parsed.slabThin : true,
+      slabCenter: Boolean(parsed.slabCenter),
       sculptRotationMode: validRotMode,
       nibSideMode: validNibSideMode,
       nibSize: validNibSize,
@@ -266,6 +272,8 @@ export default function App() {
   const [entities, setEntities] = useState<PersistedEntities>(() => loadPersistedEntities());
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [sculptShape, setSculptShape] = useState<BlockShapeType>(initialPrefs.sculptShape);
+  const [slabThin, setSlabThin] = useState<boolean>(initialPrefs.slabThin ?? true);
+  const [slabCenter, setSlabCenter] = useState<boolean>(Boolean(initialPrefs.slabCenter));
   const [sculptRotationMode, setSculptRotationMode] = useState<RotationMode>(initialPrefs.sculptRotationMode);
   const [nibSideMode, setNibSideMode] = useState<NibSideMode>(initialPrefs.nibSideMode ?? 'auto');
   const [nibSize, setNibSize] = useState<NibSizeIndex>(initialPrefs.nibSize ?? 2);
@@ -332,6 +340,8 @@ export default function App() {
         timeOfDay,
         muted,
         sculptShape,
+        slabThin,
+        slabCenter,
         sculptRotationMode,
         nibSideMode,
         nibSize,
@@ -346,7 +356,7 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-  }, [controlMode, hotbar, activeSlot, timeOfDay, muted, sculptShape, sculptRotationMode, nibSideMode, nibSize, paintColor, hudHidden, fillSpaceMode]);
+  }, [controlMode, hotbar, activeSlot, timeOfDay, muted, sculptShape, slabThin, slabCenter, sculptRotationMode, nibSideMode, nibSize, paintColor, hudHidden, fillSpaceMode]);
 
   const selectHotbarSlot = useCallback((slot: number) => {
     const clamped = ((slot % 9) + 9) % 9;
@@ -591,6 +601,8 @@ export default function App() {
     engine.setControlMode(initialPrefs.controlMode);
     engine.setTimeOfDay(initialPrefs.timeOfDay);
     engine.setSculptShape(initialPrefs.sculptShape);
+    engine.setSlabThin(initialPrefs.slabThin ?? true);
+    engine.setSlabCenter(Boolean(initialPrefs.slabCenter));
     engine.setSculptRotationMode(initialPrefs.sculptRotationMode);
     engine.setNibSideMode(initialPrefs.nibSideMode ?? 'auto');
     engine.setNibSize(initialPrefs.nibSize ?? 2);
@@ -814,6 +826,32 @@ export default function App() {
       showActionToast('Formato: Parede (Centro)');
     } else if (shape === BlockShape.WALL_EDGE) {
       showActionToast('Formato: Parede (Borda)');
+    } else if (shape === BlockShape.SLAB_BOTTOM) {
+      showActionToast(slabThin ? (slabCenter ? 'Formato: Laje Fina (Meio)' : 'Formato: Laje Fina ↓ (24cm)') : 'Formato: Laje Meia ↓');
+    } else if (shape === BlockShape.SLAB_TOP) {
+      showActionToast(slabThin ? 'Formato: Laje Fina ↑ (24cm)' : 'Formato: Laje Meia ↑');
+    } else if (shape === BlockShape.PILLAR) {
+      showActionToast(slabThin ? 'Formato: Pilar Deitado' : 'Formato: Pilar em pé');
+    }
+  };
+
+  const handleSelectSlabThin = (thin: boolean) => {
+    setSlabThin(thin);
+    engineRef.current?.setSlabThin(thin);
+    if (sculptShape === BlockShape.PILLAR) {
+      showActionToast(thin ? 'Pilar: Deitado (26cm)' : 'Pilar: Em pé');
+    } else {
+      showActionToast(thin ? 'Espessura: Fina (24cm - igual parede)' : 'Espessura: Meia altura (50cm)');
+    }
+  };
+
+  const handleSelectSlabCenter = (center: boolean) => {
+    setSlabCenter(center);
+    engineRef.current?.setSlabCenter(center);
+    if (sculptShape === BlockShape.PILLAR) {
+      showActionToast(center ? 'Pilar deitado: Teto' : 'Pilar deitado: Chão');
+    } else if (center) {
+      showActionToast('Laje Fina: Meio (deitada)');
     }
   };
 
@@ -1538,6 +1576,10 @@ export default function App() {
                 <ShapeBar
                   selectedShape={sculptShape}
                   onSelectShape={handleSelectSculptShape}
+                  slabThin={slabThin}
+                  onSelectSlabThin={handleSelectSlabThin}
+                  slabCenter={slabCenter}
+                  onSelectSlabCenter={handleSelectSlabCenter}
                   rotationMode={sculptRotationMode}
                   onCycleRotation={handleCycleRotation}
                   adjustMode={adjustMode}
@@ -1590,11 +1632,19 @@ export default function App() {
                               : sculptShape === BlockShape.BONECA
                                 ? 'Boneca'
                                 : sculptShape === BlockShape.SLAB_BOTTOM
-                                  ? 'Laje ↓'
+                                  ? slabThin
+                                    ? slabCenter
+                                      ? 'Laje Fina Meio'
+                                      : 'Laje Fina ↓'
+                                    : 'Laje ½ ↓'
                                   : sculptShape === BlockShape.SLAB_TOP
-                                    ? 'Laje ↑'
+                                    ? slabThin
+                                      ? 'Laje Fina ↑'
+                                      : 'Laje ½ ↑'
                                     : sculptShape === BlockShape.PILLAR
-                                      ? 'Pilar'
+                                      ? slabThin
+                                        ? 'Pilar Deitado'
+                                        : 'Pilar'
                                       : sculptShape === BlockShape.BEAM
                                         ? 'Viga'
                                         : 'Modificado'
@@ -1766,38 +1816,116 @@ export default function App() {
               </div>
             </div>
 
-            {/* Block Format Selector (Normal vs Parede) */}
+            {/* Block Format Selector (Normal vs Parede vs Laje Fina Deitada) */}
             <div className="px-5 pt-3 flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-medium text-slate-400">Formato do bloco:</span>
+              <span className="text-[11px] font-medium text-slate-400">Formato:</span>
               <div
                 role="group"
                 aria-label="Formato do bloco"
-                className="inline-flex items-center gap-1 p-1 bg-slate-950/75 rounded-lg border border-white/10"
+                className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-950/75 rounded-lg border border-white/10"
               >
-                {(
-                  [
-                    { shape: BlockShape.FULL, label: 'Normal', activeClass: 'bg-emerald-400 text-slate-950 font-semibold' },
-                    { shape: BlockShape.WALL_CENTER, label: 'Parede (Centro)', activeClass: 'bg-amber-400 text-slate-950 font-semibold' },
-                    { shape: BlockShape.WALL_EDGE, label: 'Parede (Borda)', activeClass: 'bg-amber-400 text-slate-950 font-semibold' },
-                  ] as const
-                ).map((opt) => {
-                  const selected = sculptShape === opt.shape;
-                  return (
-                    <button
-                      key={opt.shape}
-                      type="button"
-                      onClick={() => {
-                        soundManager.playSelect();
-                        handleSelectSculptShape(opt.shape);
-                      }}
-                      className={`px-2.5 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap ${
-                        selected ? opt.activeClass : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    handleSelectSculptShape(BlockShape.FULL);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap ${
+                    sculptShape === BlockShape.FULL
+                      ? 'bg-emerald-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  Normal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    handleSelectSculptShape(BlockShape.WALL_CENTER);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap ${
+                    sculptShape === BlockShape.WALL_CENTER
+                      ? 'bg-amber-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  Parede (Centro)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    handleSelectSculptShape(BlockShape.WALL_EDGE);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap ${
+                    sculptShape === BlockShape.WALL_EDGE
+                      ? 'bg-amber-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  Parede (Borda)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    setSlabThin(true);
+                    setSlabCenter(false);
+                    engineRef.current?.setSlabThin(true);
+                    engineRef.current?.setSlabCenter(false);
+                    setSculptShape(BlockShape.SLAB_BOTTOM);
+                    engineRef.current?.setSculptShape(BlockShape.SLAB_BOTTOM);
+                    showActionToast('Formato: Laje Fina ↓ (24cm)');
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap ${
+                    sculptShape === BlockShape.SLAB_BOTTOM && slabThin && !slabCenter
+                      ? 'bg-sky-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  Laje Fina (24cm)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    setSlabThin(true);
+                    setSlabCenter(false);
+                    engineRef.current?.setSlabThin(true);
+                    engineRef.current?.setSlabCenter(false);
+                    setSculptShape(BlockShape.SLAB_TOP);
+                    engineRef.current?.setSculptShape(BlockShape.SLAB_TOP);
+                    showActionToast('Formato: Laje Fina Teto (24cm)');
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap ${
+                    sculptShape === BlockShape.SLAB_TOP && slabThin
+                      ? 'bg-sky-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  Laje Fina ↑
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    setSlabThin(true);
+                    setSlabCenter(false);
+                    engineRef.current?.setSlabThin(true);
+                    engineRef.current?.setSlabCenter(false);
+                    setSculptShape(BlockShape.PILLAR);
+                    engineRef.current?.setSculptShape(BlockShape.PILLAR);
+                    showActionToast('Formato: Pilar Deitado');
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap ${
+                    sculptShape === BlockShape.PILLAR && slabThin
+                      ? 'bg-sky-400 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  Pilar Deitado
+                </button>
               </div>
             </div>
 
