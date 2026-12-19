@@ -6,6 +6,7 @@ import http from 'http';
 import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { registerMultiplayer } from './src/server/multiplayer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -311,6 +312,7 @@ function injectProxyHtml(html: string, baseUrl: string): string {
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
+  app.use(express.json({ limit: '12mb' }));
 
   app.get('/api/youtube/search', async (req, res) => {
     const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -488,6 +490,7 @@ async function startServer(): Promise<void> {
   });
 
   const httpServer = http.createServer(app);
+  const closeMultiplayer = registerMultiplayer(app, httpServer);
   let viteClose: (() => Promise<void>) | null = null;
 
   if (!isProduction) {
@@ -517,11 +520,12 @@ async function startServer(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`Received ${signal}, shutting down BlocoCraft server...`);
-    const forceTimer = setTimeout(() => process.exit(0), 2000);
+    const forceTimer = setTimeout(() => process.exit(0), 2500);
     forceTimer.unref();
     httpServer.closeAllConnections?.();
     httpServer.close(async () => {
       try {
+        await closeMultiplayer();
         await viteClose?.();
       } catch {
         // ignore close errors during shutdown

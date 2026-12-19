@@ -85,6 +85,8 @@ import {
   WORLD_SIZE_Y,
   WorldSaveData,
 } from './world';
+import { RemotePlayersManager } from './RemotePlayersManager';
+import type { LocalPlayerMotion, RemotePlayerState } from './multiplayerTypes';
 
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type ControlMode = 'mobile' | 'pc';
@@ -149,6 +151,7 @@ export interface EngineCallbacks {
   onOpenPc?: (uid: string, bootFresh: boolean) => void;
   onPcStateChange?: (info: { uid: string; focused: boolean; bootFresh: boolean; zoom: 0 | 1 | 2 } | null) => void;
   onSonyRemoteOpen?: () => void;
+  onWorldDelta?: (voxels: VoxelSnapshot[], furniture?: FurnitureSaveData) => void;
 }
 
 type CombinedTarget =
@@ -276,6 +279,10 @@ export class VoxelEngine {
   // 3D Furniture & Decor subsystem
   private furnitureManager: FurnitureManager;
   private venezianaManager: VenezianaWindowManager;
+  private remotePlayersManager: RemotePlayersManager;
+  private remotePlayersTarget: RemotePlayerState[] = [];
+  private isApplyingRemote = false;
+  private swingSeq = 0;
   private heldFurnitureId: string | null = null;
   private furnitureYaw = 0;
   private furnitureNoteIdx = 0;
@@ -603,6 +610,7 @@ export class VoxelEngine {
     void this.furnitureManager.loadAsync();
     this.venezianaManager = new VenezianaWindowManager(this.scene);
     this.venezianaManager.sync(this.world.getVenezianaWindowStates());
+    this.remotePlayersManager = new RemotePlayersManager(this.scene);
 
     this.setTimeOfDay('day');
 
@@ -949,11 +957,13 @@ export class VoxelEngine {
 
   public triggerBreak(): void {
     if (!this.started || this.modalOpen || this.lastTarget.kind === 'none') return;
+    this.swingSeq++;
     this.breakTarget(this.lastTarget);
   }
 
   public triggerPlace(): void {
     if (!this.started || this.modalOpen || this.lastTarget.kind === 'none') return;
+    this.swingSeq++;
     this.handleContextUseOrPlace(this.lastTarget, false);
   }
 
@@ -1317,6 +1327,9 @@ export class VoxelEngine {
     }
     this.redoStack = [];
     this.notifyHistoryChange();
+    if (!this.isApplyingRemote) {
+      this.callbacks.onWorldDelta?.(afterVoxels, hasFurnitureChange ? stroke.afterFurniture : undefined);
+    }
   }
 
   public undo(): boolean {
@@ -1336,6 +1349,9 @@ export class VoxelEngine {
     this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
     soundManager.playClick();
     this.notifyHistoryChange();
+    if (!this.isApplyingRemote) {
+      this.callbacks.onWorldDelta?.(entry.beforeVoxels, entry.beforeFurniture);
+    }
     const count = entry.beforeVoxels.length;
     this.callbacks.onToast?.(count > 1 ? `Desfeito (${count} blocos)` : 'Desfeito');
     return true;
@@ -1355,9 +1371,53 @@ export class VoxelEngine {
     this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
     soundManager.playClick();
     this.notifyHistoryChange();
+    if (!this.isApplyingRemote) {
+      this.callbacks.onWorldDelta?.(entry.afterVoxels, entry.afterFurniture);
+    }
     const count = entry.afterVoxels.length;
     this.callbacks.onToast?.(count > 1 ? `Refeito (${count} blocos)` : 'Refeito');
     return true;
+  }
+
+  public getPlayerSyncState(): LocalPlayerMotion {
+    return {
+      x: this.pos.x,
+      y: this.pos.y,
+      z: this.pos.z,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      flying: this.flyMode,
+      heldBlockId: this.selectedBlock,
+      swingSeq: this.swingSeq,
+    };
+  }
+
+  public getCurrentTimeOfDay(): TimeOfDay {
+    return this.timeOfDay;
+  }
+
+  public setRemotePlayersTarget(players: RemotePlayerState[]): void {
+    this.remotePlayersTarget = players;
+  }
+
+  public clearRemotePlayers(): void {
+    this.remotePlayersTarget = [];
+    this.remotePlayersManager.clear();
+  }
+
+  public applyRemoteWorldDelta(voxels: VoxelSnapshot[], furniture?: FurnitureSaveData): void {
+    this.isApplyingRemote = true;
+    try {
+      if (Array.isArray(voxels) && voxels.length > 0) {
+        this.world.applyVoxelSnapshots(voxels);
+      }
+      if (furniture && typeof furniture === 'object') {
+        this.furnitureManager.importSaveData(furniture);
+      }
+      this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+    } finally {
+      this.isApplyingRemote = false;
+    }
   }
 
   public saveWorld(): void {
@@ -5221,6 +5281,7 @@ export class VoxelEngine {
     this.updateActiveTnts(dt);
     this.furnitureManager.updateAnimations(dt);
     this.venezianaManager.update(dt);
+    this.remotePlayersManager.sync(this.remotePlayersTarget, dt);
 
     // Live spatial audio + wall muffling + subtle camera sub-bass micro-shake for Sony AV rack!
     const nearestRack = this.furnitureManager.getNearestSonyRackPos(
@@ -5316,6 +5377,7 @@ export class VoxelEngine {
     this.lampGlowMat = null;
     this.furnitureManager.dispose();
     this.venezianaManager.dispose();
+    this.remotePlayersManager.dispose();
     this.world.dispose();
     this.scene.dispose();
     this.engine.dispose();

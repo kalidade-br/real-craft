@@ -1,16 +1,12 @@
-import '@babylonjs/loaders/glTF';
 import {
   Color3,
   InstancedMesh,
-  Matrix,
   Mesh,
   PointLight,
   Ray,
   Scene,
-  SceneLoader,
   StandardMaterial,
   Vector3,
-  VertexBuffer,
 } from '@babylonjs/core';
 import {
   clearFurnitureSave,
@@ -291,13 +287,6 @@ interface ActiveFurnitureInstance {
   ironGateRig?: IronGateHandle;
 }
 
-function linearToSrgbChannel(c: number): number {
-  const clamped = Math.max(0, Math.min(1, c));
-  return clamped <= 0.0031308
-    ? clamped * 12.92
-    : 1.055 * Math.pow(clamped, 1 / 2.2) - 0.055;
-}
-
 function computeRotatedAABB(
   localMin: Vector3,
   localMax: Vector3,
@@ -337,229 +326,6 @@ function computeRotatedAABB(
   };
 }
 
-function renderMeshPreviewDataUrl(mesh: Mesh, fallbackHex: string): string {
-  const positions = mesh.getVerticesData(VertexBuffer.PositionKind);
-  const colors = mesh.getVerticesData(VertexBuffer.ColorKind);
-  const indices = mesh.getIndices();
-
-  const canvas = document.createElement('canvas');
-  canvas.width = 96;
-  canvas.height = 96;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
-
-  if (!positions || !indices || indices.length < 3) {
-    ctx.fillStyle = fallbackHex;
-    ctx.fillRect(24, 24, 48, 48);
-    return canvas.toDataURL('image/png');
-  }
-
-  // Isometric camera looking at front-right-top of normalized mesh (front = +Z)
-  const yaw = -0.62;
-  const pitch = 0.44;
-  const cosY = Math.cos(yaw);
-  const sinY = Math.sin(yaw);
-  const cosP = Math.cos(pitch);
-  const sinP = Math.sin(pitch);
-
-  const vCount = positions.length / 3;
-  const px = new Float32Array(vCount);
-  const py = new Float32Array(vCount);
-  const pz = new Float32Array(vCount);
-
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-
-  for (let i = 0; i < vCount; i++) {
-    const x = positions[i * 3];
-    const y = positions[i * 3 + 1];
-    const z = positions[i * 3 + 2];
-
-    const rx = x * cosY - z * sinY;
-    const rz0 = x * sinY + z * cosY;
-    const ry = y * cosP - rz0 * sinP;
-    const rz = y * sinP + rz0 * cosP;
-
-    px[i] = rx;
-    py[i] = ry;
-    pz[i] = rz;
-
-    if (rx < minX) minX = rx;
-    if (rx > maxX) maxX = rx;
-    if (ry < minY) minY = ry;
-    if (ry > maxY) maxY = ry;
-  }
-
-  const spanX = Math.max(0.05, maxX - minX);
-  const spanY = Math.max(0.05, maxY - minY);
-  const fit = 74 / Math.max(spanX, spanY);
-  const cx = (minX + maxX) * 0.5;
-  const cy = (minY + maxY) * 0.5;
-
-  const lx = 0.42;
-  const ly = 0.82;
-  const lz = 0.38;
-  const lLen = Math.hypot(lx, ly, lz);
-  const nlx = lx / lLen;
-  const nly = ly / lLen;
-  const nlz = lz / lLen;
-
-  interface Tri {
-    depth: number;
-    x0: number;
-    y0: number;
-    x1: number;
-    y1: number;
-    x2: number;
-    y2: number;
-    fill: string;
-  }
-
-  const tris: Tri[] = [];
-  const hasColors = Boolean(colors && colors.length >= vCount * 4);
-  const colorStride = colors && colors.length === vCount * 3 ? 3 : 4;
-
-  for (let i = 0; i < indices.length; i += 3) {
-    const i0 = indices[i];
-    const i1 = indices[i + 1];
-    const i2 = indices[i + 2];
-
-    const ax = positions[i0 * 3];
-    const ay = positions[i0 * 3 + 1];
-    const az = positions[i0 * 3 + 2];
-    const bx = positions[i1 * 3];
-    const by = positions[i1 * 3 + 1];
-    const bz = positions[i1 * 3 + 2];
-    const cx3 = positions[i2 * 3];
-    const cy3 = positions[i2 * 3 + 1];
-    const cz3 = positions[i2 * 3 + 2];
-
-    const ux = bx - ax;
-    const uy = by - ay;
-    const uz = bz - az;
-    const vx = cx3 - ax;
-    const vy = cy3 - ay;
-    const vz = cz3 - az;
-
-    let nx = uy * vz - uz * vy;
-    let ny = uz * vx - ux * vz;
-    let nz = ux * vy - uy * vx;
-    const nLen = Math.hypot(nx, ny, nz) || 1;
-    nx /= nLen;
-    ny /= nLen;
-    nz /= nLen;
-
-    const shade = 0.48 + Math.abs(nx * nlx + ny * nly + nz * nlz) * 0.56;
-
-    let r = 215;
-    let g = 215;
-    let b = 215;
-    if (hasColors && colors) {
-      const cr =
-        (colors[i0 * colorStride] + colors[i1 * colorStride] + colors[i2 * colorStride]) / 3;
-      const cg =
-        (colors[i0 * colorStride + 1] + colors[i1 * colorStride + 1] + colors[i2 * colorStride + 1]) /
-        3;
-      const cb =
-        (colors[i0 * colorStride + 2] + colors[i1 * colorStride + 2] + colors[i2 * colorStride + 2]) /
-        3;
-      r = Math.min(255, Math.round(cr * 255 * shade));
-      g = Math.min(255, Math.round(cg * 255 * shade));
-      b = Math.min(255, Math.round(cb * 255 * shade));
-    } else {
-      const base = Color3.FromHexString(fallbackHex);
-      r = Math.min(255, Math.round(base.r * 255 * shade));
-      g = Math.min(255, Math.round(base.g * 255 * shade));
-      b = Math.min(255, Math.round(base.b * 255 * shade));
-    }
-
-    tris.push({
-      depth: (pz[i0] + pz[i1] + pz[i2]) / 3,
-      x0: 48 + (px[i0] - cx) * fit,
-      y0: 48 - (py[i0] - cy) * fit,
-      x1: 48 + (px[i1] - cx) * fit,
-      y1: 48 - (py[i1] - cy) * fit,
-      x2: 48 + (px[i2] - cx) * fit,
-      y2: 48 - (py[i2] - cy) * fit,
-      fill: `rgb(${r},${g},${b})`,
-    });
-  }
-
-  // Sort back-to-front
-  tris.sort((a, b) => a.depth - b.depth);
-
-  for (const t of tris) {
-    ctx.beginPath();
-    ctx.moveTo(t.x0, t.y0);
-    ctx.lineTo(t.x1, t.y1);
-    ctx.lineTo(t.x2, t.y2);
-    ctx.closePath();
-    ctx.fillStyle = t.fill;
-    ctx.fill();
-    ctx.strokeStyle = t.fill;
-    ctx.lineWidth = 0.6;
-    ctx.stroke();
-  }
-
-  return canvas.toDataURL('image/png');
-}
-
-let cachedFurnitureGlbBytes: Uint8Array | null = null;
-let inFlightFurnitureGlbPromise: Promise<Uint8Array> | null = null;
-
-function delayMs(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-async function fetchFurnitureGlbBytesWithRetry(maxAttempts = 4): Promise<Uint8Array> {
-  if (cachedFurnitureGlbBytes) {
-    return cachedFurnitureGlbBytes;
-  }
-  if (inFlightFurnitureGlbPromise) {
-    return inFlightFurnitureGlbPromise;
-  }
-
-  inFlightFurnitureGlbPromise = (async () => {
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        const res = await fetch('/assets/models/furniture_set.glb', { cache: 'force-cache' });
-        if (res.ok) {
-          const buf = await res.arrayBuffer();
-          const bytes = new Uint8Array(buf);
-          cachedFurnitureGlbBytes = bytes;
-          return bytes;
-        }
-        const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
-        lastError = new Error(`HTTP ${res.status} ao carregar /assets/models/furniture_set.glb`);
-        if (!retryable || attempt === maxAttempts - 1) {
-          throw lastError;
-        }
-        const retryAfterHeader = res.headers.get('retry-after');
-        const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
-        const waitMs =
-          Number.isFinite(retryAfterSec) && retryAfterSec > 0
-            ? Math.min(10000, retryAfterSec * 1000)
-            : 1500 * Math.pow(2, attempt);
-        await delayMs(waitMs);
-      } catch (err) {
-        lastError = err;
-        if (attempt === maxAttempts - 1) {
-          throw lastError;
-        }
-        await delayMs(1500 * Math.pow(2, attempt));
-      }
-    }
-    throw lastError ?? new Error('Falha ao baixar /assets/models/furniture_set.glb');
-  })().finally(() => {
-    inFlightFurnitureGlbPromise = null;
-  });
-
-  return inFlightFurnitureGlbPromise;
-}
-
 export class FurnitureManager {
   private scene: Scene;
   private material: StandardMaterial;
@@ -574,9 +340,6 @@ export class FurnitureManager {
   private readonly maxTvGlowLights: number;
   private loaded = false;
   private disposed = false;
-  private glbLoaded = false;
-  private glbRetryTimer: number | null = null;
-  private cachedPreviews: Record<string, string> = {};
   private ghostMesh: Mesh | null = null;
   private ghostFurnitureId: string | null = null;
   private kitchenCarcassMesh: Mesh | null = null;
@@ -660,164 +423,8 @@ export class FurnitureManager {
     }
   }
 
-  private async loadGlbPackIntoTemplates(previews: Record<string, string>, maxAttempts = 4): Promise<boolean> {
-    if (this.glbLoaded || this.disposed) return this.glbLoaded;
-    try {
-      const glbBytes = await fetchFurnitureGlbBytesWithRetry(maxAttempts);
-      if (this.disposed) return false;
-      const glbFile = new File([glbBytes.slice()], 'furniture_set.glb', { type: 'model/gltf-binary' });
-      const container = await SceneLoader.LoadAssetContainerAsync(
-        '',
-        glbFile,
-        this.scene,
-        undefined,
-        '.glb'
-      );
-      if (this.disposed) {
-        container.dispose();
-        return false;
-      }
-
-      const rawMeshes = container.meshes.filter(
-        (m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0
-      );
-
-      // Compute world bounding centers/sizes for every loaded mesh
-      const meshMetrics = rawMeshes.map((mesh) => {
-        const wm = mesh.computeWorldMatrix(true).clone();
-        const bi = mesh.getBoundingInfo();
-        const minW = bi.boundingBox.minimumWorld;
-        const maxW = bi.boundingBox.maximumWorld;
-        const sx = maxW.x - minW.x;
-        const sy = maxW.y - minW.y;
-        const sz = maxW.z - minW.z;
-        const cx = (minW.x + maxW.x) * 0.5;
-        const cy = (minW.y + maxW.y) * 0.5;
-        const cz = (minW.z + maxW.z) * 0.5;
-        return { mesh, wm, sx, sy, sz, cx, cy, cz };
-      });
-
-      // Global greedy 1-to-1 matching between loaded meshes and non-procedural GLB catalog items
-      const candidates: { mi: number; di: number; score: number }[] = [];
-      for (let mi = 0; mi < meshMetrics.length; mi++) {
-        const mm = meshMetrics[mi];
-        for (let di = 0; di < FURNITURE_CATALOG.length; di++) {
-          const def = FURNITURE_CATALOG[di];
-          if (def.isProcedural) continue;
-          const [rsx, rsy, rsz] = def.rawSize;
-          const [rcx, rcy, rcz] = def.rawCtr;
-          const sizeErr = Math.hypot(mm.sx - rsx, mm.sy - rsy, mm.sz - rsz);
-          const ctrErr = Math.min(
-            Math.hypot(mm.cx - rcx, mm.cy - rcy, mm.cz - rcz),
-            Math.hypot(mm.cx + rcx, mm.cy - rcy, mm.cz - rcz)
-          );
-          candidates.push({ mi, di, score: sizeErr * 4 + ctrErr });
-        }
-      }
-      candidates.sort((a, b) => a.score - b.score);
-
-      const usedMeshes = new Set<number>();
-      const usedDefs = new Set<number>();
-      const matchedPairs: { mi: number; def: FurnitureDefinition }[] = [];
-
-      for (const c of candidates) {
-        if (usedMeshes.has(c.mi) || usedDefs.has(c.di)) continue;
-        usedMeshes.add(c.mi);
-        usedDefs.add(c.di);
-        matchedPairs.push({ mi: c.mi, def: FURNITURE_CATALOG[c.di] });
-      }
-
-      for (const { mi, def } of matchedPairs) {
-        const { mesh, wm } = meshMetrics[mi];
-
-        // Detach from __root__ before baking world transform into vertices
-        mesh.parent = null;
-        mesh.position.set(0, 0, 0);
-        mesh.rotationQuaternion = null;
-        mesh.rotation.set(0, 0, 0);
-        mesh.scaling.set(1, 1, 1);
-        mesh.bakeTransformIntoVertices(wm);
-        mesh.refreshBoundingInfo();
-
-        // Center in XZ, rest on Y = 0, orient front to +Z, and apply calibrated scale
-        const bi = mesh.getBoundingInfo();
-        const bMin = bi.boundingBox.minimum;
-        const bMax = bi.boundingBox.maximum;
-        const cx = (bMin.x + bMax.x) * 0.5;
-        const cyMin = bMin.y;
-        const cz = (bMin.z + bMax.z) * 0.5;
-
-        const normMatrix = Matrix.Translation(-cx, -cyMin, -cz)
-          .multiply(Matrix.RotationY(def.frontYaw))
-          .multiply(Matrix.Scaling(def.scale, def.scale, def.scale));
-        mesh.bakeTransformIntoVertices(normMatrix);
-
-        // Convert linear glTF vertex colors to sRGB so StandardMaterial matches rich PBR colors
-        const colorData = mesh.getVerticesData(VertexBuffer.ColorKind);
-        if (colorData && colorData.length > 0) {
-          const stride = colorData.length === mesh.getTotalVertices() * 3 ? 3 : 4;
-          const outColors = new Float32Array(mesh.getTotalVertices() * 4);
-          for (let v = 0; v < mesh.getTotalVertices(); v++) {
-            outColors[v * 4] = linearToSrgbChannel(colorData[v * stride]);
-            outColors[v * 4 + 1] = linearToSrgbChannel(colorData[v * stride + 1]);
-            outColors[v * 4 + 2] = linearToSrgbChannel(colorData[v * stride + 2]);
-            outColors[v * 4 + 3] = 1;
-          }
-          mesh.setVerticesData(VertexBuffer.ColorKind, outColors, false);
-        }
-
-        mesh.refreshBoundingInfo();
-        const normBi = mesh.getBoundingInfo();
-        const localMin = normBi.boundingBox.minimum.clone();
-        const localMax = normBi.boundingBox.maximum.clone();
-        const size: [number, number, number] = [
-          Number((localMax.x - localMin.x).toFixed(2)),
-          Number((localMax.y - localMin.y).toFixed(2)),
-          Number((localMax.z - localMin.z).toFixed(2)),
-        ];
-
-        mesh.name = `furniture_tpl_${def.id}`;
-        mesh.material = this.material;
-        mesh.isPickable = false;
-        mesh.setEnabled(false);
-        this.scene.addMesh(mesh);
-
-        const previewUrl = renderMeshPreviewDataUrl(mesh, def.accentColor);
-        previews[def.id] = previewUrl;
-
-        this.templates.set(def.id, {
-          def,
-          mesh,
-          localMin,
-          localMax,
-          size,
-          previewUrl,
-        });
-      }
-
-      // Dispose unused container nodes/materials cleanly without touching migrated templates
-      for (const mat of container.materials) {
-        mat.dispose();
-      }
-      for (const tn of container.transformNodes) {
-        tn.dispose();
-      }
-      for (let mi = 0; mi < meshMetrics.length; mi++) {
-        if (!usedMeshes.has(mi)) {
-          meshMetrics[mi].mesh.dispose();
-        }
-      }
-      this.glbLoaded = true;
-      return true;
-    } catch (err) {
-      console.warn('Pacote extra de móveis 3D temporariamente indisponível (tentará novamente):', err);
-      return false;
-    }
-  }
-
   public async loadAsync(): Promise<void> {
     const previews: Record<string, string> = {};
-    this.cachedPreviews = previews;
 
     try {
       // Register procedural Smart TVs, TV panels, racks, soundbar, console, and 5-block kitchen + fridge set
@@ -1352,41 +959,8 @@ export class FurnitureManager {
       this.spawnAllSavedAndDefaults();
       this.onReadyCallback?.({ ...previews });
 
-      // Load GLB furniture pack without blocking procedural furniture
-      void this.loadGlbPackIntoTemplates(previews, 4).then((glbOk) => {
-        if (this.disposed) return;
-        if (glbOk) {
-          this.spawnMissingInstances();
-          this.onReadyCallback?.({ ...this.cachedPreviews });
-          return;
-        }
-        this.glbRetryTimer = window.setTimeout(() => {
-          this.glbRetryTimer = null;
-          if (this.disposed || this.glbLoaded) return;
-          void this.loadGlbPackIntoTemplates(this.cachedPreviews, 3).then((ok) => {
-            if (!ok || this.disposed) return;
-            this.spawnMissingInstances();
-            this.onReadyCallback?.({ ...this.cachedPreviews });
-          });
-        }, 12000);
-      });
     } catch (err) {
       console.error('Erro ao inicializar móveis procedurais:', err);
-    }
-  }
-
-  private spawnMissingInstances(): void {
-    const defaults = getDefaultTownFurniture();
-    for (const item of defaults) {
-      if (this.removedDefaults.has(item.uid)) continue;
-      if (this.instances.has(item.uid)) continue;
-      const override = this.userPlaced.find((p) => p.uid === item.uid);
-      if (override) continue;
-      this.spawnInstance(item);
-    }
-    for (const item of this.userPlaced) {
-      if (this.instances.has(item.uid)) continue;
-      this.spawnInstance(item);
     }
   }
 
@@ -3421,10 +2995,6 @@ export class FurnitureManager {
 
   public dispose(): void {
     this.disposed = true;
-    if (this.glbRetryTimer !== null) {
-      window.clearTimeout(this.glbRetryTimer);
-      this.glbRetryTimer = null;
-    }
     if (this.ghostMesh) {
       this.ghostMesh.dispose();
       this.ghostMesh = null;

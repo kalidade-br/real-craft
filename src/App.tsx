@@ -43,6 +43,19 @@ import { PcFocusHud } from './components/PcFocusHud';
 import { PcWindowsDesktop, PcWindowsDesktopHandle } from './components/PcWindowsDesktop';
 import { WiringGameModal } from './components/WiringGameModal';
 import { YouTubeTvModal } from './components/YouTubeTvModal';
+import { MinecraftLobby } from './components/MinecraftLobby';
+import { MultiplayerChat } from './components/MultiplayerChat';
+import { MultiplayerClient } from './game/multiplayerClient';
+import type {
+  AccountProfile,
+  ChatMessageItem,
+  RemotePlayerState,
+  WorldDetail,
+  WorldSummary,
+} from './game/multiplayerTypes';
+import { createDefaultSkin, PlayerSkinConfig, sanitizeSkinColors, sanitizeSkinImageUrl } from './game/skins';
+import type { FurnitureSaveData } from './game/furniture';
+import type { WorldSaveData } from './game/world';
 import { renderVenezianaBlockPreviewDataUrl } from './game/venezianaWindow';
 import {
   BLOCKS,
@@ -308,6 +321,43 @@ export default function App() {
   const pcOverlayRef = useRef<HTMLDivElement | null>(null);
   const pcDesktopRef = useRef<PcWindowsDesktopHandle | null>(null);
   const rokuScreenRef = useRef<RokuTvScreenHandle | null>(null);
+
+  // Lobby, Account (session token in memory only), Skin & WebSocket Multiplayer
+  const [lobbyOpen, setLobbyOpen] = useState(true);
+  const [account, setAccount] = useState<AccountProfile | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [guestName, setGuestName] = useState<string>(() => {
+    try {
+      return localStorage.getItem('blococraft_player_name') || 'Construtor';
+    } catch {
+      return 'Construtor';
+    }
+  });
+  const [skin, setSkin] = useState<PlayerSkinConfig>(() => {
+    try {
+      const raw = localStorage.getItem('blococraft_player_skin_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PlayerSkinConfig>;
+        const skinId = typeof parsed.skinId === 'string' ? parsed.skinId : 'builder';
+        return {
+          skinId,
+          colors: sanitizeSkinColors(parsed.colors, skinId),
+          imageUrl: sanitizeSkinImageUrl(parsed.imageUrl),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return createDefaultSkin();
+  });
+  const [activeWorld, setActiveWorld] = useState<WorldSummary | null>(null);
+  const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
+  const [pingMs, setPingMs] = useState<number | null>(null);
+  const [remotePlayers, setRemotePlayers] = useState<RemotePlayerState[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
+  const mpClientRef = useRef<MultiplayerClient | null>(null);
+  const skinRef = useRef<PlayerSkinConfig>(skin);
+  skinRef.current = skin;
   const toastTimerRef = useRef<number | null>(null);
 
   const activeBlockId = hotbar[activeSlot];
@@ -593,9 +643,40 @@ export default function App() {
         setSonyRemoteOpen(true);
         if (document.pointerLockElement) document.exitPointerLock?.();
       },
+      onWorldDelta: (voxels, furniture) => {
+        mpClientRef.current?.sendWorldDelta(voxels, furniture);
+      },
     });
 
     engineRef.current = engine;
+
+    const mpClient = new MultiplayerClient(skinRef.current, {
+      onJoined: (info) => {
+        setChatMessages(info.messages);
+        setTimeOfDay(info.timeOfDay);
+        engine.setTimeOfDay(info.timeOfDay);
+        showActionToast(`Online em "${info.worldName}" (#${info.worldCode})`);
+      },
+      onPlayersChange: (players) => {
+        setRemotePlayers(players);
+        engine.setRemotePlayersTarget(players);
+      },
+      onWorldDelta: (voxels, furniture) => {
+        engine.applyRemoteWorldDelta(voxels, furniture);
+      },
+      onTimeChange: (tod) => {
+        setTimeOfDay(tod);
+        engine.setTimeOfDay(tod);
+      },
+      onChatMessage: (msg) => {
+        setChatMessages((prev) => [...prev.slice(-49), msg]);
+      },
+      onPingChange: (ms) => setPingMs(ms),
+      onStatusChange: (status) => setWsStatus(status),
+      onError: (message) => showActionToast(message),
+    });
+    mpClient.setMotionGetter(() => engine.getPlayerSyncState());
+    mpClientRef.current = mpClient;
     engine.registerTvOverlayElement(tvOverlayRef.current);
     engine.registerPcOverlayElement(pcOverlayRef.current);
     engine.setControlMode(initialPrefs.controlMode);
@@ -609,9 +690,12 @@ export default function App() {
     engine.setFillSpaceMode(Boolean(initialPrefs.fillSpaceMode));
     engine.setPaintColor(initialPrefs.paintColor);
     engine.setSelectedBlock(initialPrefs.hotbar[initialPrefs.activeSlot], initialPrefs.activeSlot);
+    engine.setModalOpen(true);
     soundManager.setMuted(initialPrefs.muted);
 
     return () => {
+      mpClient.disconnect();
+      mpClientRef.current = null;
       engine.registerTvOverlayElement(null);
       engine.registerPcOverlayElement(null);
       engine.dispose();
@@ -788,6 +872,9 @@ export default function App() {
   const handleTimeChange = (tod: TimeOfDay) => {
     setTimeOfDay(tod);
     engineRef.current?.setTimeOfDay(tod);
+    if (activeWorld) {
+      mpClientRef.current?.sendTimeOfDay(tod);
+    }
   };
 
   const handleToggleMute = () => {
@@ -1052,6 +1139,7 @@ export default function App() {
   const pcFocused = Boolean(pcState?.focused);
 
   const showPauseOverlay =
+    !lobbyOpen &&
     (!started ||
       paused ||
       (controlMode === 'pc' &&
@@ -1066,6 +1154,7 @@ export default function App() {
 
   const isActivelyPlaying =
     started &&
+    !lobbyOpen &&
     !paused &&
     !catalogOpen &&
     !furnitureCatalogOpen &&
@@ -2131,15 +2220,28 @@ export default function App() {
               Explore um mundo infinito gerado automaticamente com planícies, florestas, desertos e montanhas. Construa e explore sem travamentos — todo o seu progresso é salvo automaticamente.
             </p>
 
-            {/* Primary Action */}
-            <button
-              type="button"
-              onClick={handleEnterGame}
-              className="w-full flex items-center justify-center gap-2.5 py-3 px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors shadow-lg mb-5"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>{started ? 'Continuar Jogando' : 'Entrar no Mundo'}</span>
-            </button>
+            {/* Primary Actions */}
+            <div className="flex flex-col sm:flex-row gap-2.5 mb-5">
+              <button
+                type="button"
+                onClick={handleEnterGame}
+                className="flex-1 flex items-center justify-center gap-2.5 py-3 px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors shadow-lg"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>{started ? 'Continuar Jogando' : 'Entrar no Mundo'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPaused(false);
+                  setLobbyOpen(true);
+                  engineRef.current?.setModalOpen(true);
+                }}
+                className="flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#3c8527] hover:bg-[#49a031] border-2 border-lime-400/40 text-white font-display font-bold uppercase text-xs tracking-wide transition-colors"
+              >
+                <span>Lobby · Online · Skins</span>
+              </button>
+            </div>
 
             {/* Control Mode + Sky + Movement Options */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
@@ -2415,6 +2517,149 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Active Online Multiplayer HUD + Minecraft Chat */}
+      {started && !lobbyOpen && activeWorld && (
+        <MultiplayerChat
+          worldName={activeWorld.name}
+          worldCode={activeWorld.code}
+          wsStatus={wsStatus}
+          pingMs={pingMs}
+          remotePlayers={remotePlayers}
+          selfName={account?.displayName || guestName}
+          messages={chatMessages}
+          onSendMessage={(text) => mpClientRef.current?.sendChat(text)}
+          onOpenLobby={() => {
+            setLobbyOpen(true);
+            setPaused(false);
+            engineRef.current?.setModalOpen(true);
+            if (document.pointerLockElement) document.exitPointerLock?.();
+          }}
+        />
+      )}
+
+      {/* Minecraft-style Lobby, Saved Worlds, Friend Join, Skins & Auth */}
+      <MinecraftLobby
+        open={lobbyOpen}
+        started={started}
+        account={account}
+        authToken={authToken}
+        guestName={guestName}
+        skin={skin}
+        activeWorld={activeWorld}
+        wsStatus={wsStatus}
+        pingMs={pingMs}
+        onlinePlayersCount={remotePlayers.length + (wsStatus === 'connected' ? 1 : 0)}
+        onClose={() => {
+          setLobbyOpen(false);
+          setPaused(false);
+          engineRef.current?.setModalOpen(false);
+          engineRef.current?.enterGame();
+        }}
+        onPlayOffline={() => {
+          mpClientRef.current?.disconnect();
+          engineRef.current?.clearRemotePlayers();
+          setActiveWorld(null);
+          setChatMessages([]);
+          setLobbyOpen(false);
+          setStarted(true);
+          setPaused(false);
+          engineRef.current?.setModalOpen(false);
+          engineRef.current?.enterGame();
+        }}
+        onAuthSuccess={(token, profile) => {
+          setAuthToken(token);
+          setAccount(profile);
+          setSkin(profile.skin);
+          setGuestName(profile.displayName);
+          mpClientRef.current?.sendSkinUpdate(profile.displayName, profile.skin);
+        }}
+        onLogout={() => {
+          setAuthToken(null);
+          setAccount(null);
+        }}
+        onSkinChange={(nextSkin, nextName) => {
+          setSkin(nextSkin);
+          setGuestName(nextName);
+          try {
+            localStorage.setItem('blococraft_player_skin_v1', JSON.stringify(nextSkin));
+            localStorage.setItem('blococraft_player_name', nextName);
+          } catch {
+            // ignore
+          }
+          mpClientRef.current?.sendSkinUpdate(nextName, nextSkin);
+        }}
+        onEnterWorld={(detail: WorldDetail) => {
+          const engine = engineRef.current;
+          if (engine) {
+            engine.importMapBackupSnapshot(
+              (detail.worldData?.world ?? { deltas: {} }) as WorldSaveData,
+              (detail.worldData?.furniture ?? { placed: [], removedDefaults: [] }) as FurnitureSaveData
+            );
+            engine.setTimeOfDay(detail.timeOfDay);
+          }
+          setTimeOfDay(detail.timeOfDay);
+          setChatMessages(detail.messages ?? []);
+          setActiveWorld(detail);
+          setLobbyOpen(false);
+          setStarted(true);
+          setPaused(false);
+          engineRef.current?.setModalOpen(false);
+          engineRef.current?.enterGame();
+          mpClientRef.current?.connect(detail.id, {
+            worldCode: detail.code,
+            token: authToken ?? undefined,
+            guestName: account?.displayName || guestName,
+            skin,
+          });
+        }}
+        onSaveCurrentWorld={async (worldId: string) => {
+          if (!authToken || !engineRef.current) return;
+          const snap = engineRef.current.exportMapBackupSnapshot();
+          const resp = await fetch(`/api/worlds/${encodeURIComponent(worldId)}`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              timeOfDay: engineRef.current.getCurrentTimeOfDay(),
+              previewImage: snap.previewImage,
+              worldData: { world: snap.world, furniture: snap.furniture },
+              modifiedCount: snap.modifiedCount,
+              furnitureCount: snap.furnitureCount,
+            }),
+          });
+          if (resp.ok) {
+            showActionToast('Mundo salvo no Google Cloud SQL!');
+          } else {
+            showActionToast('Não foi possível salvar no SQL.');
+          }
+        }}
+        onCaptureCurrentSnapshot={() => {
+          const engine = engineRef.current;
+          if (!engine) {
+            return {
+              worldData: { world: { deltas: {} }, furniture: { placed: [], removedDefaults: [] } },
+              modifiedCount: 0,
+              furnitureCount: 0,
+              previewImage: '',
+              timeOfDay: 'day' as const,
+            };
+          }
+          const snap = engine.exportMapBackupSnapshot();
+          return {
+            worldData: {
+              world: snap.world as unknown as Record<string, unknown>,
+              furniture: snap.furniture as unknown as Record<string, unknown>,
+            },
+            modifiedCount: snap.modifiedCount,
+            furnitureCount: snap.furnitureCount,
+            previewImage: snap.previewImage,
+            timeOfDay: engine.getCurrentTimeOfDay(),
+          };
+        }}
+      />
     </div>
   );
 }
