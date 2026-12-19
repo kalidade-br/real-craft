@@ -37,6 +37,7 @@ import { NibSideMode, RotationMode, ShapeBar } from './components/ShapeBar';
 import { RokuRemoteControl } from './components/RokuRemoteControl';
 import { RokuTvScreen, RokuTvScreenHandle } from './components/RokuTvScreen';
 import { IphoneOverlay } from './components/IphoneOverlay';
+import { PcWindowsModal } from './components/PcWindowsModal';
 import { WiringGameModal } from './components/WiringGameModal';
 import { YouTubeTvModal } from './components/YouTubeTvModal';
 import {
@@ -279,6 +280,7 @@ export default function App() {
   const [youtubeStartFullscreen, setYoutubeStartFullscreen] = useState(false);
   const [interactWithTv, setInteractWithTv] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const [pcModal, setPcModal] = useState<{ uid: string; bootFresh: boolean } | null>(null);
   const [effectiveAudioVol, setEffectiveAudioVol] = useState(60);
   const [audioOccluded, setAudioOccluded] = useState(false);
   const [tvZoomLevel, setTvZoomLevel] = useState<0 | 1 | 2>(0);
@@ -550,6 +552,11 @@ export default function App() {
         setAudioOccluded(occluded);
       },
       onTvZoomChange: (level) => setTvZoomLevel(level),
+      onOpenPc: (uid, bootFresh) => {
+        setPhoneOpen(false);
+        setPcModal({ uid, bootFresh });
+        engineRef.current?.setModalOpen(true);
+      },
     });
 
     engineRef.current = engine;
@@ -1747,6 +1754,28 @@ export default function App() {
           onClose={() => {
             setYoutubeOpen(false);
             setYoutubeStartFullscreen(false);
+            engineRef.current?.setModalOpen(paused);
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+        />
+      )}
+
+      {/* Functional PC Gamer Windows Desktop Modal (GT 710 + kalidade.vercel.app!) */}
+      {pcModal && (
+        <PcWindowsModal
+          bootFresh={pcModal.bootFresh}
+          onShutdown={() => {
+            engineRef.current?.setPcPowered(pcModal.uid, false);
+            setPcModal(null);
+            engineRef.current?.setModalOpen(paused);
+            if (!paused && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+          onMinimizeToWorld={() => {
+            setPcModal(null);
             engineRef.current?.setModalOpen(paused);
             if (!paused && controlMode === 'pc') {
               engineRef.current?.requestLock();

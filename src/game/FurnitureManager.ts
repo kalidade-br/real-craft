@@ -37,6 +37,30 @@ import {
   MediaMaterials,
   renderMediaPreviewDataUrl,
 } from './mediaFurniture';
+import {
+  attachKitchenInteractiveParts,
+  buildKitchenCarcassMesh,
+  buildKitchenFullTemplateMesh,
+  KitchenInteractiveHandle,
+  RED_KITCHEN_SET_ID,
+  renderKitchenPreviewDataUrl,
+} from './kitchenEnsemble';
+import {
+  attachStoveInteractiveParts,
+  buildStoveGasCarcassMesh,
+  buildStoveGasTemplateMesh,
+  renderStoveGasPreviewDataUrl,
+  STOVE_GAS_SET_ID,
+  StoveInteractiveHandle,
+} from './stoveGasSet';
+import {
+  attachPcInteractiveParts,
+  buildPcSetupCarcassMesh,
+  buildPcSetupTemplateMesh,
+  PC_SETUP_ID,
+  PcInteractiveHandle,
+  renderPcSetupPreviewDataUrl,
+} from './pcSetup';
 import { AABB } from './shapes';
 
 export interface FurnitureTemplate {
@@ -60,6 +84,8 @@ export interface FurnitureRaycastHit {
   ny: number;
   nz: number;
   worldBox: AABB;
+  partKey?: string;
+  partLabel?: string;
 }
 
 interface ActiveFurnitureInstance {
@@ -68,6 +94,9 @@ interface ActiveFurnitureInstance {
   worldBox: AABB;
   screenMesh?: Mesh;
   ledMesh?: Mesh;
+  kitchenRig?: KitchenInteractiveHandle;
+  stoveRig?: StoveInteractiveHandle;
+  pcRig?: PcInteractiveHandle;
 }
 
 function linearToSrgbChannel(c: number): number {
@@ -300,6 +329,9 @@ export class FurnitureManager {
   private loaded = false;
   private ghostMesh: Mesh | null = null;
   private ghostFurnitureId: string | null = null;
+  private kitchenCarcassMesh: Mesh | null = null;
+  private stoveCarcassMesh: Mesh | null = null;
+  private pcCarcassMesh: Mesh | null = null;
   private onReadyCallback?: (previews: Record<string, string>) => void;
 
   constructor(scene: Scene, onReady?: (previews: Record<string, string>) => void) {
@@ -490,10 +522,94 @@ export class FurnitureManager {
         }
       }
 
-      // Register procedural Smart TVs, TV panels, racks, soundbar, and console
+      // Register procedural Smart TVs, TV panels, racks, soundbar, console, and 5-block kitchen + fridge set
       this.mediaMats = createMediaMaterials(this.scene);
       for (const def of FURNITURE_CATALOG) {
         if (!def.isProcedural) continue;
+        if (def.id === RED_KITCHEN_SET_ID) {
+          const fullMesh = buildKitchenFullTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildKitchenCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.kitchenCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderKitchenPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, {
+            def,
+            mesh: fullMesh,
+            localMin,
+            localMax,
+            size,
+            previewUrl,
+          });
+          continue;
+        }
+        if (def.id === STOVE_GAS_SET_ID) {
+          const fullMesh = buildStoveGasTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildStoveGasCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.stoveCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderStoveGasPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, {
+            def,
+            mesh: fullMesh,
+            localMin,
+            localMax,
+            size,
+            previewUrl,
+          });
+          continue;
+        }
+        if (def.id === PC_SETUP_ID) {
+          const fullMesh = buildPcSetupTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildPcSetupCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.pcCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderPcSetupPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, {
+            def,
+            mesh: fullMesh,
+            localMin,
+            localMax,
+            size,
+            previewUrl,
+          });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -549,6 +665,9 @@ export class FurnitureManager {
     for (const inst of this.instances.values()) {
       inst.screenMesh?.dispose();
       inst.ledMesh?.dispose();
+      inst.kitchenRig?.dispose();
+      inst.stoveRig?.dispose();
+      inst.pcRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -624,8 +743,53 @@ export class FurnitureManager {
     let mesh: InstancedMesh | Mesh;
     let screenMesh: Mesh | undefined;
     let ledMesh: Mesh | undefined;
+    let kitchenRig: KitchenInteractiveHandle | undefined;
+    let stoveRig: StoveInteractiveHandle | undefined;
+    let pcRig: PcInteractiveHandle | undefined;
 
-    if (tpl.def.isProcedural) {
+    if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
+      const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      kitchenRig = attachKitchenInteractiveParts(
+        cloned,
+        this.scene,
+        this.material,
+        item.uid,
+        item.furnitureId
+      );
+      mesh = cloned;
+    } else if (item.furnitureId === STOVE_GAS_SET_ID && this.stoveCarcassMesh) {
+      const cloned = this.stoveCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      stoveRig = attachStoveInteractiveParts(
+        cloned,
+        this.scene,
+        this.material,
+        item.uid,
+        item.furnitureId
+      );
+      mesh = cloned;
+    } else if (item.furnitureId === PC_SETUP_ID && this.pcCarcassMesh) {
+      const cloned = this.pcCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      pcRig = attachPcInteractiveParts(cloned, this.scene, item.uid, item.furnitureId);
+      mesh = cloned;
+    } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
       cloned.rotation.set(0, item.yaw, 0);
@@ -671,12 +835,252 @@ export class FurnitureManager {
       worldBox,
       screenMesh,
       ledMesh,
+      kitchenRig,
+      stoveRig,
+      pcRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
       this.applyMediaVisuals(record);
     }
     return record;
+  }
+
+  public toggleKitchenPart(
+    uid: string,
+    partKey?: string
+  ): { open: boolean; label: string; soundType: 'fridge' | 'cabinet' | 'drawer' } | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.kitchenRig) return null;
+    if (!partKey) {
+      // Clicking the cabinet body opens/closes the main fridge door for convenience
+      const fallback = inst.kitchenRig.parts.get('fridge_door');
+      if (!fallback) return null;
+      fallback.open = !fallback.open;
+      return { open: fallback.open, label: fallback.label, soundType: fallback.soundType };
+    }
+    const rig = inst.kitchenRig.parts.get(partKey);
+    if (!rig) return null;
+    rig.open = !rig.open;
+    return { open: rig.open, label: rig.label, soundType: rig.soundType };
+  }
+
+  public toggleStovePart(
+    uid: string,
+    partKey?: string
+  ): { msg: string; kind: 'spark' | 'valve' | 'door' | 'dry' } | null {
+    const inst = this.instances.get(uid);
+    const st = inst?.stoveRig;
+    if (!st) return null;
+
+    const extinguishAll = () => {
+      for (const b of st.burners.values()) {
+        b.on = false;
+        b.flameNode.setEnabled(false);
+        b.knobPivot.rotation.y = 0;
+      }
+      st.ovenOn = false;
+      st.ovenFlameNode.setEnabled(false);
+      st.ovenKnobPivot.rotation.y = 0;
+    };
+
+    if (partKey === 'gas_valve') {
+      st.gasOpen = !st.gasOpen;
+      st.valvePivot.rotation.y = st.gasOpen ? 0 : Math.PI * 0.5;
+      if (!st.gasOpen) {
+        extinguishAll();
+        return { msg: 'Registro do botijão FECHADO (fogo apagado)', kind: 'valve' };
+      }
+      return { msg: 'Registro do botijão ABERTO (gás liberado!)', kind: 'valve' };
+    }
+
+    if (partKey === 'lid') {
+      st.lidOpen = !st.lidOpen;
+      if (!st.lidOpen) {
+        for (const b of st.burners.values()) {
+          b.on = false;
+          b.flameNode.setEnabled(false);
+          b.knobPivot.rotation.y = 0;
+        }
+        return { msg: 'Tampa de vidro fechada (bocas apagadas)', kind: 'door' };
+      }
+      return { msg: 'Tampa de vidro aberta', kind: 'door' };
+    }
+
+    if (partKey === 'oven_door') {
+      st.ovenDoorOpen = !st.ovenDoorOpen;
+      return { msg: `Porta do forno ${st.ovenDoorOpen ? 'aberta' : 'fechada'}`, kind: 'door' };
+    }
+
+    if (partKey === 'oven_knob') {
+      if (!st.ovenOn && !st.gasOpen) {
+        return { msg: 'Abra o registro do botijão de gás primeiro!', kind: 'dry' };
+      }
+      st.ovenOn = !st.ovenOn;
+      st.ovenFlameNode.setEnabled(st.ovenOn);
+      st.ovenKnobPivot.rotation.y = st.ovenOn ? Math.PI * 0.45 : 0;
+      return { msg: st.ovenOn ? 'Forno aceso!' : 'Forno desligado', kind: 'spark' };
+    }
+
+    if (partKey === 'igniter' || !partKey) {
+      if (!st.gasOpen) {
+        return { msg: 'Abra o registro do botijão de gás primeiro!', kind: 'dry' };
+      }
+      if (!st.lidOpen) {
+        return { msg: 'Abra a tampa de vidro antes de acender!', kind: 'dry' };
+      }
+      const allOn = Array.from(st.burners.values()).every((b) => b.on);
+      const next = !allOn;
+      for (const b of st.burners.values()) {
+        b.on = next;
+        b.flameNode.setEnabled(next);
+        b.knobPivot.rotation.y = next ? Math.PI * 0.45 : 0;
+      }
+      return {
+        msg: next ? 'Todas as 4 bocas acesas!' : 'Todas as bocas apagadas',
+        kind: 'spark',
+      };
+    }
+
+    const br = st.burners.get(partKey);
+    if (br) {
+      if (!br.on && !st.gasOpen) {
+        return { msg: 'Abra o registro do botijão de gás primeiro!', kind: 'dry' };
+      }
+      if (!br.on && !st.lidOpen) {
+        return { msg: 'Abra a tampa de vidro antes de acender!', kind: 'dry' };
+      }
+      br.on = !br.on;
+      br.flameNode.setEnabled(br.on);
+      br.knobPivot.rotation.y = br.on ? Math.PI * 0.45 : 0;
+      return { msg: `${br.label}: ${br.on ? 'acesa' : 'apagada'}`, kind: 'spark' };
+    }
+    return null;
+  }
+
+  public updateAnimations(dt: number): void {
+    const speed = Math.min(1, dt * 8.5);
+    for (const inst of this.instances.values()) {
+      const kit = inst.kitchenRig;
+      if (kit) {
+        let fridgeAnyOpen = false;
+        for (const rig of kit.parts.values()) {
+          const target = rig.open ? 1 : 0;
+          if (Math.abs(rig.progress - target) > 0.001) {
+            rig.progress += (target - rig.progress) * speed;
+            if (Math.abs(rig.progress - target) <= 0.002) rig.progress = target;
+            const eased = 1 - Math.pow(1 - rig.progress, 3);
+            const val = rig.closedValue + (rig.openValue - rig.closedValue) * eased;
+            if (rig.kind === 'hingeY') {
+              rig.pivot.rotation.y = val;
+            } else if (rig.kind === 'hingeX') {
+              rig.pivot.rotation.x = val;
+            } else {
+              rig.pivot.position.z = val;
+            }
+          }
+          if ((rig.key === 'fridge_door' || rig.key === 'freezer_door') && rig.progress > 0.06) {
+            fridgeAnyOpen = true;
+          }
+        }
+        if (fridgeAnyOpen) {
+          if (!kit.fridgeLight.isEnabled()) kit.fridgeLight.setEnabled(true);
+          const fOpen = Math.max(
+            kit.parts.get('fridge_door')?.progress ?? 0,
+            kit.parts.get('freezer_door')?.progress ?? 0
+          );
+          kit.fridgeLight.intensity = fOpen * 1.45;
+        } else if (kit.fridgeLight.isEnabled()) {
+          kit.fridgeLight.intensity = 0;
+          kit.fridgeLight.setEnabled(false);
+        }
+      }
+
+      const st = inst.stoveRig;
+      if (st) {
+        st.time += dt;
+        // Animate hinged glass lid (1 = upright open = 0 rad, 0 = flat closed = +PI*0.49 rad)
+        const lidTarget = st.lidOpen ? 1 : 0;
+        if (Math.abs(st.lidProgress - lidTarget) > 0.001) {
+          st.lidProgress += (lidTarget - st.lidProgress) * speed;
+          if (Math.abs(st.lidProgress - lidTarget) <= 0.002) st.lidProgress = lidTarget;
+          st.lidPivot.rotation.x = (1 - st.lidProgress) * Math.PI * 0.49;
+        }
+        // Animate panoramic oven door (0 = closed = 0 rad, 1 = open = +PI*0.42 rad)
+        const ovenTarget = st.ovenDoorOpen ? 1 : 0;
+        if (Math.abs(st.ovenDoorProgress - ovenTarget) > 0.001) {
+          st.ovenDoorProgress += (ovenTarget - st.ovenDoorProgress) * speed;
+          if (Math.abs(st.ovenDoorProgress - ovenTarget) <= 0.002) st.ovenDoorProgress = ovenTarget;
+          st.ovenDoorPivot.rotation.x = st.ovenDoorProgress * Math.PI * 0.42;
+        }
+        // Flicker active burner flames
+        let litCount = 0;
+        for (const br of st.burners.values()) {
+          if (!br.on) continue;
+          litCount++;
+          const flick = 0.9 + Math.sin(st.time * 18 + br.phase) * 0.14 + Math.cos(st.time * 29 + br.phase) * 0.07;
+          br.flameNode.scaling.set(0.95 + flick * 0.08, flick, 0.95 + flick * 0.08);
+          br.flameNode.rotation.y = st.time * 3.5 + br.phase;
+        }
+        if (st.ovenOn) {
+          const oflick = 0.92 + Math.sin(st.time * 14) * 0.1;
+          st.ovenFlameNode.scaling.set(1, oflick, 1);
+        }
+        const activeHeat = litCount > 0 || st.ovenOn;
+        if (activeHeat) {
+          if (!st.light.isEnabled()) st.light.setEnabled(true);
+          const targetY = litCount > 0 ? 1.05 : 0.46;
+          st.light.position.y = targetY;
+          st.light.diffuse = litCount > 0 && !st.ovenOn
+            ? new Color3(0.42, 0.72, 1.0)
+            : new Color3(1.0, 0.62, 0.25);
+          st.light.intensity = Math.min(1.6, 0.5 + litCount * 0.25 + (st.ovenOn ? 0.85 : 0))
+            * (0.94 + Math.sin(st.time * 16) * 0.06);
+        } else if (st.light.isEnabled()) {
+          st.light.intensity = 0;
+          st.light.setEnabled(false);
+        }
+      }
+
+      const pc = inst.pcRig;
+      if (pc && pc.poweredOn) {
+        pc.rgbPhase += dt * 1.45;
+        const hueToColor = (h: number): Color3 => {
+          const x = ((h % 1) + 1) % 1;
+          const r = Math.max(0, Math.min(1, Math.abs(x * 6 - 3) - 1));
+          const g = Math.max(0, Math.min(1, 2 - Math.abs(x * 6 - 2)));
+          const b = Math.max(0, Math.min(1, 2 - Math.abs(x * 6 - 4)));
+          return new Color3(r, g, b);
+        };
+        pc.rgbLeftMat.emissiveColor = hueToColor(pc.rgbPhase);
+        pc.rgbRightMat.emissiveColor = hueToColor(pc.rgbPhase + 0.35);
+      }
+    }
+  }
+
+  public isPcPowered(uid: string): boolean {
+    return Boolean(this.instances.get(uid)?.pcRig?.poweredOn);
+  }
+
+  public setPcPowered(uid: string, on: boolean): void {
+    const pc = this.instances.get(uid)?.pcRig;
+    if (!pc) return;
+    pc.poweredOn = on;
+    if (on) {
+      pc.screenMat.diffuseTexture = pc.screenOnTex;
+      pc.screenMat.emissiveColor = new Color3(0.55, 0.72, 0.58);
+      pc.towerLedMat.emissiveColor = new Color3(0.15, 0.78, 1.0);
+      pc.glowLight.setEnabled(true);
+      pc.glowLight.intensity = 1.25;
+    } else {
+      pc.screenMat.diffuseTexture = pc.screenOffTex;
+      pc.screenMat.emissiveColor = new Color3(0.04, 0.04, 0.04);
+      pc.towerLedMat.emissiveColor = new Color3(0.02, 0.02, 0.02);
+      pc.rgbLeftMat.emissiveColor = Color3.Black();
+      pc.rgbRightMat.emissiveColor = Color3.Black();
+      pc.glowLight.intensity = 0;
+      pc.glowLight.setEnabled(false);
+    }
   }
 
   public getMediaState(uid: string): MediaInstanceState | null {
@@ -1107,6 +1511,9 @@ export class FurnitureManager {
     }
     inst.screenMesh?.dispose();
     inst.ledMesh?.dispose();
+    inst.kitchenRig?.dispose();
+    inst.stoveRig?.dispose();
+    inst.pcRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -1177,6 +1584,8 @@ export class FurnitureManager {
     if (!inst) return null;
 
     const n = pick.getNormal(true) ?? new Vector3(0, 1, 0);
+    const partKey = pick.pickedMesh.metadata?.partKey as string | undefined;
+    const partLabel = pick.pickedMesh.metadata?.partLabel as string | undefined;
     return {
       hit: true,
       uid,
@@ -1189,6 +1598,8 @@ export class FurnitureManager {
       ny: n.y,
       nz: n.z,
       worldBox: inst.worldBox,
+      partKey,
+      partLabel,
     };
   }
 
@@ -1279,6 +1690,12 @@ export class FurnitureManager {
       tpl.mesh.dispose();
     }
     this.templates.clear();
+    this.kitchenCarcassMesh?.dispose();
+    this.kitchenCarcassMesh = null;
+    this.stoveCarcassMesh?.dispose();
+    this.stoveCarcassMesh = null;
+    this.pcCarcassMesh?.dispose();
+    this.pcCarcassMesh = null;
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();

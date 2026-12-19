@@ -15,6 +15,7 @@ import {
 import { soundManager } from '../../game/sound';
 import { IosKeyboard } from '../IosKeyboard';
 import { SafariProxyMode } from './IphoneSafariApp';
+import pearlWallpaperImg from '../../assets/images/iphone_pearl_wallpaper_1797644322872.jpg';
 
 /* ======================================================
  *  1. CALCULADORA (iOS Dark Authentic Layout)
@@ -558,7 +559,7 @@ export const IPHONE_WALLPAPERS: WallpaperOption[] = [
     id: 'pearl',
     label: 'Pérola',
     style: 'bg-[#e8edf3]',
-    image: '/assets/aistudio/D_NQ_NP_948020-MLA117486913113_092026-O_bfec868a.webp',
+    image: pearlWallpaperImg,
   },
   {
     id: 'titanium',

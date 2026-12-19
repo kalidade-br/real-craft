@@ -127,6 +127,7 @@ export interface EngineCallbacks {
   onScreenYouTubeChange?: (info: ScreenYouTubeInfo | null) => void;
   onScreenAudioChange?: (effectiveVolume: number, occluded: boolean) => void;
   onTvZoomChange?: (zoomLevel: 0 | 1 | 2) => void;
+  onOpenPc?: (uid: string, bootFresh: boolean) => void;
 }
 
 type CombinedTarget =
@@ -1872,6 +1873,10 @@ export class VoxelEngine {
     this.callbacks.onToast?.(label);
   }
 
+  public setPcPowered(uid: string, on: boolean): void {
+    this.furnitureManager.setPcPowered(uid, on);
+  }
+
   private getTargetZoomFov(): number {
     if (this.tvZoomLevel === 2) return 0.42;
     if (this.tvZoomLevel === 1) return 0.64;
@@ -2219,6 +2224,37 @@ export class VoxelEngine {
       this.callbacks.onToast?.(
         def.id === 'water_cooler' ? 'Água gelada servida!' : `💧 ${def.name}`
       );
+    } else if (def.id === 'red_kitchen_set') {
+      const res = this.furnitureManager.toggleKitchenPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.soundType === 'fridge') soundManager.playApplianceBeep();
+        else if (res.soundType === 'drawer') soundManager.playSelect();
+        else soundManager.playChestOpen(res.open);
+        this.callbacks.onToast?.(`${res.label}: ${res.open ? 'aberto' : 'fechado'}`);
+      } else {
+        this.callbacks.onToast?.('Toque em qualquer porta ou gaveta para abrir/fechar');
+      }
+    } else if (def.id === 'stove_gas_set') {
+      const res = this.furnitureManager.toggleStovePart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.kind === 'valve') soundManager.playGasValve(res.msg.includes('ABERTO'));
+        else if (res.kind === 'spark') soundManager.playGasSpark(res.msg.includes('aces'));
+        else if (res.kind === 'dry') soundManager.playGasSpark(false);
+        else soundManager.playChestOpen(res.msg.includes('aberta'));
+        this.callbacks.onToast?.(res.msg);
+      } else {
+        this.callbacks.onToast?.('Toque nas bocas, acendedor, tampa, forno ou botijão!');
+      }
+    } else if (def.id === 'pc_gamer_setup') {
+      const wasOn = this.furnitureManager.isPcPowered(hit.uid);
+      if (!wasOn) {
+        this.furnitureManager.setPcPowered(hit.uid, true);
+        soundManager.playTvPower(true);
+        this.callbacks.onToast?.('Ligando PC Gamer • RGB ON!');
+      } else {
+        soundManager.playSelect();
+      }
+      this.callbacks.onOpenPc?.(hit.uid, !wasOn);
     } else if (def.interactiveKind === 'appliance') {
       soundManager.playApplianceBeep();
       const applianceMsg: Record<string, string> = {
@@ -4367,6 +4403,7 @@ export class VoxelEngine {
 
     this.updateParticles(dt);
     this.updateActiveTnts(dt);
+    this.furnitureManager.updateAnimations(dt);
 
     if (!this.started) {
       // Gentle scenic orbit camera around current position on start screen

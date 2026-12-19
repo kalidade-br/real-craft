@@ -285,6 +285,20 @@ class SoundManager {
   public playRemoteBack(): void {
     this.playTone(620, 420, 0.045, 'triangle', 0.05);
   }
+
+  public playGasSpark(ignited: boolean): void {
+    // Crisp piezo igniter click + soft gas whoosh if ignited
+    this.playTone(1900, 900, 0.025, 'square', 0.035);
+    window.setTimeout(() => {
+      if (ignited) {
+        this.playTone(220, 120, 0.16, 'sawtooth', 0.035);
+      }
+    }, 45);
+  }
+
+  public playGasValve(open: boolean): void {
+    this.playTone(open ? 320 : 520, open ? 580 : 280, 0.09, 'triangle', 0.06);
+  }
 }
 
 export const soundManager = new SoundManager();
