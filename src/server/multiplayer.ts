@@ -1260,6 +1260,99 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
         return;
       }
 
+      if (msg.type === 'voice:offer' && typeof msg.toId === 'string' && msg.sdp) {
+        const target = room.clients.get(msg.toId);
+        if (target && target.ws.readyState === WebSocket.OPEN) {
+          sendWs(target.ws, {
+            type: 'voice:offer',
+            fromId: activeClient.id,
+            sdp: msg.sdp,
+            directCall: Boolean(msg.directCall),
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'voice:answer' && typeof msg.toId === 'string' && msg.sdp) {
+        const target = room.clients.get(msg.toId);
+        if (target && target.ws.readyState === WebSocket.OPEN) {
+          sendWs(target.ws, {
+            type: 'voice:answer',
+            fromId: activeClient.id,
+            sdp: msg.sdp,
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'voice:ice' && typeof msg.toId === 'string' && msg.candidate) {
+        const target = room.clients.get(msg.toId);
+        if (target && target.ws.readyState === WebSocket.OPEN) {
+          sendWs(target.ws, {
+            type: 'voice:ice',
+            fromId: activeClient.id,
+            candidate: msg.candidate,
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'voice:state') {
+        broadcastRoom(
+          room,
+          {
+            type: 'voice:state',
+            fromId: activeClient.id,
+            muted: Boolean(msg.muted),
+            speaking: Boolean(msg.speaking),
+            inCallWith: typeof msg.inCallWith === 'string' ? msg.inCallWith : null,
+          },
+          activeClient.id
+        );
+        return;
+      }
+
+      if (msg.type === 'economy:pix_notify' && typeof msg.toNick === 'string' && Number(msg.amount) > 0) {
+        const amount = Math.min(1_000_000, Math.max(0.01, Number(msg.amount)));
+        broadcastRoom(
+          room,
+          {
+            type: 'economy:pix_received',
+            fromNick: String(msg.fromNick || activeClient.state.username).slice(0, 24),
+            fromBank: String(msg.fromBank || 'nubank').slice(0, 16),
+            toNick: String(msg.toNick).slice(0, 24).toLowerCase(),
+            toBank: String(msg.toBank || 'nubank').slice(0, 16),
+            amount,
+            description: String(msg.description || 'Transferência PIX').slice(0, 120),
+            txId: String(msg.txId || `${Date.now()}`).slice(0, 48),
+          },
+          activeClient.id
+        );
+        return;
+      }
+
+      if (msg.type === 'whatsapp:send' && msg.msg && typeof msg.msg.text === 'string') {
+        const text = msg.msg.text.trim().slice(0, 500);
+        if (!text) return;
+        const safeMsg = {
+          id: String(msg.msg.id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`).slice(0, 64),
+          roomId: String(msg.msg.roomId || 'global').slice(0, 120),
+          senderUid: String(msg.msg.senderUid || activeClient.id).slice(0, 128),
+          senderName: String(msg.msg.senderName || activeClient.state.displayName).slice(0, 32),
+          senderNick: String(msg.msg.senderNick || activeClient.state.username).slice(0, 24),
+          text,
+          msgType: (['text', 'pix', 'video', 'call'].includes(msg.msg.msgType) ? msg.msg.msgType : 'text') as
+            | 'text'
+            | 'pix'
+            | 'video'
+            | 'call',
+          metaLabel: typeof msg.msg.metaLabel === 'string' ? msg.msg.metaLabel.slice(0, 120) : undefined,
+          createdAt: new Date().toISOString(),
+        };
+        broadcastRoom(room, { type: 'whatsapp:message', msg: safeMsg }, activeClient.id);
+        return;
+      }
+
       if (msg.type === 'chat:send') {
         const text = typeof msg.message === 'string' ? msg.message.trim().slice(0, 220) : '';
         if (!text) return;

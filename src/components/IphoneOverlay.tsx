@@ -4,33 +4,53 @@ import {
   Calculator,
   Clock,
   Compass,
+  Flame,
+  Landmark,
   MessageCircle,
   NotebookPen,
   Play,
   Settings,
+  ShoppingBag,
   Signal,
   Wifi,
   X,
 } from 'lucide-react';
+import type {
+  BankAccountState,
+  BankId,
+  MarketOrderReceipt,
+  PantryItem,
+  PendingPixPayment,
+  PixTransactionRecord,
+  ShortVideoItem,
+  WhatsAppMsg,
+} from '../game/economyTypes';
+import type { RemotePlayerState } from '../game/multiplayerTypes';
 import { soundManager } from '../game/sound';
+import { IphoneBankApp } from './iphone/IphoneBankApp';
 import {
   IPHONE_WALLPAPERS,
   IphoneCalculatorApp,
   IphoneClockApp,
-  IphoneMessagesApp,
   IphoneNotesApp,
   IphoneSettingsApp,
 } from './iphone/IphoneMiniApps';
 import { IphoneSafariApp, SafariProxyMode } from './iphone/IphoneSafariApp';
+import { IphoneShortsApp } from './iphone/IphoneShortsApp';
+import { IphoneWalletPantryApp } from './iphone/IphoneWalletPantryApp';
+import { IphoneWhatsAppApp } from './iphone/IphoneWhatsAppApp';
 import { IphoneYouTubeApp } from './iphone/IphoneYouTubeApp';
 
-type PhoneAppId =
+export type PhoneAppId =
   | null
+  | 'bank'
+  | 'whatsapp'
+  | 'tiktok'
+  | 'pantry'
   | 'safari'
   | 'youtube'
   | 'instagram'
   | 'notes'
-  | 'messages'
   | 'calculator'
   | 'clock'
   | 'settings';
@@ -76,16 +96,64 @@ function AppleLogo({ className = 'w-12 h-12' }: { className?: string }) {
 interface IphoneOverlayProps {
   onClose: () => void;
   onCastToTv?: (id: string, title: string) => boolean;
+  initialApp?: PhoneAppId;
+  initialBankTab?: 'home' | 'transfer' | 'scan' | 'receive' | 'banks' | 'history';
+  account: BankAccountState;
+  transactions: PixTransactionRecord[];
+  whatsappMessages: WhatsAppMsg[];
+  remotePlayers: RemotePlayerState[];
+  pantry: PantryItem[];
+  orders: MarketOrderReceipt[];
+  pendingPixPayment: PendingPixPayment | null;
+  bannerNotice?: string | null;
+  onSwitchBank: (bankId: BankId) => void;
+  onSendPix: (toNick: string, toBank: BankId, amount: number, desc: string) => Promise<{ ok: boolean; error?: string }>;
+  onPayPendingPix: (bankId: BankId) => Promise<{ ok: boolean; error?: string }>;
+  onDismissPendingPix: () => void;
+  onOpenAtmHint: () => void;
+  onSendWhatsApp: (msg: { roomId: string; text: string; msgType?: WhatsAppMsg['msgType']; metaLabel?: string }) => void;
+  onStartDirectCall?: (playerId: string, name: string) => void;
+  onConsumePantryItem: (productId: string) => void;
 }
 
-export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
+export function IphoneOverlay({
+  onClose,
+  onCastToTv,
+  initialApp = null,
+  initialBankTab,
+  account,
+  transactions,
+  whatsappMessages,
+  remotePlayers,
+  pantry,
+  orders,
+  pendingPixPayment,
+  bannerNotice,
+  onSwitchBank,
+  onSendPix,
+  onPayPendingPix,
+  onDismissPendingPix,
+  onOpenAtmHint,
+  onSendWhatsApp,
+  onStartDirectCall,
+  onConsumePantryItem,
+}: IphoneOverlayProps) {
   const [prefs, setPrefs] = useState<PhonePrefs>(() => loadPhonePrefs());
-  const [stage, setStage] = useState<BootStage>('boot');
+  const [stage, setStage] = useState<BootStage>(initialApp ? 'home' : 'boot');
   const [bootProgress, setBootProgress] = useState(0);
-  const [activeApp, setActiveApp] = useState<PhoneAppId>(null);
+  const [activeApp, setActiveApp] = useState<PhoneAppId>(initialApp);
+  const [bankTabHint, setBankTabHint] = useState<'home' | 'transfer' | 'scan' | 'receive' | 'banks' | 'history' | undefined>(initialBankTab);
   const [now, setNow] = useState(() => new Date());
   const [playingInfo, setPlayingInfo] = useState<{ title: string; channel: string } | null>(null);
   const [kbActive, setKbActive] = useState(false);
+
+  useEffect(() => {
+    if (initialApp) {
+      setStage('home');
+      setActiveApp(initialApp);
+      setBankTabHint(initialBankTab);
+    }
+  }, [initialApp, initialBankTab]);
 
   useEffect(() => {
     try {
@@ -95,20 +163,18 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
     }
   }, [prefs]);
 
-  // Live clock
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  // Apple boot sequence
   useEffect(() => {
     if (stage !== 'boot') return;
     setBootProgress(12);
-    const t1 = window.setTimeout(() => setBootProgress(55), 350);
-    const t2 = window.setTimeout(() => setBootProgress(92), 950);
-    const t3 = window.setTimeout(() => setBootProgress(100), 1350);
-    const t4 = window.setTimeout(() => setStage('lock'), 1650);
+    const t1 = window.setTimeout(() => setBootProgress(55), 320);
+    const t2 = window.setTimeout(() => setBootProgress(92), 820);
+    const t3 = window.setTimeout(() => setBootProgress(100), 1150);
+    const t4 = window.setTimeout(() => setStage('lock'), 1400);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
@@ -147,7 +213,7 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
       ? isLightWallpaper
         ? 'text-slate-900'
         : 'text-white'
-      : activeApp === 'calculator' || activeApp === 'clock' || prefs.dark
+      : activeApp === 'calculator' || activeApp === 'clock' || activeApp === 'bank' || activeApp === 'tiktok' || activeApp === 'pantry' || prefs.dark
       ? 'text-white'
       : 'text-slate-900';
 
@@ -155,8 +221,35 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
     id: Exclude<PhoneAppId, null>;
     label: string;
     bg: string;
+    badge?: number;
     renderIcon: () => React.ReactNode;
   }> = [
+    {
+      id: 'bank',
+      label: 'PIX Bank',
+      bg: 'bg-gradient-to-br from-[#820ad1] via-[#5b0da3] to-[#32bcad]',
+      badge: pendingPixPayment ? 1 : undefined,
+      renderIcon: () => <Landmark className="w-6 h-6 text-white" />,
+    },
+    {
+      id: 'whatsapp',
+      label: 'WhatsApp',
+      bg: 'bg-gradient-to-b from-[#25d366] to-[#128c7e]',
+      renderIcon: () => <MessageCircle className="w-6 h-6 text-white fill-white" />,
+    },
+    {
+      id: 'tiktok',
+      label: 'TikTok',
+      bg: 'bg-gradient-to-br from-black via-[#111827] to-[#fe2c55]',
+      renderIcon: () => <Flame className="w-6 h-6 text-[#25f4ee]" />,
+    },
+    {
+      id: 'pantry',
+      label: 'Compras',
+      bg: 'bg-gradient-to-br from-[#1d4ed8] to-[#facc15]',
+      badge: pantry.reduce((s, p) => s + p.qty, 0) || undefined,
+      renderIcon: () => <ShoppingBag className="w-6 h-6 text-white" />,
+    },
     {
       id: 'safari',
       label: 'Safari',
@@ -185,12 +278,6 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
       ),
     },
     {
-      id: 'messages',
-      label: 'Mensagens',
-      bg: 'bg-gradient-to-b from-[#4ade80] to-[#16a34a]',
-      renderIcon: () => <MessageCircle className="w-6 h-6 text-white fill-white" />,
-    },
-    {
       id: 'notes',
       label: 'Notas',
       bg: 'bg-gradient-to-b from-[#fde047] via-[#fef9c3] to-white',
@@ -216,7 +303,16 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
     },
   ];
 
-  const dockApps = [apps[0], apps[3], apps[1], apps[2]]; // Safari, Mensagens, YouTube, Instagram
+  const dockApps = [apps[0], apps[1], apps[2], apps[5]]; // PIX Bank, WhatsApp, TikTok, YouTube
+
+  const handleShareShortToWhatsApp = (video: ShortVideoItem) => {
+    onSendWhatsApp({
+      roomId: 'global',
+      text: `Assiste esse ${video.source === 'tiktok' ? 'TikTok' : 'Short'}: "${video.title}" ${video.externalUrl}`,
+      msgType: 'video',
+      metaLabel: video.title,
+    });
+  };
 
   return (
     <div
@@ -226,14 +322,13 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
       onWheel={(e) => e.stopPropagation()}
       className="fixed right-2.5 sm:right-5 top-1/2 -translate-y-1/2 z-30 flex items-center select-none pointer-events-auto"
     >
-      {/* Titanium iPhone Outer Chassis matching attached image */}
       <div className="relative flex items-center">
         {/* Left side hardware buttons */}
         <div className="w-[3px] h-5 bg-slate-400/90 rounded-l-sm absolute -left-[2.5px] top-[92px]" />
         <div className="w-[3px] h-9 bg-slate-400/90 rounded-l-sm absolute -left-[2.5px] top-[128px]" />
         <div className="w-[3px] h-9 bg-slate-400/90 rounded-l-sm absolute -left-[2.5px] top-[174px]" />
 
-        {/* Right side Power button (locks / wakes) */}
+        {/* Right side Power button */}
         <button
           type="button"
           onClick={() => {
@@ -249,12 +344,9 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
         />
 
         {/* Metallic Frame */}
-        <div className="w-[268px] sm:w-[286px] h-[545px] sm:h-[580px] max-h-[88vh] rounded-[42px] p-[5px] bg-gradient-to-br from-[#d4d8df] via-[#8e959e] to-[#cbd1d9] shadow-[0_24px_60px_rgba(0,0,0,0.65),inset_0_0_0_1px_rgba(255,255,255,0.6)]">
-          {/* Inner Black Glass Bezel */}
+        <div className="w-[268px] sm:w-[290px] h-[545px] sm:h-[588px] max-h-[88vh] rounded-[42px] p-[5px] bg-gradient-to-br from-[#d4d8df] via-[#8e959e] to-[#cbd1d9] shadow-[0_24px_60px_rgba(0,0,0,0.65),inset_0_0_0_1px_rgba(255,255,255,0.6)]">
           <div className="w-full h-full rounded-[37px] bg-black p-[4px] relative overflow-hidden">
-            {/* Screen Area */}
             <div className={`w-full h-full rounded-[33px] overflow-hidden relative flex flex-col ${wp.style}`}>
-              {/* Background Wallpaper Image (Home & Lock only) */}
               {stage !== 'boot' && activeApp === null && wp.image && (
                 <img
                   src={wp.image}
@@ -263,9 +355,7 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
                 />
               )}
 
-              {/* Close button pill floating just inside top-right corner outside screen flow? Better inside status area! */}
               {stage === 'boot' ? (
-                /* APPLE BOOT SCREEN */
                 <div className="absolute inset-0 bg-black flex flex-col items-center justify-center z-50">
                   <button
                     type="button"
@@ -291,23 +381,25 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
                   >
                     <span className="text-[10.5px] font-bold tracking-tight tabular-nums">{timeStr}</span>
 
-                    {/* Dynamic Island */}
                     <button
                       type="button"
                       onClick={() => {
-                        if (playingInfo) setActiveApp('youtube');
+                        if (bannerNotice) setActiveApp('bank');
+                        else if (playingInfo) setActiveApp('youtube');
                       }}
                       className={`h-[19px] bg-black rounded-full absolute left-1/2 -translate-x-1/2 top-1.5 flex items-center justify-center transition-all duration-300 px-2 ${
-                        playingInfo ? 'w-[106px] gap-1.5' : 'w-[74px]'
+                        playingInfo || bannerNotice ? 'w-[116px] gap-1.5' : 'w-[74px]'
                       }`}
-                      title={playingInfo ? `Tocando: ${playingInfo.title}` : 'Dynamic Island'}
                     >
-                      {playingInfo ? (
+                      {bannerNotice ? (
+                        <>
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                          <span className="text-[8px] font-semibold text-white truncate">{bannerNotice}</span>
+                        </>
+                      ) : playingInfo ? (
                         <>
                           <span className="w-1.5 h-1.5 rounded-full bg-[#ff3b30] animate-pulse shrink-0" />
-                          <span className="text-[8px] font-semibold text-white truncate">
-                            {playingInfo.title}
-                          </span>
+                          <span className="text-[8px] font-semibold text-white truncate">{playingInfo.title}</span>
                         </>
                       ) : (
                         <div className="w-2 h-2 rounded-full bg-[#1a1a2e] border border-white/10 ml-auto mr-1" />
@@ -342,20 +434,20 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
                         <div
                           className={`w-full rounded-2xl backdrop-blur-md px-3 py-2 text-left border ${
                             isLightWallpaper
-                              ? 'bg-white/70 border-white/80 text-slate-900'
-                              : 'bg-black/45 border-white/15 text-white'
+                              ? 'bg-white/75 border-white/80 text-slate-900'
+                              : 'bg-black/50 border-white/15 text-white'
                           }`}
                         >
                           <div className="flex items-center justify-between text-[9px] font-bold opacity-70">
-                            <span>BLOCOCRAFT OS</span>
+                            <span>REALCRAFT OS • PIX</span>
                             <span>agora</span>
                           </div>
                           <div className="text-[10.5px] font-semibold mt-0.5">
-                            Toque para desbloquear o iPhone ✨
+                            Carteira: R$ {account.cashBalance.toFixed(2).replace('.', ',')} • Banco: R$ {account.bankBalance.toFixed(2).replace('.', ',')}
                           </div>
                         </div>
                         <div className={`text-[9.5px] font-semibold opacity-75 ${isLightWallpaper ? 'text-slate-900' : 'text-white'}`}>
-                          Toque na tela ou na barra inferior
+                          Toque na tela para desbloquear
                         </div>
                       </div>
                     </button>
@@ -363,9 +455,8 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
 
                   {/* Home Screen */}
                   {stage === 'home' && activeApp === null && (
-                    <div className="flex-1 relative z-20 flex flex-col justify-between px-3.5 pt-4 pb-2">
-                      {/* App Grid */}
-                      <div className="grid grid-cols-4 gap-x-2.5 gap-y-4">
+                    <div className="flex-1 relative z-20 flex flex-col justify-between px-3 pt-3 pb-2">
+                      <div className="grid grid-cols-4 gap-x-2 gap-y-3">
                         {apps.map((app) => (
                           <button
                             key={app.id}
@@ -373,16 +464,22 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
                             onClick={() => {
                               soundManager.playRemoteClick();
                               setActiveApp(app.id);
+                              if (app.id === 'bank') setBankTabHint(pendingPixPayment ? 'scan' : 'home');
                             }}
-                            className="flex flex-col items-center gap-1 group"
+                            className="flex flex-col items-center gap-1 group relative"
                           >
                             <div
-                              className={`w-[48px] h-[48px] rounded-[13px] ${app.bg} shadow-[0_6px_14px_rgba(0,0,0,0.22)] flex items-center justify-center group-active:scale-90 transition-transform`}
+                              className={`w-[46px] h-[46px] rounded-[13px] ${app.bg} shadow-[0_6px_14px_rgba(0,0,0,0.22)] flex items-center justify-center group-active:scale-90 transition-transform relative`}
                             >
                               {app.renderIcon()}
+                              {app.badge && app.badge > 0 && (
+                                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-red-500 text-white text-[9px] font-black flex items-center justify-center shadow">
+                                  {app.badge}
+                                </span>
+                              )}
                             </div>
                             <span
-                              className={`text-[9.5px] font-semibold truncate w-full text-center ${
+                              className={`text-[8.8px] font-semibold truncate w-full text-center ${
                                 isLightWallpaper ? 'text-slate-900' : 'text-white drop-shadow'
                               }`}
                             >
@@ -392,7 +489,6 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
                         ))}
                       </div>
 
-                      {/* Frosted Dock */}
                       <div className="flex flex-col items-center gap-2">
                         <div
                           className={`w-full rounded-[22px] px-2.5 py-2 backdrop-blur-xl border flex items-center justify-around shadow-lg ${
@@ -409,7 +505,7 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
                                 soundManager.playRemoteClick();
                                 setActiveApp(app.id);
                               }}
-                              className={`w-[46px] h-[46px] rounded-[12px] ${app.bg} shadow-md flex items-center justify-center active:scale-90 transition-transform`}
+                              className={`w-[44px] h-[44px] rounded-[12px] ${app.bg} shadow-md flex items-center justify-center active:scale-90 transition-transform`}
                               title={app.label}
                             >
                               {app.renderIcon()}
@@ -423,6 +519,49 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
                   {/* Active App Viewport */}
                   {stage === 'home' && activeApp !== null && (
                     <div className="flex-1 min-h-0 relative z-20 overflow-hidden">
+                      {activeApp === 'bank' && (
+                        <IphoneBankApp
+                          account={account}
+                          transactions={transactions}
+                          remotePlayers={remotePlayers}
+                          pendingPayment={pendingPixPayment}
+                          initialTab={bankTabHint}
+                          onSwitchBank={onSwitchBank}
+                          onSendPix={onSendPix}
+                          onPayPendingPix={onPayPendingPix}
+                          onDismissPending={onDismissPendingPix}
+                          onOpenAtmHint={onOpenAtmHint}
+                        />
+                      )}
+                      {activeApp === 'whatsapp' && (
+                        <IphoneWhatsAppApp
+                          dark={prefs.dark}
+                          account={account}
+                          messages={whatsappMessages}
+                          remotePlayers={remotePlayers}
+                          onSendMessage={onSendWhatsApp}
+                          onStartDirectCall={onStartDirectCall}
+                          onOpenPixToNick={() => {
+                            setBankTabHint('transfer');
+                            setActiveApp('bank');
+                          }}
+                          onKeyboardVisibleChange={setKbActive}
+                        />
+                      )}
+                      {activeApp === 'tiktok' && (
+                        <IphoneShortsApp
+                          initialSource="tiktok"
+                          onCastToTv={onCastToTv}
+                          onShareToWhatsApp={handleShareShortToWhatsApp}
+                        />
+                      )}
+                      {activeApp === 'pantry' && (
+                        <IphoneWalletPantryApp
+                          pantry={pantry}
+                          orders={orders}
+                          onConsumeItem={onConsumePantryItem}
+                        />
+                      )}
                       {activeApp === 'safari' && (
                         <IphoneSafariApp
                           dark={prefs.dark}
@@ -449,9 +588,6 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
                       )}
                       {activeApp === 'notes' && (
                         <IphoneNotesApp dark={prefs.dark} onKeyboardVisibleChange={setKbActive} />
-                      )}
-                      {activeApp === 'messages' && (
-                        <IphoneMessagesApp dark={prefs.dark} onKeyboardVisibleChange={setKbActive} />
                       )}
                       {activeApp === 'calculator' && <IphoneCalculatorApp />}
                       {activeApp === 'clock' && <IphoneClockApp />}
@@ -480,7 +616,7 @@ export function IphoneOverlay({ onClose, onCastToTv }: IphoneOverlayProps) {
                       className={`shrink-0 h-5 flex items-center justify-center relative z-30 cursor-pointer ${
                         activeApp === null
                           ? 'bg-transparent'
-                          : activeApp === 'calculator' || activeApp === 'clock' || prefs.dark
+                          : activeApp === 'calculator' || activeApp === 'clock' || activeApp === 'bank' || activeApp === 'tiktok' || activeApp === 'pantry' || prefs.dark
                           ? 'bg-black'
                           : 'bg-white'
                       }`}

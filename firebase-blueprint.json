@@ -1,0 +1,127 @@
+{
+  "entities": {
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Player bank and cash wallet balances (starts at R$ 1000 cash and R$ 0 bank).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nick": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[a-z0-9_.-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "bankId": { "type": "string", "enum": ["nubank", "itau", "bb", "inter", "caixa"] },
+        "pixKey": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "bankBalance": { "type": "number" },
+        "cashBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nick", "displayName", "bankId", "pixKey", "bankBalance", "cashBalance", "createdAt", "updatedAt"]
+    },
+    "PixDirectoryEntry": {
+      "title": "PixDirectoryEntry",
+      "description": "Public non-PII nick lookup mapping to receive PIX transfers across banks.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nick": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[a-z0-9_.-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "bankId": { "type": "string", "enum": ["nubank", "itau", "bb", "inter", "caixa"] },
+        "pixKey": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nick", "displayName", "bankId", "pixKey", "updatedAt"]
+    },
+    "PixTransaction": {
+      "title": "PixTransaction",
+      "description": "Immutable bank deposit, withdrawal, PIX transfer, or supermarket checkout record.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromNick": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "toNick": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "fromBank": { "type": "string", "enum": ["nubank", "itau", "bb", "inter", "caixa", "especie", "mercado"] },
+        "toBank": { "type": "string", "enum": ["nubank", "itau", "bb", "inter", "caixa", "especie", "mercado"] },
+        "amount": { "type": "number" },
+        "kind": { "type": "string", "enum": ["deposit", "withdraw", "pix", "market"] },
+        "description": { "type": "string", "maxLength": 140 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "fromNick", "toNick", "fromBank", "toBank", "amount", "kind", "description", "createdAt"]
+    },
+    "WhatsAppMessage": {
+      "title": "WhatsAppMessage",
+      "description": "Real-time WhatsApp message in the global world group or a private DM room.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "senderNick": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "msgType": { "type": "string", "enum": ["text", "pix", "video", "call"] },
+        "metaLabel": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "senderNick", "text", "msgType", "createdAt"]
+    },
+    "WhatsAppRoom": {
+      "title": "WhatsAppRoom",
+      "description": "Private 1-to-1 WhatsApp conversation room metadata.",
+      "type": "object",
+      "properties": {
+        "participantA": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantB": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "nickA": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "nickB": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "lastText": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantA", "participantB", "nickA", "nickB", "lastText", "updatedAt"]
+    },
+    "MarketOrder": {
+      "title": "MarketOrder",
+      "description": "Completed Supermercado Andreazza checkout receipt (NFC-e).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cashierName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "paymentMethod": { "type": "string", "enum": ["pix", "cash"] },
+        "total": { "type": "number" },
+        "itemCount": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "cashierName", "paymentMethod", "total", "itemCount", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/bankAccounts/{uid}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Private bank and cash balances owned by each signed-in player."
+    },
+    "/pixDirectory/{nick}": {
+      "schema": { "$ref": "#/entities/PixDirectoryEntry" },
+      "description": "Public non-PII directory for looking up recipients by nick during bank deposit and PIX transfers."
+    },
+    "/pixTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/PixTransaction" },
+      "description": "Immutable bank and PIX transfer ledger visible only to sender or recipient."
+    },
+    "/whatsappGlobal/{msgId}": {
+      "schema": { "$ref": "#/entities/WhatsAppMessage" },
+      "description": "Global world WhatsApp group messages."
+    },
+    "/whatsappRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/WhatsAppRoom" },
+      "description": "Private 1-to-1 WhatsApp conversation room metadata."
+    },
+    "/whatsappRooms/{roomId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/WhatsAppMessage" },
+      "description": "Messages belonging to a private 1-to-1 WhatsApp conversation room."
+    },
+    "/marketOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/MarketOrder" },
+      "description": "Supermarket checkout receipts owned by the buyer."
+    }
+  }
+}

@@ -24,6 +24,30 @@ export interface MultiplayerClientCallbacks {
   onTimeChange?: (timeOfDay: 'day' | 'sunset' | 'night') => void;
   onVehicleUpdate?: (fromId: string, vehicle: VehicleNetState) => void;
   onChatMessage?: (msg: ChatMessageItem) => void;
+  onVoiceOffer?: (fromId: string, sdp: RTCSessionDescriptionInit, directCall?: boolean) => void;
+  onVoiceAnswer?: (fromId: string, sdp: RTCSessionDescriptionInit) => void;
+  onVoiceIce?: (fromId: string, candidate: RTCIceCandidateInit) => void;
+  onVoiceState?: (fromId: string, muted: boolean, speaking: boolean, inCallWith?: string | null) => void;
+  onPixReceived?: (ev: {
+    fromNick: string;
+    fromBank: string;
+    toNick: string;
+    toBank: string;
+    amount: number;
+    description: string;
+    txId: string;
+  }) => void;
+  onWhatsAppMessage?: (msg: {
+    id: string;
+    roomId: string;
+    senderUid: string;
+    senderName: string;
+    senderNick: string;
+    text: string;
+    msgType: 'text' | 'pix' | 'video' | 'call';
+    metaLabel?: string;
+    createdAt: string;
+  }) => void;
   onPingChange?: (ms: number) => void;
   onStatusChange?: (status: 'connecting' | 'connected' | 'disconnected') => void;
   onError?: (message: string) => void;
@@ -233,6 +257,44 @@ export class MultiplayerClient {
       return;
     }
 
+    if (msg.type === 'voice:offer') {
+      this.callbacks.onVoiceOffer?.(msg.fromId, msg.sdp, msg.directCall);
+      return;
+    }
+
+    if (msg.type === 'voice:answer') {
+      this.callbacks.onVoiceAnswer?.(msg.fromId, msg.sdp);
+      return;
+    }
+
+    if (msg.type === 'voice:ice') {
+      this.callbacks.onVoiceIce?.(msg.fromId, msg.candidate);
+      return;
+    }
+
+    if (msg.type === 'voice:state') {
+      this.callbacks.onVoiceState?.(msg.fromId, msg.muted, msg.speaking, msg.inCallWith);
+      return;
+    }
+
+    if (msg.type === 'economy:pix_received') {
+      this.callbacks.onPixReceived?.({
+        fromNick: msg.fromNick,
+        fromBank: msg.fromBank,
+        toNick: msg.toNick,
+        toBank: msg.toBank,
+        amount: msg.amount,
+        description: msg.description,
+        txId: msg.txId,
+      });
+      return;
+    }
+
+    if (msg.type === 'whatsapp:message') {
+      this.callbacks.onWhatsAppMessage?.(msg.msg);
+      return;
+    }
+
     if (msg.type === 'pong') {
       const rtt = Math.max(1, Date.now() - msg.clientTs);
       this.callbacks.onPingChange?.(rtt);
@@ -330,6 +392,48 @@ export class MultiplayerClient {
     const clean = message.trim();
     if (!clean) return;
     this.sendRaw({ type: 'chat:send', message: clean });
+  }
+
+  public sendVoiceOffer(toId: string, sdp: RTCSessionDescriptionInit, directCall?: boolean): void {
+    this.sendRaw({ type: 'voice:offer', toId, sdp, directCall });
+  }
+
+  public sendVoiceAnswer(toId: string, sdp: RTCSessionDescriptionInit): void {
+    this.sendRaw({ type: 'voice:answer', toId, sdp });
+  }
+
+  public sendVoiceIce(toId: string, candidate: RTCIceCandidateInit): void {
+    this.sendRaw({ type: 'voice:ice', toId, candidate });
+  }
+
+  public sendVoiceState(muted: boolean, speaking: boolean, inCallWith?: string | null): void {
+    this.sendRaw({ type: 'voice:state', muted, speaking, inCallWith });
+  }
+
+  public sendPixNotify(payload: {
+    fromNick: string;
+    fromBank: string;
+    toNick: string;
+    toBank: string;
+    amount: number;
+    description: string;
+    txId: string;
+  }): void {
+    this.sendRaw({ type: 'economy:pix_notify', ...payload });
+  }
+
+  public sendWhatsAppRelay(msg: {
+    id: string;
+    roomId: string;
+    senderUid: string;
+    senderName: string;
+    senderNick: string;
+    text: string;
+    msgType: 'text' | 'pix' | 'video' | 'call';
+    metaLabel?: string;
+    createdAt: string;
+  }): void {
+    this.sendRaw({ type: 'whatsapp:send', msg });
   }
 
   public disconnect(): void {

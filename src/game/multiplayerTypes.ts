@@ -112,6 +112,34 @@ export type ServerWsMessage =
   | { type: 'world:time'; fromId: string; timeOfDay: 'day' | 'sunset' | 'night' }
   | { type: 'vehicle:update'; fromId: string; vehicle: VehicleNetState }
   | { type: 'chat:message'; msg: ChatMessageItem }
+  | { type: 'voice:offer'; fromId: string; sdp: RTCSessionDescriptionInit; directCall?: boolean }
+  | { type: 'voice:answer'; fromId: string; sdp: RTCSessionDescriptionInit }
+  | { type: 'voice:ice'; fromId: string; candidate: RTCIceCandidateInit }
+  | { type: 'voice:state'; fromId: string; muted: boolean; speaking: boolean; inCallWith?: string | null }
+  | {
+      type: 'economy:pix_received';
+      fromNick: string;
+      fromBank: string;
+      toNick: string;
+      toBank: string;
+      amount: number;
+      description: string;
+      txId: string;
+    }
+  | {
+      type: 'whatsapp:message';
+      msg: {
+        id: string;
+        roomId: string;
+        senderUid: string;
+        senderName: string;
+        senderNick: string;
+        text: string;
+        msgType: 'text' | 'pix' | 'video' | 'call';
+        metaLabel?: string;
+        createdAt: string;
+      };
+    }
   | { type: 'pong'; clientTs: number; serverTs: number }
   | { type: 'error'; message: string };
 
@@ -142,4 +170,32 @@ export type ClientWsMessage =
   | { type: 'world:time'; timeOfDay: 'day' | 'sunset' | 'night' }
   | { type: 'vehicle:update'; vehicle: VehicleNetState }
   | { type: 'chat:send'; message: string }
+  | { type: 'voice:offer'; toId: string; sdp: RTCSessionDescriptionInit; directCall?: boolean }
+  | { type: 'voice:answer'; toId: string; sdp: RTCSessionDescriptionInit }
+  | { type: 'voice:ice'; toId: string; candidate: RTCIceCandidateInit }
+  | { type: 'voice:state'; muted: boolean; speaking: boolean; inCallWith?: string | null }
+  | {
+      type: 'economy:pix_notify';
+      fromNick: string;
+      fromBank: string;
+      toNick: string;
+      toBank: string;
+      amount: number;
+      description: string;
+      txId: string;
+    }
+  | {
+      type: 'whatsapp:send';
+      msg: {
+        id: string;
+        roomId: string;
+        senderUid: string;
+        senderName: string;
+        senderNick: string;
+        text: string;
+        msgType: 'text' | 'pix' | 'video' | 'call';
+        metaLabel?: string;
+        createdAt: string;
+      };
+    }
   | { type: 'ping'; clientTs: number };

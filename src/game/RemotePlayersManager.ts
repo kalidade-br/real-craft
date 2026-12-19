@@ -47,6 +47,7 @@ interface RemoteAvatar {
   swingSeq: number;
   swingTimer: number;
   flying: boolean;
+  speaking: boolean;
 }
 
 function lerpAngle(a: number, b: number, t: number): number {
@@ -66,9 +67,21 @@ function hexToColor3(hex: string): Color3 {
 export class RemotePlayersManager {
   private scene: Scene;
   private avatars = new Map<string, RemoteAvatar>();
+  private speakingIds = new Set<string>();
 
   constructor(scene: Scene) {
     this.scene = scene;
+  }
+
+  public setSpeakingPlayers(ids: Set<string>): void {
+    this.speakingIds = ids;
+    for (const [id, av] of this.avatars.entries()) {
+      const nowSpeaking = ids.has(id);
+      if (av.speaking !== nowSpeaking) {
+        av.speaking = nowSpeaking;
+        this.drawNametag(av.tagTex, av.displayName, av.flying, nowSpeaking);
+      }
+    }
   }
 
   private getSkinKey(skin: PlayerSkinConfig): string {
@@ -76,25 +89,26 @@ export class RemotePlayersManager {
     return `${skin.skinId}|${c.skin}|${c.hair}|${c.shirt}|${c.pants}|${c.shoes}|${c.eyes}|${(skin.imageUrl || '').slice(0, 64)}`;
   }
 
-  private drawNametag(tex: DynamicTexture, name: string, flying: boolean): void {
+  private drawNametag(tex: DynamicTexture, name: string, flying: boolean, speaking = false): void {
     const ctx = tex.getContext() as CanvasRenderingContext2D;
     const w = 256;
     const h = 56;
     ctx.clearRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.fillStyle = speaking ? 'rgba(6, 78, 59, 0.88)' : 'rgba(15, 23, 42, 0.72)';
     ctx.fillRect(8, 8, w - 16, h - 16);
-    ctx.strokeStyle = flying ? '#38bdf8' : 'rgba(255,255,255,0.35)';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = speaking ? '#4ade80' : flying ? '#38bdf8' : 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = speaking ? 4 : 3;
     ctx.strokeRect(8, 8, w - 16, h - 16);
 
     ctx.font = 'bold 24px "Chakra Petch", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    const label = speaking ? `🔊 ${name.slice(0, 14)}` : name.slice(0, 16);
     ctx.fillStyle = '#000000';
-    ctx.fillText(name.slice(0, 16), w / 2 + 1.5, h / 2 + 1.5);
-    ctx.fillStyle = flying ? '#7dd3fc' : '#f8fafc';
-    ctx.fillText(name.slice(0, 16), w / 2, h / 2);
+    ctx.fillText(label, w / 2 + 1.5, h / 2 + 1.5);
+    ctx.fillStyle = speaking ? '#86efac' : flying ? '#7dd3fc' : '#f8fafc';
+    ctx.fillText(label, w / 2, h / 2);
     tex.update();
   }
 
@@ -296,11 +310,12 @@ export class RemotePlayersManager {
       swingSeq: p.swingSeq,
       swingTimer: 0,
       flying: p.flying,
+      speaking: this.speakingIds.has(p.playerId),
     };
 
     root.position.set(p.x, p.y, p.z);
     this.applySkin(avatar, p.skin);
-    this.drawNametag(tagTex, p.displayName, p.flying);
+    this.drawNametag(tagTex, p.displayName, p.flying, avatar.speaking);
     avatar.displayName = p.displayName;
     return avatar;
   }
@@ -367,7 +382,7 @@ export class RemotePlayersManager {
       if (av.displayName !== p.displayName || av.flying !== p.flying) {
         av.displayName = p.displayName;
         av.flying = p.flying;
-        this.drawNametag(av.tagTex, p.displayName, p.flying);
+        this.drawNametag(av.tagTex, p.displayName, p.flying, this.speakingIds.has(p.playerId));
       }
       this.applySkin(av, p.skin);
 

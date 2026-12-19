@@ -407,6 +407,94 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Real vertical video API for YouTube Shorts & TikTok feed inside the iPhone
+  app.get('/api/short-videos', async (req, res) => {
+    const rawSource = req.query.source === 'tiktok' ? 'tiktok' : 'shorts';
+    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+    const rawPage = Number(req.query.page ?? 0);
+    const pageIdx = Number.isFinite(rawPage) ? Math.max(0, Math.min(8, Math.floor(rawPage))) : 0;
+
+    const baseQuery = rawQ
+      ? rawQ
+      : rawSource === 'tiktok'
+      ? 'tiktok brasil viral'
+      : 'youtube shorts brasil humor';
+    const pageSuffixes = ['', 'hoje', 'engraçado', 'trend', 'top', 'viral', '2025', 'incrivel', 'memes'];
+    const suffix = pageSuffixes[pageIdx] || '';
+    const effectiveQuery =
+      rawSource === 'tiktok'
+        ? `${baseQuery} shorts ${suffix}`.trim()
+        : `${baseQuery} #shorts ${suffix}`.trim();
+
+    const cacheKey = `sv:${rawSource}:${effectiveQuery.toLowerCase()}`;
+    const cached = searchCache.get(cacheKey);
+    const mapItems = (items: YouTubeSearchItem[]) =>
+      items.slice(0, 20).map((it) => ({
+        id: it.id,
+        source: rawSource,
+        title: it.title,
+        author: it.channel,
+        views: it.views || 'em alta',
+        duration: it.duration || '0:45',
+        thumbnail: it.thumbnail,
+        embedUrl: `https://www.youtube.com/embed/${it.id}?autoplay=1&rel=0&playsinline=1&loop=1&playlist=${it.id}&modestbranding=1`,
+        externalUrl: `https://www.youtube.com/shorts/${it.id}`,
+      }));
+
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS && cached.page.items.length > 0) {
+      res.json({ items: mapItems(cached.page.items), source: rawSource, nextPage: pageIdx + 1 });
+      return;
+    }
+
+    const buildUrl = (q: string, useShortFilter: boolean) =>
+      `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}${
+        useShortFilter ? '&sp=EgIYAQ%3D%3D' : ''
+      }&hl=pt&gl=BR`;
+    const targetUrl = buildUrl(effectiveQuery, true);
+    const broadUrl = buildUrl(rawSource === 'tiktok' ? 'tiktok brasil' : 'shorts brasil', false);
+    const kalidadeProxyUrl = `https://api-kalidade.vercel.app/api/proxy.js?url=${encodeURIComponent(targetUrl)}`;
+
+    const tryFetch = async (url: string, timeoutMs: number): Promise<ParsedYouTubePage> => {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.7',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!response.ok) return { items: [], continuation: null };
+      const html = await response.text();
+      return parseYouTubeInitialData(html, new Set<string>());
+    };
+
+    try {
+      let page: ParsedYouTubePage = { items: [], continuation: null };
+      try {
+        page = await tryFetch(targetUrl, 6000);
+      } catch {
+        // fallback below
+      }
+      if (page.items.length === 0) {
+        try {
+          page = await tryFetch(broadUrl, 6000);
+        } catch {
+          // fallback below
+        }
+      }
+      if (page.items.length === 0) {
+        page = await tryFetch(kalidadeProxyUrl, 9000);
+      }
+      if (page.items.length > 0) {
+        searchCache.set(cacheKey, { ts: Date.now(), page });
+      }
+      res.json({ items: mapItems(page.items), source: rawSource, nextPage: pageIdx + 1 });
+    } catch {
+      res.status(502).json({ error: 'Não foi possível carregar vídeos curtos agora.', items: [], source: rawSource });
+    }
+  });
+
   app.get('/api/web-proxy', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl || rawUrl.length > 2048) {

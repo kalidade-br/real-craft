@@ -22,6 +22,7 @@ import {
   Redo2,
   RefreshCw,
   RotateCcw,
+  ShoppingCart,
   Smartphone,
   Sun,
   Sunset,
@@ -29,8 +30,10 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  Wallet,
   X,
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { FurnitureBar } from './components/FurnitureBar';
 import { FurnitureCatalogModal } from './components/FurnitureCatalogModal';
 import { GraphicsSettingsPanel } from './components/GraphicsSettingsPanel';
@@ -42,7 +45,7 @@ import { RokuRemoteControl } from './components/RokuRemoteControl';
 import { RokuTvScreen, RokuTvScreenHandle } from './components/RokuTvScreen';
 import { SonyAudioPlayer } from './components/SonyAudioPlayer';
 import { SonyRemoteControl } from './components/SonyRemoteControl';
-import { IphoneOverlay } from './components/IphoneOverlay';
+import { IphoneOverlay, type PhoneAppId } from './components/IphoneOverlay';
 import { PcFocusHud } from './components/PcFocusHud';
 import { PcWindowsDesktop, PcWindowsDesktopHandle } from './components/PcWindowsDesktop';
 import { WiringGameModal } from './components/WiringGameModal';
@@ -50,6 +53,49 @@ import { YouTubeTvModal } from './components/YouTubeTvModal';
 import { GamepadSettingsModal } from './components/GamepadSettingsModal';
 import { MinecraftLobby } from './components/MinecraftLobby';
 import { MultiplayerChat } from './components/MultiplayerChat';
+import { BankTerminalModal } from './components/BankTerminalModal';
+import { MarketCheckoutModal } from './components/MarketCheckoutModal';
+import { VoiceHudBar } from './components/VoiceHudBar';
+import { auth, testFirestoreConnection } from './lib/firebase';
+import type { CommerceAnchor } from './game/cityCommerce3D';
+import {
+  formatBRL,
+  normalizeNick,
+  type BankAccountState,
+  type BankId,
+  type MarketCartItem,
+  type MarketOrderReceipt,
+  type PantryItem,
+  type PendingPixPayment,
+  type PixTransactionRecord,
+  type WhatsAppMsg,
+} from './game/economyTypes';
+import { PRODUCT_BY_ID } from './game/marketCatalog';
+import {
+  computeCartTotal,
+  ensureFirestoreBankAccount,
+  getOrCreateLocalAccount,
+  loadCart,
+  loadLocalTransactions,
+  loadLocalWhatsAppMessages,
+  loadOrders,
+  loadPantry,
+  loadRecentFirestoreTransactions,
+  performBankDeposit,
+  performBankWithdraw,
+  performCashMarketPurchase,
+  performPixTransfer,
+  recordMarketOrder,
+  saveCart,
+  saveLocalAccount,
+  saveLocalTransaction,
+  saveLocalWhatsAppMessage,
+  savePantry,
+  sendWhatsAppToDatabase,
+  subscribeWhatsAppGlobal,
+  updateBankProfile,
+} from './game/realLifeStore';
+import { ProximityVoiceManager, type VoicePeerHud } from './game/voiceChat';
 import {
   GamepadAction,
   GamepadConfig,
@@ -301,6 +347,7 @@ export default function App() {
   const [backupError, setBackupError] = useState<string | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [breakRing, setBreakRing] = useState({ progress: 0, x: 0, y: 0 });
   const [activeStation, setActiveStation] = useState<ActiveStation | null>(null);
@@ -334,6 +381,39 @@ export default function App() {
   const [youtubeStartFullscreen, setYoutubeStartFullscreen] = useState(false);
   const [interactWithTv, setInteractWithTv] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phoneInitialApp, setPhoneInitialApp] = useState<PhoneAppId>(null);
+  const [phoneInitialBankTab, setPhoneInitialBankTab] = useState<
+    'home' | 'transfer' | 'scan' | 'receive' | 'banks' | 'history' | undefined
+  >(undefined);
+  const [phoneBannerNotice, setPhoneBannerNotice] = useState<string | null>(null);
+  const [bankAccount, setBankAccount] = useState<BankAccountState>(() =>
+    getOrCreateLocalAccount('Construtor')
+  );
+  const bankAccountRef = useRef<BankAccountState>(bankAccount);
+  bankAccountRef.current = bankAccount;
+  const [pixTransactions, setPixTransactions] = useState<PixTransactionRecord[]>(() =>
+    loadLocalTransactions()
+  );
+  const [whatsappMessages, setWhatsappMessages] = useState<WhatsAppMsg[]>(() =>
+    loadLocalWhatsAppMessages()
+  );
+  const [cart, setCart] = useState<MarketCartItem[]>(() => loadCart());
+  const [pantry, setPantry] = useState<PantryItem[]>(() => loadPantry());
+  const [marketOrders, setMarketOrders] = useState<MarketOrderReceipt[]>(() => loadOrders());
+  const [pendingPixPayment, setPendingPixPayment] = useState<PendingPixPayment | null>(null);
+  const [nearbyCommerce, setNearbyCommerce] = useState<CommerceAnchor | null>(null);
+  const [bankModalLabel, setBankModalLabel] = useState<string | null>(null);
+  const [marketModal, setMarketModal] = useState<{
+    mode: 'cart' | 'checkout';
+    cashierName: string;
+  } | null>(null);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voiceLocalSpeaking, setVoiceLocalSpeaking] = useState(false);
+  const [voicePeers, setVoicePeers] = useState<VoicePeerHud[]>([]);
+  const [directCallTargetId, setDirectCallTargetId] = useState<string | null>(null);
+  const voiceManagerRef = useRef<ProximityVoiceManager | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
   const [pcState, setPcState] = useState<{
     uid: string;
     focused: boolean;
@@ -496,6 +576,440 @@ export default function App() {
     }, 1800);
   }, []);
 
+  const showPhoneBanner = useCallback((msg: string) => {
+    setPhoneBannerNotice(msg);
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
+    }
+    bannerTimerRef.current = window.setTimeout(() => {
+      setPhoneBannerNotice(null);
+    }, 4000);
+  }, []);
+
+  // Sync Firebase Auth -> Firestore Bank Account, Transactions & WhatsApp Global Room
+  useEffect(() => {
+    let unsubWa: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (unsubWa) {
+        unsubWa();
+        unsubWa = null;
+      }
+      if (!user) return;
+      void testFirestoreConnection();
+      void ensureFirestoreBankAccount(bankAccountRef.current).then((synced) => {
+        setBankAccount(synced);
+      });
+      void loadRecentFirestoreTransactions(user.uid).then((remoteTxs) => {
+        if (remoteTxs.length > 0) {
+          setPixTransactions((prev) => {
+            const byId = new Map<string, PixTransactionRecord>();
+            for (const t of [...remoteTxs, ...prev]) byId.set(t.id, t);
+            return Array.from(byId.values())
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+              .slice(0, 60);
+          });
+        }
+      });
+      const sub = subscribeWhatsAppGlobal((msgs) => {
+        if (msgs.length > 0) {
+          setWhatsappMessages((prev) => {
+            const byId = new Map<string, WhatsAppMsg>();
+            for (const m of [...prev, ...msgs]) byId.set(m.id, m);
+            return Array.from(byId.values())
+              .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+              .slice(-150);
+          });
+        }
+      });
+      if (sub) unsubWa = sub;
+    });
+    return () => {
+      unsubAuth();
+      if (unsubWa) unsubWa();
+    };
+  }, []);
+
+  // Keep local bank profile name aligned with logged-in account or guest name
+  useEffect(() => {
+    const desiredName = (account?.displayName || guestName || 'Construtor').trim().slice(0, 32);
+    if (!desiredName || bankAccountRef.current.displayName === desiredName) return;
+    setBankAccount((prev) => {
+      const nextNick = prev.source === 'local' ? normalizeNick(desiredName) : prev.nick;
+      const next: BankAccountState = {
+        ...prev,
+        displayName: desiredName,
+        nick: nextNick,
+        pixKey: prev.source === 'local' ? `${nextNick}@realbank.pix` : prev.pixKey,
+      };
+      saveLocalAccount(next);
+      return next;
+    });
+  }, [account?.displayName, guestName]);
+
+  // Periodically feed local player pose to the WebRTC ProximityVoiceManager
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const pose = engineRef.current?.getPlayerPose();
+      if (pose && voiceManagerRef.current) {
+        voiceManagerRef.current.setLocalPose(pose.x, pose.y, pose.z, pose.yaw);
+      }
+    }, 120);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const addProductToCart = useCallback(
+    (productId: string) => {
+      const prod = PRODUCT_BY_ID[productId];
+      if (!prod) return;
+      setCart((prev) => {
+        const idx = prev.findIndex((i) => i.productId === productId);
+        const next =
+          idx >= 0
+            ? prev.map((item, i) => (i === idx ? { ...item, qty: Math.min(99, item.qty + 1) } : item))
+            : [...prev, { productId, qty: 1 }];
+        saveCart(next);
+        return next;
+      });
+      soundManager.playSelect();
+      showActionToast(`+1 ${prod.name} • ${formatBRL(prod.price)}`);
+    },
+    [showActionToast]
+  );
+
+  const handleChangeCartQty = useCallback((productId: string, delta: number) => {
+    setCart((prev) => {
+      const next = prev
+        .map((item) => (item.productId === productId ? { ...item, qty: item.qty + delta } : item))
+        .filter((item) => item.qty > 0);
+      saveCart(next);
+      return next;
+    });
+  }, []);
+
+  const handleClearCart = useCallback(() => {
+    setCart([]);
+    saveCart([]);
+  }, []);
+
+  const fulfillMarketOrder = useCallback(
+    (method: 'pix' | 'cash', cashierName: string) => {
+      const currentCart = cart;
+      const total = computeCartTotal(currentCart);
+      const orderItems = currentCart
+        .map((c) => {
+          const p = PRODUCT_BY_ID[c.productId];
+          return p ? { productId: p.id, name: p.name, brand: p.brand, qty: c.qty, unitPrice: p.price } : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      if (orderItems.length === 0) return;
+
+      const receipt: MarketOrderReceipt = {
+        id: `nfc_${Date.now().toString(36)}`,
+        cashierName,
+        paymentMethod: method,
+        bankId: method === 'pix' ? bankAccountRef.current.bankId : undefined,
+        total,
+        items: orderItems.map(({ productId, name, qty, unitPrice }) => ({
+          productId,
+          name,
+          qty,
+          unitPrice,
+        })),
+        createdAt: new Date().toISOString(),
+      };
+      void recordMarketOrder(receipt);
+      setMarketOrders((prev) => [receipt, ...prev].slice(0, 30));
+
+      setPantry((prev) => {
+        const map = new Map<string, PantryItem>();
+        for (const p of prev) map.set(p.productId, { ...p });
+        for (const item of orderItems) {
+          const existing = map.get(item.productId);
+          if (existing) {
+            existing.qty += item.qty;
+          } else {
+            map.set(item.productId, {
+              productId: item.productId,
+              qty: item.qty,
+            });
+          }
+        }
+        const next = Array.from(map.values());
+        savePantry(next);
+        return next;
+      });
+      setCart([]);
+      saveCart([]);
+    },
+    [cart]
+  );
+
+  const handleCommerceInteract = useCallback(
+    (anchor: CommerceAnchor | null) => {
+      if (!anchor) return;
+      if (anchor.kind === 'bank_atm') {
+        if (document.pointerLockElement) document.exitPointerLock?.();
+        engineRef.current?.setModalOpen(true);
+        setBankModalLabel(anchor.bankLabel || anchor.label);
+        soundManager.playRemoteClick();
+      } else if (anchor.kind === 'market_product' && anchor.productId) {
+        addProductToCart(anchor.productId);
+      } else if (anchor.kind === 'market_cart') {
+        if (document.pointerLockElement) document.exitPointerLock?.();
+        engineRef.current?.setModalOpen(true);
+        setMarketModal({ mode: 'cart', cashierName: 'Caixa' });
+        soundManager.playRemoteClick();
+      } else if (anchor.kind === 'market_checkout') {
+        if (document.pointerLockElement) document.exitPointerLock?.();
+        engineRef.current?.setModalOpen(true);
+        setMarketModal({ mode: 'checkout', cashierName: anchor.cashierName || 'Carla' });
+        soundManager.playRemoteClick();
+      }
+    },
+    [addProductToCart]
+  );
+
+  const handleSwitchBank = useCallback(
+    async (bankId: BankId) => {
+      const updated = await updateBankProfile(bankAccountRef.current, { bankId });
+      setBankAccount(updated);
+      showActionToast(`Banco principal alterado!`);
+    },
+    [showActionToast]
+  );
+
+  const handleBankDeposit = useCallback(
+    async (opts: { amount: number; targetNick: string; targetBank: BankId }) => {
+      const res = await performBankDeposit({
+        account: bankAccountRef.current,
+        amount: opts.amount,
+        targetNick: opts.targetNick,
+        targetBank: opts.targetBank,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      setBankAccount(res.account);
+      if (res.tx) {
+        setPixTransactions((prev) => [res.tx!, ...prev].slice(0, 60));
+        if (!res.isSelf) {
+          mpClientRef.current?.sendPixNotify({
+            toNick: normalizeNick(opts.targetNick),
+            fromNick: bankAccountRef.current.nick,
+            fromBank: 'especie',
+            toBank: opts.targetBank,
+            amount: opts.amount,
+            description: res.tx.description,
+            txId: res.tx.id,
+          });
+        }
+      }
+      showActionToast(
+        res.isSelf
+          ? `Depósito de ${formatBRL(opts.amount)} no PIX!`
+          : `Depósito enviado para @${normalizeNick(opts.targetNick)}`
+      );
+      return { ok: true, isSelf: res.isSelf };
+    },
+    [showActionToast]
+  );
+
+  const handleBankWithdraw = useCallback(
+    async (amount: number) => {
+      const res = await performBankWithdraw({ account: bankAccountRef.current, amount });
+      if (!res.ok) return { ok: false, error: res.error };
+      setBankAccount(res.account);
+      if (res.tx) {
+        setPixTransactions((prev) => [res.tx!, ...prev].slice(0, 60));
+      }
+      showActionToast(`Saque de ${formatBRL(amount)} em espécie!`);
+      return { ok: true };
+    },
+    [showActionToast]
+  );
+
+  const handleSendPix = useCallback(
+    async (toNick: string, toBank: BankId, amount: number, desc: string) => {
+      const res = await performPixTransfer({
+        account: bankAccountRef.current,
+        toNick,
+        toBank,
+        amount,
+        description: desc,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      setBankAccount(res.account);
+      if (res.tx) {
+        setPixTransactions((prev) => [res.tx!, ...prev].slice(0, 60));
+      }
+      mpClientRef.current?.sendPixNotify({
+        toNick: normalizeNick(toNick),
+        fromNick: bankAccountRef.current.nick,
+        fromBank: bankAccountRef.current.bankId,
+        toBank,
+        amount,
+        description: desc,
+        txId: res.tx?.id || `pix_${Date.now().toString(36)}`,
+      });
+      showPhoneBanner(`PIX enviado: ${formatBRL(amount)} → @${normalizeNick(toNick)}`);
+      return { ok: true };
+    },
+    [showPhoneBanner]
+  );
+
+  const handlePayPendingPix = useCallback(
+    async (bankId: BankId) => {
+      if (!pendingPixPayment) return { ok: false, error: 'Nenhum QR Code pendente.' };
+      const payAmt = pendingPixPayment.amount;
+      const cashierName = pendingPixPayment.cashierName || 'Caixa';
+      const acc = { ...bankAccountRef.current, bankId };
+      const res = await performPixTransfer({
+        account: acc,
+        toNick: pendingPixPayment.toNick || 'supermercado.andreazza',
+        toBank: pendingPixPayment.toBank,
+        amount: payAmt,
+        description: `Compra Supermercado (${cashierName})`,
+        isMarket: true,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      setBankAccount(res.account);
+      if (res.tx) {
+        setPixTransactions((prev) => [res.tx!, ...prev].slice(0, 60));
+      }
+      fulfillMarketOrder('pix', cashierName);
+      setPendingPixPayment(null);
+      showPhoneBanner(`Compra paga no PIX: ${formatBRL(payAmt)}!`);
+      showActionToast(`PIX confirmado! Compras enviadas para a Despensa.`);
+      return { ok: true };
+    },
+    [pendingPixPayment, fulfillMarketOrder, showPhoneBanner, showActionToast]
+  );
+
+  const handlePayMarketCash = useCallback(
+    (cashierName: string) => {
+      const total = computeCartTotal(cart);
+      const res = performCashMarketPurchase({
+        account: bankAccountRef.current,
+        amount: total,
+        description: `Compra em espécie (${cashierName})`,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      setBankAccount(res.account);
+      if (res.tx) {
+        setPixTransactions((prev) => [res.tx!, ...prev].slice(0, 60));
+      }
+      fulfillMarketOrder('cash', cashierName);
+      showActionToast(`Pago ${formatBRL(total)} em dinheiro! Itens na Despensa.`);
+      return { ok: true };
+    },
+    [cart, fulfillMarketOrder, showActionToast]
+  );
+
+  const handleSendWhatsApp = useCallback(
+    (payload: {
+      roomId: string;
+      text: string;
+      msgType?: WhatsAppMsg['msgType'];
+      metaLabel?: string;
+    }) => {
+      const acc = bankAccountRef.current;
+      const msg: WhatsAppMsg = {
+        id: `wa_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        roomId: payload.roomId,
+        senderUid: acc.uid,
+        senderNick: acc.nick,
+        senderName: acc.displayName,
+        text: payload.text,
+        msgType: payload.msgType ?? 'text',
+        metaLabel: payload.metaLabel,
+        createdAt: new Date().toISOString(),
+      };
+      setWhatsappMessages(saveLocalWhatsAppMessage(msg));
+      void sendWhatsAppToDatabase(msg);
+      mpClientRef.current?.sendWhatsAppRelay({
+        id: msg.id,
+        roomId: msg.roomId,
+        senderUid: msg.senderUid,
+        senderNick: msg.senderNick,
+        senderName: msg.senderName,
+        text: msg.text,
+        msgType: msg.msgType,
+        metaLabel: msg.metaLabel,
+        createdAt: msg.createdAt,
+      });
+    },
+    []
+  );
+
+  const handleConsumePantryItem = useCallback(
+    (productId: string) => {
+      const prod = PRODUCT_BY_ID[productId];
+      setPantry((prev) => {
+        const next = prev
+          .map((item) => (item.productId === productId ? { ...item, qty: item.qty - 1 } : item))
+          .filter((item) => item.qty > 0);
+        savePantry(next);
+        return next;
+      });
+      soundManager.playSelect();
+      if (prod) {
+        showActionToast(`Você consumiu ${prod.name}!`);
+      }
+    },
+    [showActionToast]
+  );
+
+  const handleToggleVoiceEnable = useCallback(async () => {
+    const vm = voiceManagerRef.current;
+    if (!vm) return;
+    if (vm.isEnabled()) {
+      vm.disable();
+      setVoiceEnabled(false);
+      setDirectCallTargetId(null);
+      showActionToast('Call de voz encerrada');
+    } else {
+      const res = await vm.enable();
+      if (!res.ok) {
+        showActionToast(res.error || 'Não foi possível ativar o microfone');
+        return;
+      }
+      setVoiceEnabled(true);
+      setVoiceMuted(vm.isMuted());
+      showActionToast('Voz por proximidade ativada!');
+    }
+  }, [showActionToast]);
+
+  const handleToggleVoiceMute = useCallback(() => {
+    const vm = voiceManagerRef.current;
+    if (!vm || !vm.isEnabled()) return;
+    const next = !vm.isMuted();
+    vm.setMuted(next);
+    setVoiceMuted(next);
+  }, []);
+
+  const handleStartDirectCall = useCallback(
+    async (playerId: string, name?: string) => {
+      const vm = voiceManagerRef.current;
+      if (!vm) return;
+      if (!vm.isEnabled()) {
+        const res = await vm.enable();
+        if (!res.ok) {
+          showActionToast(res.error || 'Permita o microfone para ligar.');
+          return;
+        }
+        setVoiceEnabled(true);
+        setVoiceMuted(false);
+      }
+      vm.setDirectCall(playerId);
+      setDirectCallTargetId(playerId);
+      showActionToast(`Ligando para ${name || 'jogador'}...`);
+    },
+    [showActionToast]
+  );
+
+  const handleHangupDirectCall = useCallback(() => {
+    voiceManagerRef.current?.setDirectCall(null);
+    setDirectCallTargetId(null);
+  }, []);
+
   const handlePickFurniture = useCallback(
     (furnitureId: string) => {
       setHeldFurnitureId(furnitureId);
@@ -629,7 +1143,9 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const engine = new VoxelEngine(canvas, {
+    let engine: VoxelEngine | null = null;
+    try {
+      engine = new VoxelEngine(canvas, {
       onTargetChange: (name) => setTargetBlockName(name),
       onPositionChange: (x, y, z) => setCoords({ x, y, z }),
       onPointerLockChange: (locked) => setPointerLocked(locked),
@@ -702,64 +1218,163 @@ export default function App() {
       onVehicleStateEmit: (state) => {
         mpClientRef.current?.sendVehicleUpdate(state);
       },
-    });
+      onNearbyCommerceChange: (anchor) => {
+        setNearbyCommerce(anchor);
+      },
+      });
+      setWebglUnavailable(false);
+    } catch (err) {
+      console.warn('WebGL 3D engine unavailable:', err instanceof Error ? err.message : err);
+      engine = null;
+      setWebglUnavailable(true);
+    }
 
     engineRef.current = engine;
 
+    const voiceManager = new ProximityVoiceManager({
+      onSendOffer: (toId, sdp, directCall) => {
+        mpClientRef.current?.sendVoiceOffer(toId, sdp, directCall);
+      },
+      onSendAnswer: (toId, sdp) => {
+        mpClientRef.current?.sendVoiceAnswer(toId, sdp);
+      },
+      onSendIce: (toId, candidate) => {
+        mpClientRef.current?.sendVoiceIce(toId, candidate);
+      },
+      onSendState: (mutedState, speakingState, inCallWith) => {
+        mpClientRef.current?.sendVoiceState(mutedState, speakingState, inCallWith);
+      },
+      onHudUpdate: (peers, localSpeaking) => {
+        setVoicePeers(peers);
+        setVoiceLocalSpeaking(localSpeaking);
+        const speakingIds = new Set<string>();
+        for (const p of peers) {
+          if (p.speaking) speakingIds.add(p.playerId);
+        }
+        engine?.setSpeakingPlayers(speakingIds);
+      },
+    });
+    voiceManagerRef.current = voiceManager;
+
     const mpClient = new MultiplayerClient(skinRef.current, {
       onJoined: (info) => {
-        engine.setVehicleSelfPlayerId(info.selfId);
+        engine?.setVehicleSelfPlayerId(info.selfId);
+        voiceManager.setSelfId(info.selfId);
         setChatMessages(info.messages);
         setTimeOfDay(info.timeOfDay);
-        engine.setTimeOfDay(info.timeOfDay);
+        engine?.setTimeOfDay(info.timeOfDay);
         showActionToast(`Online em "${info.worldName}" (#${info.worldCode})`);
       },
       onPlayersChange: (players) => {
         setRemotePlayers(players);
-        engine.setRemotePlayersTarget(players);
+        engine?.setRemotePlayersTarget(players);
+        voiceManager.setRemotePlayers(players);
       },
       onWorldDelta: (voxels, furniture) => {
-        engine.applyRemoteWorldDelta(voxels, furniture);
+        engine?.applyRemoteWorldDelta(voxels, furniture);
       },
       onVehicleUpdate: (_fromId, vehicle) => {
-        engine.applyRemoteVehicleState(vehicle);
+        engine?.applyRemoteVehicleState(vehicle);
       },
       onTimeChange: (tod) => {
         setTimeOfDay(tod);
-        engine.setTimeOfDay(tod);
+        engine?.setTimeOfDay(tod);
       },
       onChatMessage: (msg) => {
         setChatMessages((prev) => [...prev.slice(-49), msg]);
+      },
+      onVoiceOffer: (fromId, sdp, directCall) => {
+        void voiceManager.handleOffer(fromId, sdp, directCall);
+      },
+      onVoiceAnswer: (fromId, sdp) => {
+        void voiceManager.handleAnswer(fromId, sdp);
+      },
+      onVoiceIce: (fromId, candidate) => {
+        void voiceManager.handleIce(fromId, candidate);
+      },
+      onVoiceState: (fromId, mutedState, speakingState, inCallWith) => {
+        voiceManager.handlePeerState(fromId, mutedState, speakingState, inCallWith);
+      },
+      onPixReceived: (ev) => {
+        const cur = bankAccountRef.current;
+        if (normalizeNick(ev.toNick) !== cur.nick) return;
+        const credited: BankAccountState = {
+          ...cur,
+          bankBalance: Math.round((cur.bankBalance + ev.amount) * 100) / 100,
+          updatedAt: new Date().toISOString(),
+        };
+        saveLocalAccount(credited);
+        setBankAccount(credited);
+        const tx: PixTransactionRecord = {
+          id: ev.txId || `pixin_${Date.now().toString(36)}`,
+          fromUid: `nick_${normalizeNick(ev.fromNick)}`,
+          toUid: cur.uid,
+          fromNick: ev.fromNick,
+          toNick: cur.nick,
+          fromBank: ev.fromBank as BankId | 'especie' | 'mercado',
+          toBank: ev.toBank as BankId | 'especie' | 'mercado',
+          amount: ev.amount,
+          kind: 'pix',
+          description: ev.description || `PIX de @${ev.fromNick}`,
+          createdAt: new Date().toISOString(),
+        };
+        setPixTransactions(saveLocalTransaction(tx));
+        soundManager.playSelect();
+        showPhoneBanner(`PIX recebido: +${formatBRL(ev.amount)} de @${ev.fromNick}`);
+        showActionToast(`PIX recebido: +${formatBRL(ev.amount)} de @${ev.fromNick}!`);
+      },
+      onWhatsAppMessage: (incoming) => {
+        const msg: WhatsAppMsg = {
+          id: incoming.id,
+          roomId: incoming.roomId,
+          senderUid: incoming.senderUid,
+          senderNick: incoming.senderNick,
+          senderName: incoming.senderName,
+          text: incoming.text,
+          msgType: incoming.msgType,
+          metaLabel: incoming.metaLabel,
+          createdAt: incoming.createdAt || new Date().toISOString(),
+        };
+        setWhatsappMessages(saveLocalWhatsAppMessage(msg));
+        if (incoming.senderNick !== bankAccountRef.current.nick) {
+          showPhoneBanner(`WhatsApp • ${incoming.senderName}: ${incoming.text.slice(0, 32)}`);
+        }
       },
       onPingChange: (ms) => setPingMs(ms),
       onStatusChange: (status) => setWsStatus(status),
       onError: (message) => showActionToast(message),
     });
-    mpClient.setMotionGetter(() => engine.getPlayerSyncState());
+    if (engine) {
+      mpClient.setMotionGetter(() => engine!.getPlayerSyncState());
+      engine.registerTvOverlayElement(tvOverlayRef.current);
+      engine.registerPcOverlayElement(pcOverlayRef.current);
+      engine.setControlMode(initialPrefs.controlMode);
+      engine.applyGraphicsSettings(initialPrefs.graphics ?? getDefaultGraphicsSettings());
+      engine.setTimeOfDay(initialPrefs.timeOfDay);
+      engine.setSculptShape(initialPrefs.sculptShape);
+      engine.setSlabThin(initialPrefs.slabThin ?? true);
+      engine.setSlabCenter(Boolean(initialPrefs.slabCenter));
+      engine.setSculptRotationMode(initialPrefs.sculptRotationMode);
+      engine.setNibSideMode(initialPrefs.nibSideMode ?? 'auto');
+      engine.setNibSize(initialPrefs.nibSize ?? 2);
+      engine.setFillSpaceMode(Boolean(initialPrefs.fillSpaceMode));
+      engine.setPaintColor(initialPrefs.paintColor);
+      engine.setSelectedBlock(initialPrefs.hotbar[initialPrefs.activeSlot], initialPrefs.activeSlot);
+      engine.setModalOpen(true);
+    }
     mpClientRef.current = mpClient;
-    engine.registerTvOverlayElement(tvOverlayRef.current);
-    engine.registerPcOverlayElement(pcOverlayRef.current);
-    engine.setControlMode(initialPrefs.controlMode);
-    engine.applyGraphicsSettings(initialPrefs.graphics ?? getDefaultGraphicsSettings());
-    engine.setTimeOfDay(initialPrefs.timeOfDay);
-    engine.setSculptShape(initialPrefs.sculptShape);
-    engine.setSlabThin(initialPrefs.slabThin ?? true);
-    engine.setSlabCenter(Boolean(initialPrefs.slabCenter));
-    engine.setSculptRotationMode(initialPrefs.sculptRotationMode);
-    engine.setNibSideMode(initialPrefs.nibSideMode ?? 'auto');
-    engine.setNibSize(initialPrefs.nibSize ?? 2);
-    engine.setFillSpaceMode(Boolean(initialPrefs.fillSpaceMode));
-    engine.setPaintColor(initialPrefs.paintColor);
-    engine.setSelectedBlock(initialPrefs.hotbar[initialPrefs.activeSlot], initialPrefs.activeSlot);
-    engine.setModalOpen(true);
     soundManager.setMuted(initialPrefs.muted);
 
     return () => {
+      voiceManager.disable();
+      voiceManagerRef.current = null;
       mpClient.disconnect();
       mpClientRef.current = null;
-      engine.registerTvOverlayElement(null);
-      engine.registerPcOverlayElement(null);
-      engine.dispose();
+      if (engine) {
+        engine.registerTvOverlayElement(null);
+        engine.registerPcOverlayElement(null);
+        engine.dispose();
+      }
       engineRef.current = null;
     };
   }, [
@@ -769,6 +1384,7 @@ export default function App() {
     handleInteractBlock,
     handleBlockBroken,
     showActionToast,
+    showPhoneBanner,
     initialPrefs,
   ]);
 
@@ -862,6 +1478,22 @@ export default function App() {
         soundManager.playSelect();
         showActionToast(`Cor da tinta: ${nextPreset.name}`);
       } else if (
+        e.code === 'KeyE' &&
+        !paused &&
+        !catalogOpen &&
+        !furnitureCatalogOpen &&
+        !activeStation &&
+        !bankModalLabel &&
+        !marketModal &&
+        !vehicleHud &&
+        nearbyCommerce
+      ) {
+        const tag = (document.activeElement?.tagName || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+          e.preventDefault();
+          handleCommerceInteract(nearbyCommerce);
+        }
+      } else if (
         e.code === 'KeyH' &&
         !paused &&
         !catalogOpen &&
@@ -898,6 +1530,11 @@ export default function App() {
     paused,
     controlMode,
     activeBlockId,
+    bankModalLabel,
+    marketModal,
+    vehicleHud,
+    nearbyCommerce,
+    handleCommerceInteract,
     paintColor,
     showActionToast,
     handleToggleHud,
@@ -1549,22 +2186,40 @@ export default function App() {
         )}
       </div>
 
-      {/* WebGL Context Lost Fallback */}
-      {contextLost && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/95 p-6 text-center">
+      {/* WebGL Context Lost / Unavailable Fallback */}
+      {(contextLost || (webglUnavailable && started && !lobbyOpen && !phoneOpen && !bankModalLabel && !marketModal)) && (
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-gradient-to-b from-slate-900 via-slate-950 to-slate-950 p-6 text-center">
           <Box className="w-10 h-10 text-emerald-400 mb-4" />
           <h2 className="font-display text-2xl font-bold text-white mb-2">
-            Contexto gráfico WebGL interrompido
+            {contextLost ? 'Contexto gráfico WebGL interrompido' : 'Renderização 3D (WebGL) indisponível neste navegador'}
           </h2>
           <p className="text-sm text-slate-300 max-w-md mb-6">
-            O navegador suspendeu temporariamente a renderização 3D. Recarregue a página para restaurar o mundo.
+            {contextLost
+              ? 'O navegador suspendeu temporariamente a renderização 3D. Recarregue a página para restaurar o mundo.'
+              : 'Ative a aceleração por hardware nas configurações do navegador para ver o mapa 3D. Enquanto isso, você pode usar normalmente o iPhone (PIX, WhatsApp, TikTok/Shorts), Banco 24h e Mercado.'}
           </p>
-          <button
-            onClick={() => window.location.reload()}
-            className="px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors"
-          >
-            Recarregar Mundo
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {!contextLost && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPhoneInitialApp(null);
+                  setPhoneOpen(true);
+                }}
+                className="px-5 py-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition-colors flex items-center gap-2"
+              >
+                <Smartphone className="w-4 h-4" />
+                Abrir iPhone (PIX / WhatsApp / TikTok)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors"
+            >
+              Recarregar Mundo
+            </button>
+          </div>
         </div>
       )}
 
@@ -1712,12 +2367,37 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    if (document.pointerLockElement) document.exitPointerLock?.();
+                    engineRef.current?.setModalOpen(true);
+                    setMarketModal({ mode: 'cart', cashierName: 'Carla' });
                     soundManager.playSelect();
+                  }}
+                  title={`Carteira: ${formatBRL(bankAccount.cashBalance)} espécie | ${formatBRL(bankAccount.bankBalance)} PIX`}
+                  className="hidden sm:flex h-9 px-2.5 rounded-md items-center gap-2 bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-400/25 text-[11px] font-bold text-emerald-200 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Wallet className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="font-mono-tabular">{formatBRL(bankAccount.cashBalance)}</span>
+                  <span className="text-white/30">|</span>
+                  <span className="text-teal-300 font-mono-tabular">PIX {formatBRL(bankAccount.bankBalance)}</span>
+                  {cart.length > 0 && (
+                    <span className="ml-0.5 flex items-center gap-1 bg-amber-400 text-slate-950 px-1.5 py-0.5 rounded-full text-[10px] font-black">
+                      <ShoppingCart className="w-3 h-3" />
+                      {cart.reduce((s, i) => s + i.qty, 0)}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playSelect();
+                    setPhoneInitialApp(null);
+                    setPhoneInitialBankTab(undefined);
                     setPhoneOpen((v) => !v);
                   }}
                   aria-label={phoneOpen ? 'Fechar iPhone' : 'Abrir iPhone'}
                   title={phoneOpen ? 'Fechar iPhone' : 'Abrir iPhone'}
-                  className={`min-w-[40px] h-9 px-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-w-[40px] h-9 px-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 relative ${
                     phoneOpen
                       ? 'bg-sky-500 text-slate-950 font-semibold border border-sky-300 shadow-inner'
                       : 'text-slate-200 hover:bg-white/10'
@@ -1725,6 +2405,9 @@ export default function App() {
                 >
                   <Smartphone className="w-4 h-4" />
                   <span className="hidden md:inline">iPhone</span>
+                  {pendingPixPayment && !phoneOpen && (
+                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border border-slate-950 animate-pulse" />
+                  )}
                 </button>
 
                 <button
@@ -1867,7 +2550,25 @@ export default function App() {
           {/* Always-mounted Hidden Audio-Only YouTube Player for Sony AV Rack */}
           <SonyAudioPlayer muted={muted} />
 
-          {/* Right-Docked Realistic iPhone with Apple boot, YouTube, Safari Proxy & Emoji Keyboard */}
+          {/* Proximity Voice Chat Floating HUD */}
+          {started && !lobbyOpen && (
+            <VoiceHudBar
+              enabled={voiceEnabled}
+              muted={voiceMuted}
+              localSpeaking={voiceLocalSpeaking}
+              peers={voicePeers}
+              directCallTargetId={directCallTargetId}
+              onToggleEnable={handleToggleVoiceEnable}
+              onToggleMute={handleToggleVoiceMute}
+              onHangupDirect={handleHangupDirectCall}
+              onDirectCall={(pid) => {
+                const peer = voicePeers.find((p) => p.playerId === pid);
+                void handleStartDirectCall(pid, peer?.displayName);
+              }}
+            />
+          )}
+
+          {/* Right-Docked Realistic iPhone with Apple boot, PIX Bank, WhatsApp, TikTok/Shorts, Compras, YouTube & Safari */}
           {phoneOpen && !paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && (
             <IphoneOverlay
               onClose={() => setPhoneOpen(false)}
@@ -1876,6 +2577,27 @@ export default function App() {
                 engineRef.current?.setActiveTvYouTube(id, title);
                 return true;
               }}
+              initialApp={phoneInitialApp}
+              initialBankTab={phoneInitialBankTab}
+              account={bankAccount}
+              transactions={pixTransactions}
+              whatsappMessages={whatsappMessages}
+              remotePlayers={remotePlayers}
+              pantry={pantry}
+              orders={marketOrders}
+              pendingPixPayment={pendingPixPayment}
+              bannerNotice={phoneBannerNotice}
+              onSwitchBank={handleSwitchBank}
+              onSendPix={handleSendPix}
+              onPayPendingPix={handlePayPendingPix}
+              onDismissPendingPix={() => setPendingPixPayment(null)}
+              onOpenAtmHint={() => {
+                setPhoneOpen(false);
+                showActionToast('Vá até o Banco 24h na Praça ou na frente do Andreazza para depositar!');
+              }}
+              onSendWhatsApp={handleSendWhatsApp}
+              onStartDirectCall={(pid, name) => void handleStartDirectCall(pid, name)}
+              onConsumePantryItem={handleConsumePantryItem}
             />
           )}
 
@@ -1939,6 +2661,34 @@ export default function App() {
                   <span>
                     Entrar: {nearbyVehicle.carName} ({nearbyVehicle.occupiedCount}/3)
                   </span>
+                </button>
+              </div>
+            )}
+
+            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && !bankModalLabel && !marketModal && !vehicleHud && nearbyCommerce && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                className="pointer-events-auto"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleCommerceInteract(nearbyCommerce)}
+                  className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold shadow-2xl active:scale-95 transition-all cursor-pointer ${
+                    nearbyCommerce.kind === 'bank_atm'
+                      ? 'bg-[#820ad1]/95 hover:bg-[#9924e8] border-purple-300/60 text-white'
+                      : nearbyCommerce.kind === 'market_checkout'
+                      ? 'bg-emerald-600/95 hover:bg-emerald-500 border-emerald-200/60 text-white'
+                      : 'bg-amber-400/95 hover:bg-amber-300 border-amber-100/70 text-slate-950'
+                  }`}
+                >
+                  <span className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-[10px] font-black">
+                    E
+                  </span>
+                  <div className="flex flex-col text-left leading-tight">
+                    <span>{nearbyCommerce.label}</span>
+                    <span className="text-[10px] font-semibold opacity-85">{nearbyCommerce.sublabel}</span>
+                  </div>
                 </button>
               </div>
             )}
@@ -3020,6 +3770,63 @@ export default function App() {
           };
         }}
       />
+
+      {/* Banco 24h ATM & Teller Modal */}
+      {bankModalLabel && (
+        <BankTerminalModal
+          bankLabel={bankModalLabel}
+          account={bankAccount}
+          remotePlayers={remotePlayers}
+          onClose={() => {
+            setBankModalLabel(null);
+            engineRef.current?.setModalOpen(paused || lobbyOpen);
+            if (!paused && !lobbyOpen && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+          onDeposit={handleBankDeposit}
+          onWithdraw={handleBankWithdraw}
+        />
+      )}
+
+      {/* Supermercado Andreazza Cart & PIX QR Checkout Modal */}
+      {marketModal && (
+        <MarketCheckoutModal
+          mode={marketModal.mode}
+          cashierName={marketModal.cashierName}
+          cart={cart}
+          account={bankAccount}
+          onClose={() => {
+            setMarketModal(null);
+            engineRef.current?.setModalOpen(paused || lobbyOpen);
+            if (!paused && !lobbyOpen && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+          onChangeQty={handleChangeCartQty}
+          onClearCart={handleClearCart}
+          onPayWithCash={handlePayMarketCash}
+          onStartPixQrScan={({ cashierName, amount, brCode }) => {
+            setMarketModal(null);
+            setPendingPixPayment({
+              source: 'market',
+              merchantName: 'Supermercado Andreazza',
+              cashierName,
+              toNick: 'supermercado.andreazza',
+              toBank: 'itau',
+              amount,
+              description: `Compra no caixa ${cashierName}`,
+              brCode,
+              createdAt: Date.now(),
+            });
+            setPhoneInitialApp('bank');
+            setPhoneInitialBankTab('scan');
+            setPhoneOpen(true);
+            engineRef.current?.setModalOpen(false);
+            showPhoneBanner(`Escaneie o QR Code de ${formatBRL(amount)}!`);
+          }}
+        />
+      )}
 
       {/* Standalone USB/Bluetooth Controller Configuration Modal */}
       <GamepadSettingsModal

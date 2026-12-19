@@ -10,6 +10,7 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { getTownHouseDecorAnchors } from './town';
+import { CityCommerce3D, type CommerceAnchor } from './cityCommerce3D';
 
 /**
  * Ultra-detailed 3D Babylon.js commercial, institutional, and neighborhood interiors
@@ -26,6 +27,7 @@ export class CityInteriors3D {
   private fireMat: StandardMaterial | null = null;
   private waterMat: StandardMaterial | null = null;
   private barberPole: Mesh | null = null;
+  private commerce: CityCommerce3D;
   private animTime = 0;
   private disposed = false;
 
@@ -47,6 +49,11 @@ export class CityInteriors3D {
     this.buildPlazaStallsAndField(mats, baseY);
     this.buildGatedCondos(mats, baseY);
     this.buildHouseExteriorDecor(mats, baseY);
+    this.commerce = new CityCommerce3D(this.scene, this.root, baseY);
+  }
+
+  public findNearestInteractive(px: number, py: number, pz: number): CommerceAnchor | null {
+    return this.commerce.findNearestInteractive(px, py, pz);
   }
 
   private makeTex(
@@ -1316,10 +1323,12 @@ export class CityInteriors3D {
       const w = 0.48 + Math.sin(this.animTime * 2.1) * 0.08;
       this.waterMat.emissiveColor = new Color3(0.03 * w * 2, 0.38 * w * 1.4, 0.46 * w * 1.4);
     }
+    this.commerce.update(dt);
   }
 
   public dispose(): void {
     this.disposed = true;
+    this.commerce.dispose();
     this.glowLights.forEach((l) => l.dispose());
     this.glowLights = [];
     this.textures.forEach((t) => t.dispose());

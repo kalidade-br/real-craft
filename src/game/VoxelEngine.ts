@@ -94,6 +94,7 @@ import {
 import { RemotePlayersManager } from './RemotePlayersManager';
 import { PowerGrid3D } from './powerGrid3D';
 import { CityInteriors3D } from './cityInteriors3D';
+import type { CommerceAnchor } from './cityCommerce3D';
 import {
   NearbyVehicleInfo,
   VehicleHudInfo,
@@ -170,6 +171,7 @@ export interface EngineCallbacks {
   onVehicleHudChange?: (hud: VehicleHudInfo | null) => void;
   onNearbyVehicleChange?: (nearby: NearbyVehicleInfo | null) => void;
   onVehicleStateEmit?: (state: VehicleNetState) => void;
+  onNearbyCommerceChange?: (anchor: CommerceAnchor | null) => void;
 }
 
 type CombinedTarget =
@@ -287,6 +289,7 @@ export class VoxelEngine {
   private keys = new Set<string>();
   private lastTarget: CombinedTarget = { kind: 'none' };
   private lastTargetName: string | null = null;
+  private lastNearbyCommerceId: string | null = null;
   private swingTimer = 0;
   private walkBobPhase = 0;
   private stepDistAccum = 0;
@@ -392,6 +395,52 @@ export class VoxelEngine {
   private onContextRestoredBound: () => void;
   private onBeforeUnloadBound: () => void;
 
+  private static createResilientEngine(canvas: HTMLCanvasElement): Engine {
+    const attempts: Array<{ antialias: boolean; options: ConstructorParameters<typeof Engine>[2] }> = [
+      {
+        antialias: true,
+        options: {
+          preserveDrawingBuffer: false,
+          stencil: false,
+          antialias: true,
+          powerPreference: 'high-performance',
+          failIfMajorPerformanceCaveat: false,
+        },
+      },
+      {
+        antialias: false,
+        options: {
+          preserveDrawingBuffer: false,
+          stencil: false,
+          antialias: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+        },
+      },
+      {
+        antialias: false,
+        options: {
+          preserveDrawingBuffer: false,
+          stencil: false,
+          antialias: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+          disableWebGL2Support: true,
+        },
+      },
+    ];
+
+    let lastError: unknown = null;
+    for (const attempt of attempts) {
+      try {
+        return new Engine(canvas, attempt.antialias, attempt.options);
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('WebGL not supported');
+  }
+
   constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks = {}) {
     this.canvas = canvas;
     this.callbacks = callbacks;
@@ -401,12 +450,7 @@ export class VoxelEngine {
         /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
     this.graphicsSettings = getDefaultGraphicsSettings(this.isMobileGpu);
 
-    this.engine = new Engine(canvas, true, {
-      preserveDrawingBuffer: false,
-      stencil: false,
-      antialias: true,
-      powerPreference: 'high-performance',
-    });
+    this.engine = VoxelEngine.createResilientEngine(canvas);
 
     this.scene = new Scene(this.engine);
     this.scene.ambientColor = new Color3(0.32, 0.34, 0.36);
@@ -1578,6 +1622,19 @@ export class VoxelEngine {
   public clearRemotePlayers(): void {
     this.remotePlayersTarget = [];
     this.remotePlayersManager.clear();
+  }
+
+  public setSpeakingPlayers(ids: Set<string>): void {
+    this.remotePlayersManager.setSpeakingPlayers(ids);
+  }
+
+  public getPlayerPose(): { x: number; y: number; z: number; yaw: number } {
+    return {
+      x: this.pos.x,
+      y: this.pos.y,
+      z: this.pos.z,
+      yaw: this.yaw,
+    };
   }
 
   public applyRemoteWorldDelta(voxels: VoxelSnapshot[], furniture?: FurnitureSaveData): void {
@@ -5732,6 +5789,16 @@ export class VoxelEngine {
     this.grassMat.setVector3('cameraPos', this.camera.position);
 
     this.cityInteriors3D.update(dt);
+    const nearbyCommerce = this.cityInteriors3D.findNearestInteractive(
+      this.pos.x,
+      this.pos.y,
+      this.pos.z
+    );
+    const nextCommerceId = nearbyCommerce?.id ?? null;
+    if (nextCommerceId !== this.lastNearbyCommerceId) {
+      this.lastNearbyCommerceId = nextCommerceId;
+      this.callbacks.onNearbyCommerceChange?.(nearbyCommerce);
+    }
     this.lampSyncThrottle += dt;
     if (this.shadowCastersDirty || this.lampSyncThrottle >= 0.8) {
       this.lampSyncThrottle = 0;

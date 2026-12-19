@@ -1,0 +1,228 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default-deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidNick(nick) {
+      return nick is string && nick.size() >= 2 && nick.size() <= 24 && nick.matches('^[a-z0-9_.-]+$');
+    }
+
+    function isValidBankId(b) {
+      return b in ['nubank', 'itau', 'bb', 'inter', 'caixa'];
+    }
+
+    function isValidLedgerBank(b) {
+      return b in ['nubank', 'itau', 'bb', 'inter', 'caixa', 'especie', 'mercado'];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidBankAccount(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'nick', 'displayName', 'bankId', 'pixKey', 'bankBalance', 'cashBalance', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'nick', 'displayName', 'bankId', 'pixKey', 'bankBalance', 'cashBalance', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == expectedUid
+        && isValidNick(data.nick)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+        && isValidBankId(data.bankId)
+        && data.pixKey is string && data.pixKey.size() >= 2 && data.pixKey.size() <= 64
+        && data.bankBalance is number && data.bankBalance >= 0 && data.bankBalance <= 10000000
+        && data.cashBalance is number && data.cashBalance >= 0 && data.cashBalance <= 10000000;
+    }
+
+    function isValidPixDirectory(data) {
+      return data.keys().hasAll(['uid', 'nick', 'displayName', 'bankId', 'pixKey', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'nick', 'displayName', 'bankId', 'pixKey', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid
+        && isValidNick(data.nick)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+        && isValidBankId(data.bankId)
+        && data.pixKey is string && data.pixKey.size() >= 2 && data.pixKey.size() <= 64;
+    }
+
+    function isValidPixTransaction(data) {
+      return data.keys().hasAll(['fromUid', 'toUid', 'fromNick', 'toNick', 'fromBank', 'toBank', 'amount', 'kind', 'description', 'createdAt'])
+        && data.keys().hasOnly(['fromUid', 'toUid', 'fromNick', 'toNick', 'fromBank', 'toBank', 'amount', 'kind', 'description', 'createdAt'])
+        && data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128
+        && data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128
+        && data.fromNick is string && data.fromNick.size() >= 1 && data.fromNick.size() <= 32
+        && data.toNick is string && data.toNick.size() >= 1 && data.toNick.size() <= 32
+        && isValidLedgerBank(data.fromBank)
+        && isValidLedgerBank(data.toBank)
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000
+        && data.kind in ['deposit', 'withdraw', 'pix', 'market']
+        && data.description is string && data.description.size() <= 140
+        && data.createdAt == request.time;
+    }
+
+    function isValidWhatsAppMsg(data) {
+      return data.keys().hasAll(['senderUid', 'senderName', 'senderNick', 'text', 'msgType', 'createdAt'])
+        && data.keys().hasOnly(['senderUid', 'senderName', 'senderNick', 'text', 'msgType', 'metaLabel', 'createdAt'])
+        && data.senderUid is string && data.senderUid == request.auth.uid
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 32
+        && data.senderNick is string && data.senderNick.size() >= 1 && data.senderNick.size() <= 24
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 500
+        && data.msgType in ['text', 'pix', 'video', 'call']
+        && (!('metaLabel' in data) || (data.metaLabel is string && data.metaLabel.size() <= 120))
+        && data.createdAt == request.time;
+    }
+
+    function isValidWhatsAppRoom(data) {
+      return data.keys().hasAll(['participantA', 'participantB', 'nickA', 'nickB', 'lastText', 'updatedAt'])
+        && data.keys().hasOnly(['participantA', 'participantB', 'nickA', 'nickB', 'lastText', 'updatedAt'])
+        && data.participantA is string && data.participantA.size() >= 1 && data.participantA.size() <= 128
+        && data.participantB is string && data.participantB.size() >= 1 && data.participantB.size() <= 128
+        && data.participantA != data.participantB
+        && data.nickA is string && data.nickA.size() >= 1 && data.nickA.size() <= 24
+        && data.nickB is string && data.nickB.size() >= 1 && data.nickB.size() <= 24
+        && data.lastText is string && data.lastText.size() <= 120
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMarketOrder(data) {
+      return data.keys().hasAll(['uid', 'cashierName', 'paymentMethod', 'total', 'itemCount', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'cashierName', 'paymentMethod', 'total', 'itemCount', 'summary', 'createdAt'])
+        && data.uid is string && data.uid == request.auth.uid
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 32
+        && data.paymentMethod in ['pix', 'cash']
+        && data.total is number && data.total > 0 && data.total <= 100000
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 200
+        && data.summary is string && data.summary.size() <= 400
+        && data.createdAt == request.time;
+    }
+
+    // Bank accounts: strictly owned by the player for reading/creating.
+    // Starting balance is strictly R$ 1000 cash and R$ 0 bank on create.
+    match /bankAccounts/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow create: if isValidId(uid)
+        && isVerified()
+        && isOwner(uid)
+        && isValidBankAccount(incoming(), uid)
+        && incoming().cashBalance == 1000
+        && incoming().bankBalance == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isVerified()
+        && isValidBankAccount(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Owner self-operations (deposit cash->bank, withdraw bank->cash, switch bank, pay market/PIX out)
+          (isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['bankId', 'pixKey', 'displayName', 'nick', 'bankBalance', 'cashBalance', 'updatedAt'])
+            && (incoming().bankBalance + incoming().cashBalance) <= (existing().bankBalance + existing().cashBalance))
+          ||
+          // Incoming PIX credit from another verified player (strictly positive credit to bankBalance only)
+          (isSignedIn()
+            && request.auth.uid != uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['bankBalance', 'updatedAt'])
+            && incoming().bankBalance > existing().bankBalance
+            && (incoming().bankBalance - existing().bankBalance) <= 1000000)
+        );
+    }
+
+    // Public non-PII PIX directory for looking up recipient nicks
+    match /pixDirectory/{nick} {
+      allow get: if isSignedIn() && isValidNick(nick);
+      allow list: if isSignedIn() && resource.data.uid is string;
+      allow create, update: if isVerified()
+        && isValidNick(nick)
+        && isValidPixDirectory(incoming())
+        && incoming().nick == nick
+        && incoming().updatedAt == request.time;
+    }
+
+    // Immutable PIX & banking ledger
+    match /pixTransactions/{txId} {
+      allow get: if isValidId(txId) && isSignedIn() && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isValidId(txId)
+        && isVerified()
+        && isValidPixTransaction(incoming())
+        && incoming().fromUid == request.auth.uid;
+    }
+
+    // Global world WhatsApp group
+    match /whatsappGlobal/{msgId} {
+      allow list: if isSignedIn() && resource.data.senderUid is string;
+      allow get: if isValidId(msgId) && isSignedIn();
+      allow create: if isValidId(msgId)
+        && isVerified()
+        && isValidWhatsAppMsg(incoming());
+    }
+
+    // Private 1-to-1 WhatsApp rooms
+    match /whatsappRooms/{roomId} {
+      allow get: if isValidId(roomId)
+        && isSignedIn()
+        && (existing().participantA == request.auth.uid || existing().participantB == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.participantA == request.auth.uid || resource.data.participantB == request.auth.uid);
+      allow create: if isValidId(roomId)
+        && isVerified()
+        && isValidWhatsAppRoom(incoming())
+        && (incoming().participantA == request.auth.uid || incoming().participantB == request.auth.uid);
+      allow update: if isValidId(roomId)
+        && isVerified()
+        && isValidWhatsAppRoom(incoming())
+        && (existing().participantA == request.auth.uid || existing().participantB == request.auth.uid)
+        && incoming().participantA == existing().participantA
+        && incoming().participantB == existing().participantB
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastText', 'updatedAt']);
+
+      match /messages/{msgId} {
+        allow list: if isSignedIn()
+          && (get(/databases/$(database)/documents/whatsappRooms/$(roomId)).data.participantA == request.auth.uid
+            || get(/databases/$(database)/documents/whatsappRooms/$(roomId)).data.participantB == request.auth.uid);
+        allow get: if isValidId(msgId)
+          && isSignedIn()
+          && (get(/databases/$(database)/documents/whatsappRooms/$(roomId)).data.participantA == request.auth.uid
+            || get(/databases/$(database)/documents/whatsappRooms/$(roomId)).data.participantB == request.auth.uid);
+        allow create: if isValidId(msgId)
+          && isVerified()
+          && isValidWhatsAppMsg(incoming())
+          && (get(/databases/$(database)/documents/whatsappRooms/$(roomId)).data.participantA == request.auth.uid
+            || get(/databases/$(database)/documents/whatsappRooms/$(roomId)).data.participantB == request.auth.uid);
+      }
+    }
+
+    // Market checkout receipts (NFC-e)
+    match /marketOrders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isValidId(orderId) && isVerified() && isValidMarketOrder(incoming());
+    }
+
+    // Connectivity probe
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+  }
+}
