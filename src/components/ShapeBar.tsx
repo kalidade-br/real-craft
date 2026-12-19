@@ -169,6 +169,9 @@ export function ShapeBar({
 }: ShapeBarProps) {
   const activeDef = SHAPE_MAP[selectedShape];
   const rotLabel = rotationMode === 'auto' ? 'Auto' : `${rotationMode * 90}°`;
+  const isWallMode =
+    selectedShape === BlockShape.WALL_CENTER || selectedShape === BlockShape.WALL_EDGE;
+  const isNormalMode = selectedShape === BlockShape.FULL;
 
   return (
     <div
@@ -176,10 +179,88 @@ export function ShapeBar({
       onPointerUp={(e) => e.stopPropagation()}
       className="pointer-events-auto fixed top-14 left-1/2 -translate-x-1/2 z-20 sm:static sm:translate-x-0 flex flex-col items-center gap-1 max-w-[95vw]"
     >
-      {/* Top Info & Orientation / Adjust / Fill Controls */}
-      <div className="flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/80 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow max-w-[95vw]">
+      {/* Top Info & Quick Normal vs Parede / Orientation / Adjust / Fill Controls */}
+      <div className="flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/85 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow max-w-[95vw]">
         {!orientationOnly && (
-          <span className="text-emerald-300 font-semibold truncate max-w-[130px] sm:max-w-none">
+          <div
+            role="group"
+            aria-label="Formato do bloco"
+            className="inline-flex items-center p-0.5 rounded-md bg-slate-900 border border-white/15 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playSelect();
+                onSelectShape(BlockShape.FULL);
+              }}
+              title="Colocar bloco inteiro normal (1×1×1)"
+              className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] transition-colors whitespace-nowrap ${
+                isNormalMode
+                  ? 'bg-emerald-400 text-slate-950 font-semibold'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Normal
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playSelect();
+                onSelectShape(isWallMode ? selectedShape : BlockShape.WALL_CENTER);
+              }}
+              title="Colocar bloco fino em formato de parede"
+              className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] transition-colors whitespace-nowrap ${
+                isWallMode
+                  ? 'bg-amber-400 text-slate-950 font-semibold'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Parede
+            </button>
+          </div>
+        )}
+
+        {!orientationOnly && isWallMode && (
+          <div
+            role="group"
+            aria-label="Alinhamento da parede"
+            className="inline-flex items-center p-0.5 rounded-md bg-slate-900 border border-amber-400/35 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playSelect();
+                onSelectShape(BlockShape.WALL_CENTER);
+              }}
+              title="Parede fina no centro do bloco"
+              className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                selectedShape === BlockShape.WALL_CENTER
+                  ? 'bg-amber-400/90 text-slate-950 font-semibold'
+                  : 'text-amber-200 hover:bg-white/10'
+              }`}
+            >
+              Centro
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playSelect();
+                onSelectShape(BlockShape.WALL_EDGE);
+              }}
+              title="Parede fina encostada na borda do bloco"
+              className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                selectedShape === BlockShape.WALL_EDGE
+                  ? 'bg-amber-400/90 text-slate-950 font-semibold'
+                  : 'text-amber-200 hover:bg-white/10'
+              }`}
+            >
+              Borda
+            </button>
+          </div>
+        )}
+
+        {!orientationOnly && !isNormalMode && !isWallMode && (
+          <span className="text-emerald-300 font-semibold truncate max-w-[110px] sm:max-w-none">
             {activeDef.name}
           </span>
         )}
@@ -187,7 +268,7 @@ export function ShapeBar({
           <span className="text-emerald-300 font-semibold">Encaixe / Posição</span>
         )}
 
-        <span className="text-slate-600" aria-hidden="true">|</span>
+        <span className="text-slate-600 hidden sm:inline" aria-hidden="true">|</span>
 
         <button
           type="button"

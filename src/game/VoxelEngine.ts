@@ -4359,9 +4359,15 @@ export class VoxelEngine {
     } else if (!shapeDef.rotatable) {
       finalRot = 0;
     } else if (
+      (targetShape === BlockShape.WALL_CENTER || targetShape === BlockShape.WALL_EDGE) &&
+      hitState.shape === targetShape &&
+      (hit.ny !== 0 || (hitState.rot % 2 === 0 ? hit.nx !== 0 : hit.nz !== 0))
+    ) {
+      finalRot = hitState.rot;
+    } else if (
       hit.ny === 0 &&
       hitState.shape === targetShape &&
-      (targetShape === BlockShape.WALL_EDGE || targetShape === BlockShape.ROOF_RIDGE) &&
+      targetShape === BlockShape.ROOF_RIDGE &&
       (hitState.rot % 2 === 0 ? hit.nx !== 0 : hit.nz !== 0)
     ) {
       finalRot = hitState.rot;

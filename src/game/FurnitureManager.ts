@@ -506,6 +506,60 @@ function renderMeshPreviewDataUrl(mesh: Mesh, fallbackHex: string): string {
   return canvas.toDataURL('image/png');
 }
 
+let cachedFurnitureGlbBytes: Uint8Array | null = null;
+let inFlightFurnitureGlbPromise: Promise<Uint8Array> | null = null;
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function fetchFurnitureGlbBytesWithRetry(maxAttempts = 4): Promise<Uint8Array> {
+  if (cachedFurnitureGlbBytes) {
+    return cachedFurnitureGlbBytes;
+  }
+  if (inFlightFurnitureGlbPromise) {
+    return inFlightFurnitureGlbPromise;
+  }
+
+  inFlightFurnitureGlbPromise = (async () => {
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch('/assets/models/furniture_set.glb', { cache: 'force-cache' });
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          cachedFurnitureGlbBytes = bytes;
+          return bytes;
+        }
+        const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+        lastError = new Error(`HTTP ${res.status} ao carregar /assets/models/furniture_set.glb`);
+        if (!retryable || attempt === maxAttempts - 1) {
+          throw lastError;
+        }
+        const retryAfterHeader = res.headers.get('retry-after');
+        const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+        const waitMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(10000, retryAfterSec * 1000)
+            : 1500 * Math.pow(2, attempt);
+        await delayMs(waitMs);
+      } catch (err) {
+        lastError = err;
+        if (attempt === maxAttempts - 1) {
+          throw lastError;
+        }
+        await delayMs(1500 * Math.pow(2, attempt));
+      }
+    }
+    throw lastError ?? new Error('Falha ao baixar /assets/models/furniture_set.glb');
+  })().finally(() => {
+    inFlightFurnitureGlbPromise = null;
+  });
+
+  return inFlightFurnitureGlbPromise;
+}
+
 export class FurnitureManager {
   private scene: Scene;
   private material: StandardMaterial;
@@ -519,6 +573,10 @@ export class FurnitureManager {
   private tvGlowLights = new Map<string, PointLight>();
   private readonly maxTvGlowLights: number;
   private loaded = false;
+  private disposed = false;
+  private glbLoaded = false;
+  private glbRetryTimer: number | null = null;
+  private cachedPreviews: Record<string, string> = {};
   private ghostMesh: Mesh | null = null;
   private ghostFurnitureId: string | null = null;
   private kitchenCarcassMesh: Mesh | null = null;
@@ -602,13 +660,23 @@ export class FurnitureManager {
     }
   }
 
-  public async loadAsync(): Promise<void> {
+  private async loadGlbPackIntoTemplates(previews: Record<string, string>, maxAttempts = 4): Promise<boolean> {
+    if (this.glbLoaded || this.disposed) return this.glbLoaded;
     try {
+      const glbBytes = await fetchFurnitureGlbBytesWithRetry(maxAttempts);
+      if (this.disposed) return false;
+      const glbFile = new File([glbBytes.slice()], 'furniture_set.glb', { type: 'model/gltf-binary' });
       const container = await SceneLoader.LoadAssetContainerAsync(
-        '/assets/models/',
-        'furniture_set.glb',
-        this.scene
+        '',
+        glbFile,
+        this.scene,
+        undefined,
+        '.glb'
       );
+      if (this.disposed) {
+        container.dispose();
+        return false;
+      }
 
       const rawMeshes = container.meshes.filter(
         (m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0
@@ -658,8 +726,6 @@ export class FurnitureManager {
         usedDefs.add(c.di);
         matchedPairs.push({ mi: c.mi, def: FURNITURE_CATALOG[c.di] });
       }
-
-      const previews: Record<string, string> = {};
 
       for (const { mi, def } of matchedPairs) {
         const { mesh, wm } = meshMetrics[mi];
@@ -741,7 +807,19 @@ export class FurnitureManager {
           meshMetrics[mi].mesh.dispose();
         }
       }
+      this.glbLoaded = true;
+      return true;
+    } catch (err) {
+      console.warn('Pacote extra de móveis 3D temporariamente indisponível (tentará novamente):', err);
+      return false;
+    }
+  }
 
+  public async loadAsync(): Promise<void> {
+    const previews: Record<string, string> = {};
+    this.cachedPreviews = previews;
+
+    try {
       // Register procedural Smart TVs, TV panels, racks, soundbar, console, and 5-block kitchen + fridge set
       this.mediaMats = createMediaMaterials(this.scene);
       for (const def of FURNITURE_CATALOG) {
@@ -1272,9 +1350,43 @@ export class FurnitureManager {
 
       this.loaded = true;
       this.spawnAllSavedAndDefaults();
-      this.onReadyCallback?.(previews);
+      this.onReadyCallback?.({ ...previews });
+
+      // Load GLB furniture pack without blocking procedural furniture
+      void this.loadGlbPackIntoTemplates(previews, 4).then((glbOk) => {
+        if (this.disposed) return;
+        if (glbOk) {
+          this.spawnMissingInstances();
+          this.onReadyCallback?.({ ...this.cachedPreviews });
+          return;
+        }
+        this.glbRetryTimer = window.setTimeout(() => {
+          this.glbRetryTimer = null;
+          if (this.disposed || this.glbLoaded) return;
+          void this.loadGlbPackIntoTemplates(this.cachedPreviews, 3).then((ok) => {
+            if (!ok || this.disposed) return;
+            this.spawnMissingInstances();
+            this.onReadyCallback?.({ ...this.cachedPreviews });
+          });
+        }, 12000);
+      });
     } catch (err) {
-      console.error('Erro ao carregar pacote de móveis 3D:', err);
+      console.error('Erro ao inicializar móveis procedurais:', err);
+    }
+  }
+
+  private spawnMissingInstances(): void {
+    const defaults = getDefaultTownFurniture();
+    for (const item of defaults) {
+      if (this.removedDefaults.has(item.uid)) continue;
+      if (this.instances.has(item.uid)) continue;
+      const override = this.userPlaced.find((p) => p.uid === item.uid);
+      if (override) continue;
+      this.spawnInstance(item);
+    }
+    for (const item of this.userPlaced) {
+      if (this.instances.has(item.uid)) continue;
+      this.spawnInstance(item);
     }
   }
 
@@ -3308,6 +3420,11 @@ export class FurnitureManager {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    if (this.glbRetryTimer !== null) {
+      window.clearTimeout(this.glbRetryTimer);
+      this.glbRetryTimer = null;
+    }
     if (this.ghostMesh) {
       this.ghostMesh.dispose();
       this.ghostMesh = null;

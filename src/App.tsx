@@ -808,6 +808,13 @@ export default function App() {
   const handleSelectSculptShape = (shape: BlockShapeType) => {
     setSculptShape(shape);
     engineRef.current?.setSculptShape(shape);
+    if (shape === BlockShape.FULL) {
+      showActionToast('Formato: Bloco Normal');
+    } else if (shape === BlockShape.WALL_CENTER) {
+      showActionToast('Formato: Parede (Centro)');
+    } else if (shape === BlockShape.WALL_EDGE) {
+      showActionToast('Formato: Parede (Borda)');
+    }
   };
 
   const handleCycleRotation = () => {
@@ -1570,7 +1577,29 @@ export default function App() {
 
               {/* Active Item Name Toast */}
               <div className="bg-slate-950/70 backdrop-blur-sm border border-white/15 rounded px-2.5 py-0.5 text-[11px] font-medium text-white shadow">
-                {heldFurnitureDef ? `${heldFurnitureDef.name} · Móvel 3D` : activeBlockDef?.name}
+                {heldFurnitureDef
+                  ? `${heldFurnitureDef.name} · Móvel 3D`
+                  : activeBlockDef?.sculptable
+                    ? `${activeBlockDef.name} · ${
+                        sculptShape === BlockShape.FULL
+                          ? 'Normal'
+                          : sculptShape === BlockShape.WALL_CENTER
+                            ? 'Parede'
+                            : sculptShape === BlockShape.WALL_EDGE
+                              ? 'Parede (Borda)'
+                              : sculptShape === BlockShape.BONECA
+                                ? 'Boneca'
+                                : sculptShape === BlockShape.SLAB_BOTTOM
+                                  ? 'Laje ↓'
+                                  : sculptShape === BlockShape.SLAB_TOP
+                                    ? 'Laje ↑'
+                                    : sculptShape === BlockShape.PILLAR
+                                      ? 'Pilar'
+                                      : sculptShape === BlockShape.BEAM
+                                        ? 'Viga'
+                                        : 'Modificado'
+                      }`
+                    : activeBlockDef?.name}
               </div>
 
               <div
@@ -1734,6 +1763,41 @@ export default function App() {
                     {cat}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            {/* Block Format Selector (Normal vs Parede) */}
+            <div className="px-5 pt-3 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium text-slate-400">Formato do bloco:</span>
+              <div
+                role="group"
+                aria-label="Formato do bloco"
+                className="inline-flex items-center gap-1 p-1 bg-slate-950/75 rounded-lg border border-white/10"
+              >
+                {(
+                  [
+                    { shape: BlockShape.FULL, label: 'Normal', activeClass: 'bg-emerald-400 text-slate-950 font-semibold' },
+                    { shape: BlockShape.WALL_CENTER, label: 'Parede (Centro)', activeClass: 'bg-amber-400 text-slate-950 font-semibold' },
+                    { shape: BlockShape.WALL_EDGE, label: 'Parede (Borda)', activeClass: 'bg-amber-400 text-slate-950 font-semibold' },
+                  ] as const
+                ).map((opt) => {
+                  const selected = sculptShape === opt.shape;
+                  return (
+                    <button
+                      key={opt.shape}
+                      type="button"
+                      onClick={() => {
+                        soundManager.playSelect();
+                        handleSelectSculptShape(opt.shape);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap ${
+                        selected ? opt.activeClass : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
