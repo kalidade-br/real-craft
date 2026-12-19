@@ -1492,6 +1492,22 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     isProcedural: true,
     tabletop: true,
   },
+  // =========================================================================
+  // GRADE DE FERRO C/ PORTÃO CENTRAL 1 BLOCO (2,85m — QUASE 3 BLOCOS)
+  // =========================================================================
+  {
+    id: 'grade_ferro_portao',
+    meshIndex: -1,
+    name: 'Grade de Ferro c/ Portão (2,85m)',
+    category: 'Decoração & Lazer',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.85, 2.16, 0.06],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'stone',
+    accentColor: '#1c2023',
+    isProcedural: true,
+  },
 ];
 
 export const FURNITURE_BY_ID: Record<string, FurnitureDefinition> = Object.fromEntries(

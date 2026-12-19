@@ -9,6 +9,7 @@ import {
   Vector3,
   VertexData,
 } from '@babylonjs/core';
+import { sonyAudioEngine } from './sonyAudioEngine';
 
 export const SONY_RACK_ID = 'rack_som_sony_conjunto';
 export const SONY_RACK_IDS = new Set<string>([SONY_RACK_ID]);
@@ -29,6 +30,7 @@ export interface SonyRackHandle {
     msg: string;
     sound: 'door' | 'drawer' | 'fabric' | 'clatter' | 'snap' | 'click';
     flag?: boolean;
+    openRemote?: boolean;
   };
   dispose: () => void;
 }
@@ -635,7 +637,7 @@ export function attachSonyRackParts(
   tray.isPickable = false;
 
   // --- 4. THREE MASSIVE BLACK SONY SPEAKERS + FAR-RIGHT MINI TOWER ON TOP! ---
-  const wooferNodes: Mesh[] = [];
+  const wooferNodes: Array<{ mesh: Mesh; baseZ: number }> = [];
   const buildSonySpeaker = (
     name: string,
     cx: number,
@@ -699,7 +701,7 @@ export function attachSonyRackParts(
     cone.rotation.y = Math.PI;
     cone.material = sonyConeMat;
     tagPickable(cone, uid, 'sony', 'Som SONY');
-    wooferNodes.push(cone);
+    wooferNodes.push({ mesh: cone, baseZ: d * 0.5 + 0.002 });
 
     return grp;
   };
@@ -850,18 +852,40 @@ export function attachSonyRackParts(
   purpleCloth.material = purpleClothMat;
   tagPickable(purpleCloth, uid, 'cloth', 'Paninho Roxo');
 
+  // --- Register jumping / vibrating clutter props driven by subwoofer bass! ---
+  const bounceProps: Array<{
+    node: TransformNode;
+    baseY: number;
+    baseRx: number;
+    baseRz: number;
+    bounce: number;
+    phase: number;
+  }> = [
+    { node: receipt, baseY: receipt.position.y, baseRx: receipt.rotation.x, baseRz: receipt.rotation.z, bounce: 0.055, phase: 0.2 },
+    { node: coil, baseY: coil.position.y, baseRx: coil.rotation.x, baseRz: coil.rotation.z, bounce: 0.032, phase: 1.1 },
+    { node: phoneCase, baseY: phoneCase.position.y, baseRx: phoneCase.rotation.x, baseRz: phoneCase.rotation.z, bounce: 0.044, phase: 0.7 },
+    { node: notebook, baseY: notebook.position.y, baseRx: notebook.rotation.x, baseRz: notebook.rotation.z, bounce: 0.036, phase: 1.8 },
+    { node: remote1, baseY: remote1.position.y, baseRx: remote1.rotation.x, baseRz: remote1.rotation.z, bounce: 0.058, phase: 2.3 },
+    { node: whitePack, baseY: whitePack.position.y, baseRx: whitePack.rotation.x, baseRz: whitePack.rotation.z, bounce: 0.068, phase: 0.4 },
+    { node: lighterBody, baseY: lighterBody.position.y, baseRx: lighterBody.rotation.x, baseRz: lighterBody.rotation.z, bounce: 0.078, phase: 1.5 },
+    { node: ashBase, baseY: ashBase.position.y, baseRx: ashBase.rotation.x, baseRz: ashBase.rotation.z, bounce: 0.052, phase: 2.9 },
+    { node: remote2, baseY: remote2.position.y, baseRx: remote2.rotation.x, baseRz: remote2.rotation.z, bounce: 0.050, phase: 0.9 },
+    { node: book, baseY: book.position.y, baseRx: book.rotation.x, baseRz: book.rotation.z, bounce: 0.024, phase: 1.4 },
+    { node: purpleCloth, baseY: purpleCloth.position.y, baseRx: purpleCloth.rotation.x, baseRz: purpleCloth.rotation.z, bounce: 0.032, phase: 2.6 },
+    { node: sneakerGroup, baseY: sneakerGroup.position.y, baseRx: 0, baseRz: 0, bounce: 0.022, phase: 0.6 },
+  ];
+
   // --- Animation State ---
   let openL = false;
   let openC = false;
   let openDR = false;
-  let soundOn = true; // Starts gently pulsing so the user sees the living audio set!
   let phoneLitTimer = 0;
 
   let animL = 0;
   let animC = 0;
   let animDR = 0;
-  let beatTime = 0;
   let wavePhase = 0;
+  let rattleClock = 0;
 
   return {
     update: (dt: number) => {
@@ -877,24 +901,52 @@ export function attachSonyRackParts(
       // Right wide drawer slides smoothly forward (+Z)
       drawerPivot.position.z = frontZ + animDR * 0.34;
 
-      // Subtle Sony speaker bass pulse & radiating wave ring when sound is ON
-      if (soundOn) {
-        beatTime += safeDt * 8.5;
-        const pulse = Math.pow(Math.max(0, Math.sin(beatTime)), 4);
-        const sc = 1 + pulse * 0.045;
-        for (const w of wooferNodes) {
-          w.scaling.set(sc, sc, 1);
-        }
-        wavePhase = (wavePhase + safeDt * 1.35) % 1;
-        const ws = 0.92 + wavePhase * 0.52;
+      const audio = sonyAudioEngine.getState();
+      const activePlay = audio.power && audio.playing && audio.volume > 0;
+      const pulse = activePlay ? audio.beatPulse : audio.power ? 0.05 : 0;
+      const drive = activePlay ? audio.rumbleDrive : 0;
+
+      // Real Sony woofer cone pumping excursion + scaling!
+      const sc = 1 + pulse * (0.045 + (audio.bass / 100) * 0.04);
+      const pumpZ = pulse * (0.008 + (audio.bass / 100) * 0.024);
+      for (const w of wooferNodes) {
+        w.mesh.scaling.set(sc, sc, 1);
+        w.mesh.position.z = w.baseZ + (activePlay ? pumpZ : 0);
+      }
+
+      // Dynamic bass shockwave ring radiating from the giant center subwoofer
+      if (activePlay) {
+        wavePhase = (wavePhase + safeDt * (1.2 + drive * 1.6)) % 1;
+        const ws = 0.92 + wavePhase * (0.48 + drive * 0.55);
         bassWave.scaling.set(ws, ws, ws);
-        bassWave.position.z = 0.2 + wavePhase * 0.14;
-        bassWaveMat.alpha = Math.sin(wavePhase * Math.PI) * 0.24;
-        ledMat.emissiveColor.set(0.18 + pulse * 0.2, 0.62 + pulse * 0.25, 0.98);
+        bassWave.position.z = 0.2 + wavePhase * (0.14 + drive * 0.16);
+        bassWaveMat.alpha = Math.sin(wavePhase * Math.PI) * Math.min(0.45, 0.12 + drive * 0.28);
+        ledMat.emissiveColor.set(0.18 + pulse * 0.35, 0.65 + pulse * 0.3, 1.0);
       } else {
-        for (const w of wooferNodes) w.scaling.set(1, 1, 1);
         bassWaveMat.alpha = 0;
-        ledMat.emissiveColor.set(0.04, 0.08, 0.12);
+        ledMat.emissiveColor.set(
+          audio.power ? 0.08 : 0.02,
+          audio.power ? 0.28 : 0.02,
+          audio.power ? 0.5 : 0.03
+        );
+      }
+
+      // Objects physically jump, bounce & rattle on top of the Sony speakers!
+      rattleClock += safeDt * 28;
+      for (const p of bounceProps) {
+        if (drive > 0.015) {
+          const jitter = Math.abs(Math.sin(rattleClock * 0.45 + p.phase));
+          const hop = drive * p.bounce * (0.45 + 0.55 * jitter);
+          const targetY = p.baseY + hop;
+          p.node.position.y += (targetY - p.node.position.y) * Math.min(1, safeDt * 22);
+          p.node.rotation.x = p.baseRx + Math.sin(rattleClock + p.phase) * drive * 0.09;
+          p.node.rotation.z = p.baseRz + Math.cos(rattleClock * 1.15 + p.phase) * drive * 0.09;
+        } else {
+          // Settle cleanly back to exact resting position with zero drift
+          p.node.position.y += (p.baseY - p.node.position.y) * Math.min(1, safeDt * 12);
+          p.node.rotation.x += (p.baseRx - p.node.rotation.x) * Math.min(1, safeDt * 12);
+          p.node.rotation.z += (p.baseRz - p.node.rotation.z) * Math.min(1, safeDt * 12);
+        }
       }
 
       // Phone screen brief glow timer
@@ -918,8 +970,13 @@ export function attachSonyRackParts(
           openDR = !openDR;
           return { msg: openDR ? 'Gaveta do rack aberta!' : 'Gaveta do rack fechada!', sound: 'drawer', flag: openDR };
         case 'sony':
-          soundOn = !soundOn;
-          return { msg: soundOn ? 'Som SONY LIGADO no grave!' : 'Som SONY DESLIGADO', sound: 'snap', flag: soundOn };
+        case 'remote':
+          return {
+            msg: 'Controle SONY AV SYSTEM aberto!',
+            sound: 'snap',
+            flag: true,
+            openRemote: true,
+          };
         case 'phone':
           phoneLitTimer = 2.6;
           return { msg: 'Celular rosa acendeu a tela!', sound: 'click' };
@@ -929,8 +986,6 @@ export function attachSonyRackParts(
           return { msg: 'Livro antigo apoiado na caixa de som!', sound: 'fabric' };
         case 'ashtray':
           return { msg: 'Cinzeiro de metal tilintou!', sound: 'clatter' };
-        case 'remote':
-          return { msg: 'Controle apontado para a Smart TV 75"!', sound: 'click' };
         case 'paper':
           return { msg: 'Recibo "rustalina" mexido!', sound: 'fabric' };
         case 'sneakers':

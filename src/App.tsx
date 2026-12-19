@@ -36,6 +36,8 @@ import { PaintBar, PAINT_PRESETS } from './components/PaintBar';
 import { NibSideMode, RotationMode, ShapeBar } from './components/ShapeBar';
 import { RokuRemoteControl } from './components/RokuRemoteControl';
 import { RokuTvScreen, RokuTvScreenHandle } from './components/RokuTvScreen';
+import { SonyAudioPlayer } from './components/SonyAudioPlayer';
+import { SonyRemoteControl } from './components/SonyRemoteControl';
 import { IphoneOverlay } from './components/IphoneOverlay';
 import { PcFocusHud } from './components/PcFocusHud';
 import { PcWindowsDesktop, PcWindowsDesktopHandle } from './components/PcWindowsDesktop';
@@ -248,6 +250,7 @@ export default function App() {
   const [flyMode, setFlyMode] = useState(false);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialPrefs.timeOfDay);
   const [muted, setMuted] = useState(initialPrefs.muted);
+  const [sonyRemoteOpen, setSonyRemoteOpen] = useState(false);
   const [modifiedCount, setModifiedCount] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -571,7 +574,14 @@ export default function App() {
         if (info?.focused) {
           setPhoneOpen(false);
           setInteractWithTv(false);
+          setSonyRemoteOpen(false);
         }
+      },
+      onSonyRemoteOpen: () => {
+        setPhoneOpen(false);
+        setInteractWithTv(false);
+        setSonyRemoteOpen(true);
+        if (document.pointerLockElement) document.exitPointerLock?.();
       },
     });
 
@@ -1447,6 +1457,9 @@ export default function App() {
             </div>
           )}
 
+          {/* Always-mounted Hidden Audio-Only YouTube Player for Sony AV Rack */}
+          <SonyAudioPlayer muted={muted} />
+
           {/* Right-Docked Realistic iPhone with Apple boot, YouTube, Safari Proxy & Emoji Keyboard */}
           {phoneOpen && !paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && (
             <IphoneOverlay
@@ -1658,6 +1671,18 @@ export default function App() {
             </div>
         </div>
       )}
+
+      {/* SONY AV SYSTEM Remote Control (mounted at root z-40 above mobile D-pad & hotbar) */}
+      {started &&
+        !contextLost &&
+        !phoneOpen &&
+        !paused &&
+        !catalogOpen &&
+        !furnitureCatalogOpen &&
+        !activeStation &&
+        !wiringPrompt &&
+        !youtubeOpen &&
+        sonyRemoteOpen && <SonyRemoteControl onClose={() => setSonyRemoteOpen(false)} />}
 
       {/* Block Catalog Modal (B / Tab / [...]) */}
       {catalogOpen && (

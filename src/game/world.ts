@@ -1076,16 +1076,27 @@ export class VoxelWorld {
       if (e === 'C') rects.push([0.76, T, 1, 0.63]);
       if (w === 'N') rects.push([0, T, 0.24, 1]);
       if (e === 'N') rects.push([0.76, T, 1, 1]);
+      // Seal corner when adjacent block along X holds a perpendicular far-edge wall (avoids 0.76m gap!)
+      const eastSt = this.getBlockState(wx + 1, wy, wz);
+      if (eastSt.id !== BlockId.AIR && eastSt.shape === BlockShape.WALL_EDGE && eastSt.rot === 3) {
+        rects.push([1.0, 0, 1 + C, T]);
+      }
+      const westSt = this.getBlockState(wx - 1, wy, wz);
+      if (westSt.id !== BlockId.AIR && westSt.shape === BlockShape.WALL_EDGE && westSt.rot === 1) {
+        rects.push([-C, 0, 0, T]);
+      }
       // Seal outer corner notch when corner voxel (wx±1, wz) is AIR and diagonal (wx±1, wz-1) has perpendicular wall
       if (
         this.getBlock(wx + 1, wy, wz) === BlockId.AIR &&
-        this.getNeighborXBand(wx + 1, wy, wz - 1) === 'W'
+        (this.getNeighborXBand(wx + 1, wy, wz - 1) === 'W' ||
+          this.getNeighborXBand(wx + 1, wy, wz - 1) === 'C')
       ) {
         rects.push([1.0, 0, 1 + T, T]);
       }
       if (
         this.getBlock(wx - 1, wy, wz) === BlockId.AIR &&
-        this.getNeighborXBand(wx - 1, wy, wz - 1) === 'E'
+        (this.getNeighborXBand(wx - 1, wy, wz - 1) === 'E' ||
+          this.getNeighborXBand(wx - 1, wy, wz - 1) === 'C')
       ) {
         rects.push([-T, 0, 0, T]);
       }
@@ -1099,16 +1110,27 @@ export class VoxelWorld {
       if (e === 'C') rects.push([0.76, 0.37, 1, C]);
       if (w === 'S') rects.push([0, 0, 0.24, C]);
       if (e === 'S') rects.push([0.76, 0, 1, C]);
+      // Seal corner when adjacent block along X holds a perpendicular far-edge wall
+      const eastSt = this.getBlockState(wx + 1, wy, wz);
+      if (eastSt.id !== BlockId.AIR && eastSt.shape === BlockShape.WALL_EDGE && eastSt.rot === 3) {
+        rects.push([1.0, C, 1 + C, 1]);
+      }
+      const westSt = this.getBlockState(wx - 1, wy, wz);
+      if (westSt.id !== BlockId.AIR && westSt.shape === BlockShape.WALL_EDGE && westSt.rot === 1) {
+        rects.push([-C, C, 0, 1]);
+      }
       // Seal outer corner notch when corner voxel (wx±1, wz) is AIR and diagonal (wx±1, wz+1) has perpendicular wall
       if (
         this.getBlock(wx + 1, wy, wz) === BlockId.AIR &&
-        this.getNeighborXBand(wx + 1, wy, wz + 1) === 'W'
+        (this.getNeighborXBand(wx + 1, wy, wz + 1) === 'W' ||
+          this.getNeighborXBand(wx + 1, wy, wz + 1) === 'C')
       ) {
         rects.push([1.0, C, 1 + T, 1]);
       }
       if (
         this.getBlock(wx - 1, wy, wz) === BlockId.AIR &&
-        this.getNeighborXBand(wx - 1, wy, wz + 1) === 'E'
+        (this.getNeighborXBand(wx - 1, wy, wz + 1) === 'E' ||
+          this.getNeighborXBand(wx - 1, wy, wz + 1) === 'C')
       ) {
         rects.push([-T, C, 0, 1]);
       }
@@ -1122,15 +1144,26 @@ export class VoxelWorld {
       if (n === 'C') rects.push([T, 0.76, 0.63, 1]);
       if (s === 'E') rects.push([T, 0, 1, 0.24]);
       if (n === 'E') rects.push([T, 0.76, 1, 1]);
+      // Seal corner when adjacent block along Z holds a perpendicular far-edge wall
+      const northSt = this.getBlockState(wx, wy, wz + 1);
+      if (northSt.id !== BlockId.AIR && northSt.shape === BlockShape.WALL_EDGE && northSt.rot === 2) {
+        rects.push([0, 1.0, T, 1 + C]);
+      }
+      const southSt = this.getBlockState(wx, wy, wz - 1);
+      if (southSt.id !== BlockId.AIR && southSt.shape === BlockShape.WALL_EDGE && southSt.rot === 0) {
+        rects.push([0, -C, T, 0]);
+      }
       if (
         this.getBlock(wx, wy, wz + 1) === BlockId.AIR &&
-        this.getNeighborZBand(wx + 1, wy, wz + 1) === 'S'
+        (this.getNeighborZBand(wx + 1, wy, wz + 1) === 'S' ||
+          this.getNeighborZBand(wx + 1, wy, wz + 1) === 'C')
       ) {
         rects.push([0, 1.0, T, 1 + T]);
       }
       if (
         this.getBlock(wx, wy, wz - 1) === BlockId.AIR &&
-        this.getNeighborZBand(wx + 1, wy, wz - 1) === 'N'
+        (this.getNeighborZBand(wx + 1, wy, wz - 1) === 'N' ||
+          this.getNeighborZBand(wx + 1, wy, wz - 1) === 'C')
       ) {
         rects.push([0, -T, T, 0]);
       }
@@ -1144,15 +1177,26 @@ export class VoxelWorld {
       if (n === 'C') rects.push([0.37, 0.76, C, 1]);
       if (s === 'W') rects.push([0, 0, C, 0.24]);
       if (n === 'W') rects.push([0, 0.76, C, 1]);
+      // Seal corner when adjacent block along Z holds a perpendicular far-edge wall
+      const northSt = this.getBlockState(wx, wy, wz + 1);
+      if (northSt.id !== BlockId.AIR && northSt.shape === BlockShape.WALL_EDGE && northSt.rot === 2) {
+        rects.push([C, 1.0, 1, 1 + C]);
+      }
+      const southSt = this.getBlockState(wx, wy, wz - 1);
+      if (southSt.id !== BlockId.AIR && southSt.shape === BlockShape.WALL_EDGE && southSt.rot === 0) {
+        rects.push([C, -C, 1, 0]);
+      }
       if (
         this.getBlock(wx, wy, wz + 1) === BlockId.AIR &&
-        this.getNeighborZBand(wx - 1, wy, wz + 1) === 'S'
+        (this.getNeighborZBand(wx - 1, wy, wz + 1) === 'S' ||
+          this.getNeighborZBand(wx - 1, wy, wz + 1) === 'C')
       ) {
         rects.push([C, 1.0, 1, 1 + T]);
       }
       if (
         this.getBlock(wx, wy, wz - 1) === BlockId.AIR &&
-        this.getNeighborZBand(wx - 1, wy, wz - 1) === 'N'
+        (this.getNeighborZBand(wx - 1, wy, wz - 1) === 'N' ||
+          this.getNeighborZBand(wx - 1, wy, wz - 1) === 'C')
       ) {
         rects.push([C, -T, 1, 0]);
       }
@@ -1708,17 +1752,17 @@ export class VoxelWorld {
       const clamped = Math.max(0, Math.min(1, v));
       const stops = [0, 0.24, 0.37, 0.5, 0.63, 0.76, 1.0];
       for (const s of stops) {
-        if (Math.abs(clamped - s) <= 0.055) return s;
+        if (Math.abs(clamped - s) <= 0.095) return s;
       }
       return snap3(clamped);
     };
     const snapAxisBand = (wx: number, wy: number, wz: number, axis: 'x' | 'z', a0: number, a1: number): [number, number] => {
       const span = a1 - a0;
       const mid = (a0 + a1) * 0.5;
-      if (span >= 0.12 && span <= 0.34) {
+      if (span >= 0.10 && span <= 0.38) {
         const neighborBands = this.getAlignedBandsAt(wx, wy, wz, axis);
         let bestBand: [number, number] | null = null;
-        let bestDist = 0.2;
+        let bestDist = 0.26;
         for (const nb of neighborBands) {
           const nMid = (nb[0] + nb[1]) * 0.5;
           const d = Math.abs(mid - nMid);

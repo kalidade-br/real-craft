@@ -222,6 +222,19 @@ import {
   TABLE_FAN_IDS,
   TableFanHandle,
 } from './tableFanSet';
+import {
+  attachIronGateParts,
+  buildIronGateCarcassMesh,
+  buildIronGateTemplateMesh,
+  computeIronGateCollisionBoxes,
+  IG_H,
+  IG_W,
+  IRON_GATE_ID,
+  IRON_GATE_IDS,
+  IronGateHandle,
+  renderIronGatePreviewDataUrl,
+} from './ironGateSet';
+import { sonyAudioEngine } from './sonyAudioEngine';
 import { AABB } from './shapes';
 
 export interface FurnitureTemplate {
@@ -275,6 +288,7 @@ interface ActiveFurnitureInstance {
   sonyRackRig?: SonyRackHandle;
   sunflowerVaseRig?: SunflowerVaseHandle;
   tableFanRig?: TableFanHandle;
+  ironGateRig?: IronGateHandle;
 }
 
 function linearToSrgbChannel(c: number): number {
@@ -530,6 +544,9 @@ export class FurnitureManager {
   private sonyRackCarcassMesh: Mesh | null = null;
   private sunflowerVaseCarcassMesh: Mesh | null = null;
   private tableFanCarcassMesh: Mesh | null = null;
+  private ironGateCarcassMesh: Mesh | null = null;
+  private bassShakeTime = 0;
+  private worldColliderQuery: ((wx: number, wy: number, wz: number) => AABB[]) | null = null;
   private onCornerEventCallback?: (msg: string) => void;
   private onReadyCallback?: (previews: Record<string, string>) => void;
 
@@ -1209,6 +1226,27 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (IRON_GATE_IDS.has(def.id)) {
+          const fullMesh = buildIronGateTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildIronGateCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.ironGateCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderIronGatePreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -1284,6 +1322,7 @@ export class FurnitureManager {
       inst.sonyRackRig?.dispose();
       inst.sunflowerVaseRig?.dispose();
       inst.tableFanRig?.dispose();
+      inst.ironGateRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -1379,6 +1418,7 @@ export class FurnitureManager {
     let sonyRackRig: SonyRackHandle | undefined;
     let sunflowerVaseRig: SunflowerVaseHandle | undefined;
     let tableFanRig: TableFanHandle | undefined;
+    let ironGateRig: IronGateHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -1643,6 +1683,22 @@ export class FurnitureManager {
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
       tableFanRig = attachTableFanParts(cloned, this.scene, item.uid);
       mesh = cloned;
+    } else if (IRON_GATE_IDS.has(item.furnitureId) && this.ironGateCarcassMesh) {
+      const cloned = this.ironGateCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      ironGateRig = attachIronGateParts(cloned, this.scene, item.uid);
+      if (this.worldColliderQuery) {
+        const snap = this.findIronGateWallSnap(item.x, item.y, item.z, item.yaw);
+        if (snap) {
+          ironGateRig.fitWalls(snap.leftExt, snap.rightExt, snap.topExt);
+        }
+      }
+      mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -1709,6 +1765,7 @@ export class FurnitureManager {
       sonyRackRig,
       sunflowerVaseRig,
       tableFanRig,
+      ironGateRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1968,6 +2025,15 @@ export class FurnitureManager {
     return inst.tableFanRig.interact(partKey);
   }
 
+  public interactIronGatePart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<IronGateHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.ironGateRig) return null;
+    return inst.ironGateRig.interact(partKey);
+  }
+
   public updateAnimations(dt: number): void {
     const speed = Math.min(1, dt * 8.5);
     for (const inst of this.instances.values()) {
@@ -2082,7 +2148,69 @@ export class FurnitureManager {
       inst.sonyRackRig?.update(dt);
       inst.sunflowerVaseRig?.update(dt);
       inst.tableFanRig?.update(dt);
+      inst.ironGateRig?.update(dt);
     }
+
+    // Physical bass vibration: make nearby light/medium furniture jump in sync with Sony subwoofer!
+    const audio = sonyAudioEngine.getState();
+    const drive = audio.power && audio.playing && audio.rumbleDrive > 0.015 ? audio.rumbleDrive : 0;
+    const rackInst = audio.activeRackUid ? this.instances.get(audio.activeRackUid) : null;
+    this.bassShakeTime += Math.min(0.05, Math.max(0, dt)) * 30;
+    for (const inst of this.instances.values()) {
+      if (inst.mesh instanceof InstancedMesh) continue;
+      const fid = inst.data.furnitureId;
+      // Skip the rack itself and large wall-mounted TV panels / heavy wardrobes / beds
+      if (
+        fid === SONY_RACK_ID ||
+        fid === 'tv_home_theater' ||
+        fid === 'tv_panel_ripado' ||
+        fid === 'tv_panel_marmore' ||
+        fid === 'guarda_roupa_tabaco_3b' ||
+        fid === 'cama_box_preta_4b' ||
+        fid === IRON_GATE_ID
+      ) {
+        continue;
+      }
+      if (drive > 0 && rackInst) {
+        const d = Math.hypot(
+          inst.data.x - rackInst.data.x,
+          inst.data.y - rackInst.data.y,
+          inst.data.z - rackInst.data.z
+        );
+        if (d < 5.2) {
+          const def = FURNITURE_BY_ID[fid];
+          const isLight = Boolean(def?.tabletop) || def?.category === 'Decoração & Lazer' || def?.rawSize[0] < 1.0;
+          const weight = isLight ? 1.0 : 0.45;
+          const atten = Math.max(0, 1 - d / 5.2);
+          const hop = drive * atten * weight * 0.055 * (0.45 + 0.55 * Math.abs(Math.sin(this.bassShakeTime * 0.4 + d * 2.1)));
+          inst.mesh.position.y = inst.data.y + hop;
+          continue;
+        }
+      }
+      // Cleanly settle back to exact base floor height
+      if (Math.abs(inst.mesh.position.y - inst.data.y) > 0.0004) {
+        inst.mesh.position.y += (inst.data.y - inst.mesh.position.y) * Math.min(1, dt * 14);
+        if (Math.abs(inst.mesh.position.y - inst.data.y) <= 0.0004) {
+          inst.mesh.position.y = inst.data.y;
+        }
+      }
+    }
+  }
+
+  public getNearestSonyRackPos(
+    wx: number,
+    wy: number,
+    wz: number
+  ): { uid: string; x: number; y: number; z: number; dist: number } | null {
+    let best: { uid: string; x: number; y: number; z: number; dist: number } | null = null;
+    for (const inst of this.instances.values()) {
+      if (inst.data.furnitureId !== SONY_RACK_ID) continue;
+      const dist = Math.hypot(wx - inst.data.x, wy - (inst.data.y + 0.78), wz - inst.data.z);
+      if (!best || dist < best.dist) {
+        best = { uid: inst.data.uid, x: inst.data.x, y: inst.data.y + 0.78, z: inst.data.z, dist };
+      }
+    }
+    return best;
   }
 
   public isPcPowered(uid: string): boolean {
@@ -2315,6 +2443,203 @@ export class FurnitureManager {
     else this.userPlaced.push({ ...inst.data });
     this.persist();
     return true;
+  }
+
+  /** Connects FurnitureManager to voxel wall colliders so iron gates snap & seal flush to blocks */
+  public setWorldColliderQuery(fn: (wx: number, wy: number, wz: number) => AABB[]): void {
+    this.worldColliderQuery = fn;
+    this.refreshAllIronGates();
+  }
+
+  /**
+   * Snaps the wrought-iron grille (grade_ferro_portao) cleanly into the exact wall plane
+   * (orthogonal 0/90/180/270° yaw), centers inside openings when both side walls exist,
+   * and measures exact side/top extensions so zero gap or clipping occurs!
+   */
+  public findIronGateWallSnap(
+    wx: number,
+    wy: number,
+    wz: number,
+    rawYaw: number
+  ): { x: number; y: number; z: number; yaw: number; leftExt: number; rightExt: number; topExt: number; snapped: boolean } | null {
+    const query = this.worldColliderQuery;
+    const step = Math.PI * 0.5;
+    const orthoYaw = Math.round(rawYaw / step) * step;
+    const cos = Math.round(Math.cos(orthoYaw));
+    const sin = Math.round(Math.sin(orthoYaw));
+    // Local +X direction in world (matches Babylon rotation.y)
+    const dirX = cos;
+    const dirZ = -sin;
+    // Gate depth normal direction in world
+    const normX = sin;
+    const normZ = cos;
+
+    if (!query) {
+      return { x: wx, y: wy, z: wz, yaw: orthoYaw, leftExt: 0, rightExt: 0, topExt: 0, snapped: false };
+    }
+
+    const sampleYLevels = [wy + 0.45, wy + 1.05, wy + 1.55];
+    let gateX = wx;
+    let gateZ = wz;
+    let snapped = false;
+
+    const projectAlong = (px: number, pz: number) => (px - gateX) * dirX + (pz - gateZ) * dirZ;
+    const projectDepth = (px: number, pz: number) => (px - gateX) * normX + (pz - gateZ) * normZ;
+
+    // 1. Collect solid wall colliders near the gate's plane and align depth flush to nearest wall centerline
+    let bestDepthShift: number | null = null;
+    let bestDepthScore = 0.58;
+    const baseCellX = Math.floor(wx);
+    const baseCellZ = Math.floor(wz);
+    for (let u = -2; u <= 2; u++) {
+      for (let d = -1; d <= 1; d++) {
+        const cx = baseCellX + u * dirX + d * normX;
+        const cz = baseCellZ + u * dirZ + d * normZ;
+        for (const sy of sampleYLevels) {
+          const cols = query(cx, Math.floor(sy), cz);
+          for (const b of cols) {
+            if (b.maxY < wy + 0.35 || b.minY > wy + 1.75) continue;
+            const dMin = Math.min(projectDepth(b.minX, b.minZ), projectDepth(b.maxX, b.maxZ));
+            const dMax = Math.max(projectDepth(b.minX, b.minZ), projectDepth(b.maxX, b.maxZ));
+            const dSpan = dMax - dMin;
+            if (dSpan < 0.08) continue;
+            const dMid = (dMin + dMax) * 0.5;
+            const dist = Math.abs(dMid);
+            if (dist < 0.58 && dMin <= 0.52 && dMax >= -0.52) {
+              // Prefer aligning with thin walls (WALL_EDGE / WALL_CENTER) over thick full blocks
+              const weightedScore = dSpan <= 0.36 ? dist : dist + 0.14;
+              if (bestDepthShift === null || weightedScore < bestDepthScore) {
+                bestDepthScore = weightedScore;
+                bestDepthShift = dMid;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (bestDepthShift !== null && Math.abs(bestDepthShift) <= 0.52) {
+      gateX += normX * bestDepthShift;
+      gateZ += normZ * bestDepthShift;
+      snapped = true;
+    }
+
+    // 2. Scan left (-u) and right (+u) for exact inner faces of walls crossing the gate plane
+    let leftFace: number | null = null;
+    let rightFace: number | null = null;
+    const scanHalfD = 0.22;
+    const minCellX = Math.floor(gateX - 2.6);
+    const maxCellX = Math.floor(gateX + 2.6);
+    const minCellZ = Math.floor(gateZ - 2.6);
+    const maxCellZ = Math.floor(gateZ + 2.6);
+
+    for (let cx = minCellX; cx <= maxCellX; cx++) {
+      for (let cz = minCellZ; cz <= maxCellZ; cz++) {
+        for (const sy of sampleYLevels) {
+          const cols = query(cx, Math.floor(sy), cz);
+          for (const b of cols) {
+            if (b.maxY < wy + 0.35 || b.minY > wy + 1.85) continue;
+            const dMin = Math.min(projectDepth(b.minX, b.minZ), projectDepth(b.maxX, b.maxZ));
+            const dMax = Math.max(projectDepth(b.minX, b.minZ), projectDepth(b.maxX, b.maxZ));
+            if (dMax < -scanHalfD || dMin > scanHalfD) continue;
+            const uMin = Math.min(projectAlong(b.minX, b.minZ), projectAlong(b.maxX, b.maxZ));
+            const uMax = Math.max(projectAlong(b.minX, b.minZ), projectAlong(b.maxX, b.maxZ));
+            if (uMax <= -0.35 && uMax >= -2.35) {
+              if (leftFace === null || uMax > leftFace) leftFace = uMax;
+            }
+            if (uMin >= 0.35 && uMin <= 2.35) {
+              if (rightFace === null || uMin < rightFace) rightFace = uMin;
+            }
+          }
+        }
+      }
+    }
+
+    let leftExt = 0;
+    let rightExt = 0;
+    if (leftFace !== null && rightFace !== null) {
+      const openingW = rightFace - leftFace;
+      if (openingW >= 1.50 && openingW <= 4.45) {
+        const uMid = (leftFace + rightFace) * 0.5;
+        gateX += dirX * uMid;
+        gateZ += dirZ * uMid;
+        const extEach = openingW * 0.5 - IG_W * 0.5;
+        leftExt = Math.max(-0.48, Math.min(0.85, extEach));
+        rightExt = Math.max(-0.48, Math.min(0.85, extEach));
+        snapped = true;
+      }
+    } else if (leftFace !== null) {
+      const dist = Math.abs(leftFace);
+      if (dist >= 1.0 && dist <= 2.25) {
+        leftExt = Math.max(-0.48, Math.min(0.85, dist - IG_W * 0.5));
+        snapped = true;
+      }
+    } else if (rightFace !== null) {
+      const dist = Math.abs(rightFace);
+      if (dist >= 1.0 && dist <= 2.25) {
+        rightExt = Math.max(-0.48, Math.min(0.85, dist - IG_W * 0.5));
+        snapped = true;
+      }
+    }
+
+    // 3. Scan directly above gate (IG_H .. IG_H + 0.92) for a lintel / ceiling to seal top gap
+    let topExt = 0;
+    let lowestLintelY: number | null = null;
+    for (const uOff of [-0.7, 0, 0.7]) {
+      const tx = Math.floor(gateX + dirX * uOff);
+      const tz = Math.floor(gateZ + dirZ * uOff);
+      for (let cy = Math.floor(wy + IG_H); cy <= Math.floor(wy + IG_H + 0.95); cy++) {
+        const cols = query(tx, cy, tz);
+        for (const b of cols) {
+          if (b.minY >= wy + IG_H - 0.03 && b.minY <= wy + IG_H + 0.95) {
+            if (lowestLintelY === null || b.minY < lowestLintelY) {
+              lowestLintelY = b.minY;
+            }
+          }
+        }
+      }
+    }
+    if (lowestLintelY !== null) {
+      topExt = Math.max(0, Math.min(0.95, lowestLintelY - (wy + IG_H)));
+    }
+
+    return { x: gateX, y: wy, z: gateZ, yaw: orthoYaw, leftExt, rightExt, topExt, snapped };
+  }
+
+  public refreshIronGate(uid: string): void {
+    const inst = this.instances.get(uid);
+    if (!inst?.ironGateRig || !this.worldColliderQuery) return;
+    const snap = this.findIronGateWallSnap(inst.data.x, inst.data.y, inst.data.z, inst.data.yaw);
+    if (snap) {
+      inst.ironGateRig.fitWalls(snap.leftExt, snap.rightExt, snap.topExt);
+    }
+  }
+
+  public refreshIronGatesNear(bx: number, by: number, bz: number): void {
+    if (!this.worldColliderQuery) return;
+    for (const inst of this.instances.values()) {
+      if (!inst.ironGateRig) continue;
+      if (
+        Math.abs(inst.data.x - (bx + 0.5)) <= 3.4 &&
+        Math.abs(inst.data.y - by) <= 3.4 &&
+        Math.abs(inst.data.z - (bz + 0.5)) <= 3.4
+      ) {
+        const snap = this.findIronGateWallSnap(inst.data.x, inst.data.y, inst.data.z, inst.data.yaw);
+        if (snap) {
+          inst.ironGateRig.fitWalls(snap.leftExt, snap.rightExt, snap.topExt);
+        }
+      }
+    }
+  }
+
+  public refreshAllIronGates(): void {
+    if (!this.worldColliderQuery) return;
+    for (const inst of this.instances.values()) {
+      if (!inst.ironGateRig) continue;
+      const snap = this.findIronGateWallSnap(inst.data.x, inst.data.y, inst.data.z, inst.data.yaw);
+      if (snap) {
+        inst.ironGateRig.fitWalls(snap.leftExt, snap.rightExt, snap.topExt);
+      }
+    }
   }
 
   public getMediaState(uid: string): MediaInstanceState | null {
@@ -2787,6 +3112,7 @@ export class FurnitureManager {
     inst.sonyRackRig?.dispose();
     inst.sunflowerVaseRig?.dispose();
     inst.tableFanRig?.dispose();
+    inst.ironGateRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -2821,6 +3147,17 @@ export class FurnitureManager {
     );
     if (tpl.def.hasScreen || tpl.def.hasLed) {
       this.applyMediaVisuals(inst);
+    }
+    if (inst.ironGateRig && this.worldColliderQuery) {
+      const snap = this.findIronGateWallSnap(inst.data.x, inst.data.y, inst.data.z, nextYaw);
+      if (snap) {
+        inst.data.x = snap.x;
+        inst.data.z = snap.z;
+        inst.data.yaw = snap.yaw;
+        inst.mesh.position.set(snap.x, inst.data.y, snap.z);
+        inst.mesh.rotation.y = snap.yaw;
+        inst.ironGateRig.fitWalls(snap.leftExt, snap.rightExt, snap.topExt);
+      }
     }
 
     const existingIdx = this.userPlaced.findIndex((p) => p.uid === uid);
@@ -2887,29 +3224,46 @@ export class FurnitureManager {
     if (!this.loaded) return [];
     const out: AABB[] = [];
     for (const inst of this.instances.values()) {
-      const b = inst.worldBox;
-      // Slight horizontal margin (0.04m) keeps interior aisles and doorways comfortable
-      const pad = 0.04;
-      const bMinX = b.minX + pad < b.maxX - pad ? b.minX + pad : b.minX;
-      const bMaxX = b.minX + pad < b.maxX - pad ? b.maxX - pad : b.maxX;
-      const bMinZ = b.minZ + pad < b.maxZ - pad ? b.minZ + pad : b.minZ;
-      const bMaxZ = b.minZ + pad < b.maxZ - pad ? b.maxZ - pad : b.maxZ;
-      if (
-        bMaxX > minX &&
-        bMinX < maxX &&
-        b.maxY > minY &&
-        b.minY < maxY &&
-        bMaxZ > minZ &&
-        bMinZ < maxZ
-      ) {
-        out.push({
-          minX: bMinX,
-          minY: b.minY,
-          minZ: bMinZ,
-          maxX: bMaxX,
-          maxY: b.maxY,
-          maxZ: bMaxZ,
-        });
+      const candidateBoxes = inst.ironGateRig
+        ? (() => {
+            const ex = inst.ironGateRig.getExtensions();
+            return computeIronGateCollisionBoxes(
+              inst.data.x,
+              inst.data.y,
+              inst.data.z,
+              inst.data.yaw,
+              inst.ironGateRig.isOpen(),
+              inst.worldBox,
+              ex.leftExt,
+              ex.rightExt,
+              ex.topExt
+            );
+          })()
+        : [inst.worldBox];
+      for (const b of candidateBoxes) {
+        // Slight horizontal margin (0.04m) keeps interior aisles and doorways comfortable
+        const pad = inst.ironGateRig ? 0.01 : 0.04;
+        const bMinX = b.minX + pad < b.maxX - pad ? b.minX + pad : b.minX;
+        const bMaxX = b.minX + pad < b.maxX - pad ? b.maxX - pad : b.maxX;
+        const bMinZ = b.minZ + pad < b.maxZ - pad ? b.minZ + pad : b.minZ;
+        const bMaxZ = b.minZ + pad < b.maxZ - pad ? b.maxZ - pad : b.maxZ;
+        if (
+          bMaxX > minX &&
+          bMinX < maxX &&
+          b.maxY > minY &&
+          b.minY < maxY &&
+          bMaxZ > minZ &&
+          bMinZ < maxZ
+        ) {
+          out.push({
+            minX: bMinX,
+            minY: b.minY,
+            minZ: bMinZ,
+            maxX: bMaxX,
+            maxY: b.maxY,
+            maxZ: bMaxZ,
+          });
+        }
       }
     }
     return out;
@@ -3009,6 +3363,8 @@ export class FurnitureManager {
     this.sunflowerVaseCarcassMesh = null;
     this.tableFanCarcassMesh?.dispose();
     this.tableFanCarcassMesh = null;
+    this.ironGateCarcassMesh?.dispose();
+    this.ironGateCarcassMesh = null;
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();

@@ -46,8 +46,10 @@ import { DOUBLE_BOX_BED_ID } from './doubleBoxBedSet';
 import { DARK_WARDROBE_IDS } from './darkWardrobeSet';
 import { PEDESTAL_FAN_IDS } from './pedestalFanSet';
 import { SONY_RACK_ID, SONY_RACK_IDS } from './sonyRackSet';
+import { sonyAudioEngine } from './sonyAudioEngine';
 import { SUNFLOWER_VASE_IDS } from './sunflowerVaseSet';
 import { TABLE_FAN_IDS } from './tableFanSet';
+import { IRON_GATE_ID, IRON_GATE_IDS } from './ironGateSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
   AABB,
@@ -146,6 +148,7 @@ export interface EngineCallbacks {
   onTvZoomChange?: (zoomLevel: 0 | 1 | 2) => void;
   onOpenPc?: (uid: string, bootFresh: boolean) => void;
   onPcStateChange?: (info: { uid: string; focused: boolean; bootFresh: boolean; zoom: 0 | 1 | 2 } | null) => void;
+  onSonyRemoteOpen?: () => void;
 }
 
 type CombinedTarget =
@@ -242,6 +245,7 @@ export class VoxelEngine {
   private started = false;
   private pointerLocked = false;
   private modalOpen = false;
+  private pendingBassShakeAmp = 0;
   private selectedBlock: BlockIdType = BlockId.PLANKS;
   private activeSlot = 0;
   private sculptShape: BlockShapeType = BlockShape.FULL;
@@ -591,6 +595,9 @@ export class VoxelEngine {
       soundManager.playMicrowaveDing();
       this.callbacks.onToast?.(msg);
     });
+    this.furnitureManager.setWorldColliderQuery((bx, by, bz) =>
+      this.world.getBlockColliders(bx, by, bz)
+    );
     void this.furnitureManager.loadAsync();
     this.venezianaManager = new VenezianaWindowManager(this.scene);
     this.venezianaManager.sync(this.world.getVenezianaWindowStates());
@@ -841,6 +848,7 @@ export class VoxelEngine {
     const count = this.world.alignAllFillPieces();
     if (count > 0) {
       this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
+      this.furnitureManager.refreshAllIronGates();
     }
     return count;
   }
@@ -1778,6 +1786,14 @@ export class VoxelEngine {
         pz = snap.z;
         placeYaw = snap.yaw;
       }
+    } else if (this.heldFurnitureId === IRON_GATE_ID) {
+      const snap = this.furnitureManager.findIronGateWallSnap(px, py, pz, placeYaw);
+      if (snap) {
+        px = snap.x;
+        py = snap.y;
+        pz = snap.z;
+        placeYaw = snap.yaw;
+      }
     }
 
     const box = this.furnitureManager.getPlacementBox(
@@ -2681,6 +2697,10 @@ export class VoxelEngine {
         else if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
         else soundManager.playSelect();
         this.callbacks.onToast?.(res.msg);
+        if (res.openRemote) {
+          sonyAudioEngine.setActiveRack(hit.uid);
+          this.callbacks.onSonyRemoteOpen?.();
+        }
       }
     } else if (SUNFLOWER_VASE_IDS.has(def.id)) {
       const res = this.furnitureManager.interactSunflowerVasePart(hit.uid, hit.partKey);
@@ -2693,6 +2713,14 @@ export class VoxelEngine {
       const res = this.furnitureManager.interactTableFanPart(hit.uid, hit.partKey);
       if (res) {
         if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (IRON_GATE_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactIronGatePart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'door') soundManager.playDoor(Boolean(res.flag));
+        else if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
         else soundManager.playSelect();
         this.callbacks.onToast?.(res.msg);
       }
@@ -2771,6 +2799,17 @@ export class VoxelEngine {
           if (snap) {
             this.furnitureManager.liftPairedTvPanel(snap.tvUid, placement.y);
             pairedMsg = ' · Encaixado com Painel Ripado + TV 75"!';
+          }
+        } else if (this.heldFurnitureId === IRON_GATE_ID) {
+          this.furnitureManager.refreshIronGate(placed.uid);
+          const snap = this.furnitureManager.findIronGateWallSnap(
+            placement.x,
+            placement.y,
+            placement.z,
+            placement.yaw
+          );
+          if (snap?.snapped) {
+            pairedMsg = ' · Conectada às paredes sem espaço!';
           }
         }
         this.captureFurnitureAfter();
@@ -3342,6 +3381,7 @@ export class VoxelEngine {
     const venMeta = isVen3 ? unpackMeta(this.world.getBlockMeta(bx, by, bz)) : null;
 
     if (this.world.setBlockAndUpdate(bx, by, bz, BlockId.AIR)) {
+      this.furnitureManager.refreshIronGatesNear(bx, by, bz);
       if (isDoor && doorMeta) {
         const partnerY = doorMeta.topHalf ? by - 1 : by + 1;
         if (this.world.getBlock(bx, partnerY, bz) === blockId) {
@@ -4521,6 +4561,7 @@ export class VoxelEngine {
     }
 
     if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, metaVal)) {
+      this.furnitureManager.refreshIronGatesNear(tx, ty, tz);
       this.swingTimer = 1.0;
       soundManager.playPlace(this.selectedBlock);
       this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
@@ -5091,6 +5132,38 @@ export class VoxelEngine {
     this.furnitureManager.updateAnimations(dt);
     this.venezianaManager.update(dt);
 
+    // Live spatial audio + wall muffling + subtle camera sub-bass micro-shake for Sony AV rack!
+    const nearestRack = this.furnitureManager.getNearestSonyRackPos(
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z
+    );
+    if (nearestRack) {
+      sonyAudioEngine.setActiveRack(nearestRack.uid);
+      const st = sonyAudioEngine.getState();
+      const rackPt = new Vector3(nearestRack.x, nearestRack.y, nearestRack.z);
+      const occluded = this.isScreenPointOccluded(this.camera.position, rackPt);
+      let effVol = 0;
+      if (!soundManager.isMuted() && st.power && nearestRack.dist < 26) {
+        const distNorm = Math.max(0, Math.min(1, (nearestRack.dist - 2.2) / 23.8));
+        const distFactor = nearestRack.dist <= 2.2 ? 1 : Math.pow(1 - distNorm, 1.75);
+        const wallFactor = occluded ? 0.34 : 1;
+        effVol = Math.max(0, Math.min(100, Math.round(st.volume * distFactor * wallFactor)));
+      }
+      sonyAudioEngine.updateSpatialAudio(effVol, occluded, dt);
+      // Calculate subtle physical chest-thumping camera shake when standing close at high bass
+      if (this.started && st.power && st.playing && st.rumbleDrive > 0.35 && nearestRack.dist < 6.0) {
+        const near = Math.max(0, 1 - nearestRack.dist / 6.0);
+        this.pendingBassShakeAmp = (st.rumbleDrive - 0.35) * near * 0.014;
+      } else {
+        this.pendingBassShakeAmp = 0;
+      }
+    } else {
+      sonyAudioEngine.setActiveRack(null);
+      sonyAudioEngine.updateSpatialAudio(0, false, dt);
+      this.pendingBassShakeAmp = 0;
+    }
+
     if (!this.started) {
       // Gentle scenic orbit camera around current position on start screen
       this.orbitAngle += dt * 0.14;
@@ -5107,6 +5180,10 @@ export class VoxelEngine {
     }
 
     this.updatePlayer(dt);
+    if (this.pendingBassShakeAmp > 0.0002) {
+      this.camera.position.x += (Math.random() - 0.5) * this.pendingBassShakeAmp;
+      this.camera.position.y += (Math.random() - 0.5) * this.pendingBassShakeAmp;
+    }
     this.updateTvScreenProjection();
     this.updatePcScreenProjection();
     this.grassMat.setVector3('cameraPos', this.camera.position);
