@@ -1234,6 +1234,22 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     accentColor: '#94a3b8',
     isProcedural: true,
   },
+  // =========================================================================
+  // PIA COMPLETA DE COZINHA (5 BLOCOS) C/ PANELEIRO, TORNEIRA & LAVA-LOUÇA
+  // =========================================================================
+  {
+    id: 'pia_cozinha_5_blocos',
+    meshIndex: -1,
+    name: 'Pia + Paneleiro Completo (5 blocos)',
+    category: 'Cozinha & Banho',
+    rawCtr: [0, 0, 0],
+    rawSize: [5.0, 2.38, 0.72],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'water',
+    accentColor: '#6b4226',
+    isProcedural: true,
+  },
 ];
 
 export const FURNITURE_BY_ID: Record<string, FurnitureDefinition> = Object.fromEntries(

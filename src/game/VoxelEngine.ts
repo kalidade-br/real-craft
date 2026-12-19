@@ -35,6 +35,7 @@ import { NOTE_NAMES } from './interactions';
 import { LAUNDRY_CORNER_IDS } from './laundryCornerSet';
 import { MICROWAVE_CORNER_IDS } from './microwaveCornerSet';
 import { GRANITE_FRUTEIRA_IDS } from './graniteFruteiraSet';
+import { KITCHEN_SINK_5_IDS } from './kitchenSinkSet';
 import { PARROT_CAGE_IDS } from './parrotCageSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
@@ -2561,6 +2562,16 @@ export class VoxelEngine {
         else if (res.sound === 'drawer') soundManager.playFabricSway();
         else if (res.sound === 'bottle') soundManager.playHollowBottle();
         else if (res.sound === 'snap') soundManager.playPlasticSnap(true);
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (KITCHEN_SINK_5_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactKitchenSinkPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'faucet') soundManager.playSinkFaucet(Boolean(res.flag));
+        else if (res.sound === 'clatter') soundManager.playDishClatter();
+        else if (res.sound === 'wash') soundManager.playDishWash();
+        else if (res.sound === 'door') soundManager.playDoor(Boolean(res.flag));
         else soundManager.playSelect();
         this.callbacks.onToast?.(res.msg);
       }

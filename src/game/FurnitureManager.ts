@@ -109,6 +109,14 @@ import {
   GraniteFruteiraHandle,
   renderGraniteFruteiraPreviewDataUrl,
 } from './graniteFruteiraSet';
+import {
+  attachKitchenSinkParts,
+  buildKitchenSinkCarcassMesh,
+  buildKitchenSinkTemplateMesh,
+  KITCHEN_SINK_5_IDS,
+  KitchenSinkHandle,
+  renderKitchenSinkPreviewDataUrl,
+} from './kitchenSinkSet';
 import { AABB } from './shapes';
 
 export interface FurnitureTemplate {
@@ -150,6 +158,7 @@ interface ActiveFurnitureInstance {
   laundryRig?: LaundryCornerHandle;
   parrotRig?: ParrotCageHandle;
   fruteiraRig?: GraniteFruteiraHandle;
+  kitchenSinkRig?: KitchenSinkHandle;
 }
 
 function linearToSrgbChannel(c: number): number {
@@ -391,6 +400,7 @@ export class FurnitureManager {
   private laundryCarcassMeshes = new Map<string, Mesh>();
   private parrotCarcassMesh: Mesh | null = null;
   private fruteiraCarcassMesh: Mesh | null = null;
+  private kitchenSinkCarcassMesh: Mesh | null = null;
   private onCornerEventCallback?: (msg: string) => void;
   private onReadyCallback?: (previews: Record<string, string>) => void;
 
@@ -800,6 +810,27 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (KITCHEN_SINK_5_IDS.has(def.id)) {
+          const fullMesh = buildKitchenSinkTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildKitchenSinkCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.kitchenSinkCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderKitchenSinkPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -863,6 +894,7 @@ export class FurnitureManager {
       inst.laundryRig?.dispose();
       inst.parrotRig?.dispose();
       inst.fruteiraRig?.dispose();
+      inst.kitchenSinkRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -946,6 +978,7 @@ export class FurnitureManager {
     let laundryRig: LaundryCornerHandle | undefined;
     let parrotRig: ParrotCageHandle | undefined;
     let fruteiraRig: GraniteFruteiraHandle | undefined;
+    let kitchenSinkRig: KitchenSinkHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -1069,6 +1102,17 @@ export class FurnitureManager {
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
       fruteiraRig = attachGraniteFruteiraParts(cloned, this.scene, this.material, item.uid);
       mesh = cloned;
+    } else if (KITCHEN_SINK_5_IDS.has(item.furnitureId)) {
+      if (!this.kitchenSinkCarcassMesh) return null;
+      const cloned = this.kitchenSinkCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      kitchenSinkRig = attachKitchenSinkParts(cloned, this.scene, this.material, item.uid);
+      mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -1123,6 +1167,7 @@ export class FurnitureManager {
       laundryRig,
       parrotRig,
       fruteiraRig,
+      kitchenSinkRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1279,6 +1324,15 @@ export class FurnitureManager {
     return inst.fruteiraRig.interact(partKey);
   }
 
+  public interactKitchenSinkPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<KitchenSinkHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.kitchenSinkRig) return null;
+    return inst.kitchenSinkRig.interact(partKey);
+  }
+
   public updateAnimations(dt: number): void {
     const speed = Math.min(1, dt * 8.5);
     for (const inst of this.instances.values()) {
@@ -1381,6 +1435,7 @@ export class FurnitureManager {
       inst.laundryRig?.update(dt);
       inst.parrotRig?.update(dt);
       inst.fruteiraRig?.update(dt);
+      inst.kitchenSinkRig?.update(dt);
     }
   }
 
@@ -1962,6 +2017,7 @@ export class FurnitureManager {
     inst.laundryRig?.dispose();
     inst.parrotRig?.dispose();
     inst.fruteiraRig?.dispose();
+    inst.kitchenSinkRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -2156,6 +2212,8 @@ export class FurnitureManager {
     this.parrotCarcassMesh = null;
     this.fruteiraCarcassMesh?.dispose();
     this.fruteiraCarcassMesh = null;
+    this.kitchenSinkCarcassMesh?.dispose();
+    this.kitchenSinkCarcassMesh = null;
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();

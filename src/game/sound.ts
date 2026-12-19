@@ -482,6 +482,40 @@ class SoundManager {
       this.playTone(460, 280, 0.055, 'sine', 0.045);
     }, 55);
   }
+
+  public playSinkFaucet(on: boolean): void {
+    if (on) {
+      this.playTone(420, 680, 0.07, 'triangle', 0.06);
+      window.setTimeout(() => {
+        this.playFilteredNoise(0.45, 2200, 1200, 0.09, 'bandpass');
+      }, 45);
+    } else {
+      this.playTone(580, 290, 0.07, 'triangle', 0.06);
+      this.playFilteredNoise(0.14, 1500, 700, 0.045, 'bandpass');
+    }
+  }
+
+  public playDishClatter(): void {
+    // Crisp ceramic plate clink
+    this.playTone(2350, 1780, 0.06, 'sine', 0.065);
+    window.setTimeout(() => {
+      this.playTone(2920, 2140, 0.05, 'triangle', 0.045);
+    }, 45);
+  }
+
+  public playDishWash(): void {
+    // Bubbly water scrub + sparkly clean chime
+    this.playFilteredNoise(0.28, 2800, 1100, 0.095, 'bandpass');
+    window.setTimeout(() => {
+      this.playFilteredNoise(0.24, 3400, 1400, 0.08, 'highpass');
+    }, 110);
+    window.setTimeout(() => {
+      this.playTone(880, 1175, 0.14, 'sine', 0.075);
+    }, 180);
+    window.setTimeout(() => {
+      this.playTone(1318, 1760, 0.18, 'sine', 0.08);
+    }, 280);
+  }
 }
 
 export const soundManager = new SoundManager();
