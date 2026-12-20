@@ -724,6 +724,32 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     isProcedural: true,
   },
   // =========================================================================
+  // CAMA BOX CASAL CAPITONÊ BRANCA (4 BLOCOS · TEXTURA BÁSICA · 2 LUGARES)
+  // =========================================================================
+  {
+    id: 'cama_box_capitone_branca',
+    meshIndex: -1,
+    name: 'Cama Box Casal Capitonê (Branca)',
+    category: 'Quartos',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.02, 1.16, 2.02],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    seat: {
+      kind: 'lie',
+      eyeOffsetY: 0.92,
+      forwardOffset: 0.12,
+      label: 'Deitado na cama box capitonê',
+      spots: [
+        { x: -0.48, z: 0.1 },
+        { x: 0.48, z: 0.1 },
+      ],
+    },
+    accentColor: '#e3dcd3',
+    isProcedural: true,
+  },
+  // =========================================================================
   // GUARDA-ROUPA TABACO (3 PORTAS, 1 GAVETA PEQUENA + 1 GRANDE)
   // =========================================================================
   {
@@ -872,6 +898,124 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     isProcedural: true,
     wallMountable: true,
   },
+  // =========================================================================
+  // BANHEIRO REAL COMPLETO (TODOS OS ITENS SEPARADOS!)
+  // =========================================================================
+  {
+    id: 'privada_branca_banheiro',
+    meshIndex: -1,
+    name: 'Privada Branca c/ Caixa Acoplada',
+    category: 'Cozinha & Banho',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.42, 0.84, 0.62],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'water',
+    seat: {
+      kind: 'toilet',
+      eyeOffsetY: 1.06,
+      forwardOffset: 0.14,
+      label: 'Usar a Privada',
+    },
+    accentColor: '#f8fafc',
+    isProcedural: true,
+  },
+  {
+    id: 'pia_marmore_preto_inox',
+    meshIndex: -1,
+    name: 'Pia Mármore Preto c/ Cuba Inox',
+    category: 'Cozinha & Banho',
+    rawCtr: [0, 0, 0],
+    rawSize: [1.0, 0.82, 0.48],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'water',
+    accentColor: '#181c22',
+    isProcedural: true,
+    wallMountable: true,
+  },
+  {
+    id: 'lixeira_banheiro_cinza',
+    meshIndex: -1,
+    name: 'Lixeira Banheiro Cinza (Saco Azul)',
+    category: 'Cozinha & Banho',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.3, 0.34, 0.3],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'stone',
+    accentColor: '#2563eb',
+    isProcedural: true,
+  },
+  {
+    id: 'suporte_papel_higienico',
+    meshIndex: -1,
+    name: 'Suporte Papel Higiênico (Parede)',
+    category: 'Cozinha & Banho',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.16, 0.24, 0.16],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#e2e8f0',
+    isProcedural: true,
+    wallMountable: true,
+  },
+  {
+    id: 'escova_sanitaria_verde',
+    meshIndex: -1,
+    name: 'Escova Sanitária Azul-Claro',
+    category: 'Cozinha & Banho',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.15, 0.44, 0.15],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'stone',
+    accentColor: '#99c2c6',
+    isProcedural: true,
+  },
+  {
+    id: 'kit_shampoo_verde_banho',
+    meshIndex: -1,
+    name: 'Shampoos Verde-Água (2 Frascos)',
+    category: 'Cozinha & Banho',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.24, 0.28, 0.09],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'stone',
+    accentColor: '#7dd3b0',
+    isProcedural: true,
+    tabletop: true,
+  },
+  {
+    id: 'kit_shampoo_roxo_banho',
+    meshIndex: -1,
+    name: 'Kit Shampoos Roxos (3 Frascos)',
+    category: 'Cozinha & Banho',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.28, 0.26, 0.09],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'stone',
+    accentColor: '#a855f7',
+    isProcedural: true,
+    tabletop: true,
+  },
+  {
+    id: 'saboneteira_pasta_banho',
+    meshIndex: -1,
+    name: 'Saboneteira Flor c/ Pasta Closeup',
+    category: 'Cozinha & Banho',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.2, 0.14, 0.18],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'stone',
+    accentColor: '#6d4c4c',
+    isProcedural: true,
+    tabletop: true,
+  },
 ];
 
 export const FURNITURE_BY_ID: Record<string, FurnitureDefinition> = Object.fromEntries(
@@ -899,7 +1043,7 @@ export function getDefaultTownFurniture(): PlacedFurniture[] {
     { uid: 'def_c1_pouf', furnitureId: 'pouf_round', x: -8.6, y: F, z: -17.4, yaw: 0 },
     { uid: 'def_c1_pc', furnitureId: 'computer_desk', x: -7.0, y: F, z: -20.1, yaw: 0 },
     { uid: 'def_c1_chair', furnitureId: 'chair_office_beige', x: -7.0, y: F, z: -19.2, yaw: Math.PI },
-    { uid: 'def_c1_bed', furnitureId: 'bed_single', x: -4.3, y: F, z: -17.3, yaw: -DEG90 },
+    { uid: 'def_c1_bed', furnitureId: 'cama_box_capitone_branca', x: -4.3, y: F, z: -17.3, yaw: -DEG90 },
     { uid: 'def_c1_lamp', furnitureId: 'lamp_tripod', x: -3.8, y: F, z: -15.8, yaw: 0 },
     { uid: 'def_c1_plant', furnitureId: 'potted_plant', x: -10.1, y: F, z: -15.8, yaw: 0 },
 
@@ -909,7 +1053,7 @@ export function getDefaultTownFurniture(): PlacedFurniture[] {
     // =========================================================================
     { uid: 'def_c4_sofa', furnitureId: 'sofa_dark_wide', x: 7.4, y: F, z: -19.95, yaw: 0 },
     { uid: 'def_c4_pouf', furnitureId: 'pouf_round', x: 7.4, y: F, z: -18.7, yaw: 0 },
-    { uid: 'def_c4_bed', furnitureId: 'bed_coral_double', x: 4.3, y: F, z: -17.4, yaw: DEG90 },
+    { uid: 'def_c4_bed', furnitureId: 'cama_box_preta_4b', x: 4.3, y: F, z: -17.4, yaw: DEG90 },
     { uid: 'def_c4_fridge', furnitureId: 'fridge', x: 10.2, y: F, z: -18.7, yaw: -DEG90 },
     { uid: 'def_c4_stove', furnitureId: 'stove', x: 10.2, y: F, z: -17.7, yaw: -DEG90 },
     { uid: 'def_c4_lamp', furnitureId: 'lamp_floor', x: 10.2, y: F, z: -15.8, yaw: 0 },
@@ -930,7 +1074,7 @@ export function getDefaultTownFurniture(): PlacedFurniture[] {
     { uid: 'def_c2_lamp', furnitureId: 'lamp_tripod', x: -20.2, y: F, z: -3.7, yaw: 0 },
 
     // Sobrado 2º Andar (y = 10.082) — Balcony door at (-15, 10, -1), stairs clear at z = -5
-    { uid: 'def_c2_bed2', furnitureId: 'bed_coral_double', x: -19.6, y: F2, z: 1.4, yaw: DEG90 },
+    { uid: 'def_c2_bed2', furnitureId: 'cama_box_capitone_branca', x: -19.6, y: F2, z: 1.4, yaw: DEG90 },
     { uid: 'def_c2_wardrobe', furnitureId: 'wardrobe_brown', x: -20.3, y: F2, z: -0.4, yaw: DEG90 },
     { uid: 'def_c2_pc2', furnitureId: 'computer_desk', x: -17.0, y: F2, z: 3.1, yaw: Math.PI },
     { uid: 'def_c2_gchair', furnitureId: 'chair_office_black', x: -17.0, y: F2, z: 2.2, yaw: 0 },
@@ -958,7 +1102,7 @@ export function getDefaultTownFurniture(): PlacedFurniture[] {
     // CASA 3 — Casinha de Tijolo com Cimento (x: 2.24..9.76, z: 14.24..19.76)
     // Door at (6, 6, 14) facing -Z
     // =========================================================================
-    { uid: 'def_c3_bunk', furnitureId: 'bunk_bed', x: 5.1, y: F, z: 18.9, yaw: Math.PI },
+    { uid: 'def_c3_bunk', furnitureId: 'cama_box_preta_4b', x: 5.1, y: F, z: 18.65, yaw: Math.PI },
     { uid: 'def_c3_desk', furnitureId: 'desk_classic', x: 3.1, y: F, z: 16.6, yaw: DEG90 },
     { uid: 'def_c3_dchair', furnitureId: 'chair_wood', x: 3.9, y: F, z: 16.6, yaw: -DEG90 },
     { uid: 'def_c3_arm', furnitureId: 'armchair_orange', x: 8.6, y: F, z: 18.7, yaw: -DEG90 },

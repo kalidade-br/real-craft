@@ -53,6 +53,7 @@ import { IRON_GATE_ID, IRON_GATE_IDS } from './ironGateSet';
 import { BRISANET_WIFI_IDS } from './brisanetWifiSet';
 import { CURTAIN_H, CURTAIN_ID, CURTAIN_IDS, CURTAIN_W } from './curtainSet';
 import { WALL_SHELF_CLUTTER_IDS } from './wallShelfClutterSet';
+import { BATHROOM_REAL_IDS, BATH_TOILET_ID } from './bathroomRealSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
   AABB,
@@ -3202,6 +3203,19 @@ export class VoxelEngine {
       if (res) {
         if (res.sound === 'fabric') soundManager.playFabricSway();
         else if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (BATHROOM_REAL_IDS.has(def.id)) {
+      if (def.id === BATH_TOILET_ID && hit.partKey === 'seat') {
+        this.sitOnFurniture(hit.uid, hit.hitX, hit.hitY, hit.hitZ);
+        return;
+      }
+      const res = this.furnitureManager.interactBathroomPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'water') soundManager.playWaterPour();
+        else if (res.sound === 'fabric') soundManager.playFabricSway();
+        else if (res.sound === 'plastic') soundManager.playPlasticSnap(Boolean(res.flag));
         else soundManager.playSelect();
         this.callbacks.onToast?.(res.msg);
       }

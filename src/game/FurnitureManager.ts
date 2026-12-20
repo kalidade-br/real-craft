@@ -266,6 +266,14 @@ import {
   WALL_SHELF_CLUTTER_IDS,
   WallShelfClutterHandle,
 } from './wallShelfClutterSet';
+import {
+  attachBathroomParts,
+  BATHROOM_REAL_IDS,
+  BathroomItemHandle,
+  buildBathroomCarcassMesh,
+  buildBathroomTemplateMesh,
+  renderBathroomPreviewDataUrl,
+} from './bathroomRealSet';
 import { sonyAudioEngine } from './sonyAudioEngine';
 import { AABB } from './shapes';
 
@@ -324,6 +332,7 @@ interface ActiveFurnitureInstance {
   brisanetWifiRig?: BrisanetWifiHandle;
   curtainRig?: CurtainHandle;
   wallShelfRig?: WallShelfClutterHandle;
+  bathroomRig?: BathroomItemHandle;
 }
 
 function computeRotatedAABB(
@@ -398,7 +407,7 @@ export class FurnitureManager {
   private floorRackCarcassMesh: Mesh | null = null;
   private beigeSofaCarcassMesh: Mesh | null = null;
   private rockingChairCarcassMesh: Mesh | null = null;
-  private doubleBoxBedCarcassMesh: Mesh | null = null;
+  private doubleBoxBedCarcassMeshes = new Map<string, Mesh>();
   private darkWardrobeCarcassMesh: Mesh | null = null;
   private pedestalFanCarcassMesh: Mesh | null = null;
   private sonyRackCarcassMesh: Mesh | null = null;
@@ -409,6 +418,7 @@ export class FurnitureManager {
   private brisanetBlackCarcassMesh: Mesh | null = null;
   private curtainCarcassMesh: Mesh | null = null;
   private wallShelfCarcassMesh: Mesh | null = null;
+  private bathroomCarcassMeshes = new Map<string, Mesh>();
   private bassShakeTime = 0;
   private worldColliderQuery: ((wx: number, wy: number, wz: number) => AABB[]) | null = null;
   private onCornerEventCallback?: (msg: string) => void;
@@ -829,13 +839,13 @@ export class FurnitureManager {
           continue;
         }
         if (DOUBLE_BOX_BED_IDS.has(def.id)) {
-          const fullMesh = buildDoubleBoxBedTemplateMesh(this.scene, this.material);
+          const fullMesh = buildDoubleBoxBedTemplateMesh(this.scene, this.material, def.id);
           fullMesh.isPickable = false;
           fullMesh.setEnabled(false);
-          const carcass = buildDoubleBoxBedCarcassMesh(this.scene, this.material);
+          const carcass = buildDoubleBoxBedCarcassMesh(this.scene, this.material, def.id);
           carcass.isPickable = false;
           carcass.setEnabled(false);
-          this.doubleBoxBedCarcassMesh = carcass;
+          this.doubleBoxBedCarcassMeshes.set(def.id, carcass);
           const normBi = fullMesh.getBoundingInfo();
           const localMin = normBi.boundingBox.minimum.clone();
           const localMax = normBi.boundingBox.maximum.clone();
@@ -844,7 +854,7 @@ export class FurnitureManager {
             Number((localMax.y - localMin.y).toFixed(2)),
             Number((localMax.z - localMin.z).toFixed(2)),
           ];
-          const previewUrl = renderDoubleBoxBedPreviewDataUrl();
+          const previewUrl = renderDoubleBoxBedPreviewDataUrl(def.id);
           previews[def.id] = previewUrl;
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
@@ -1059,6 +1069,27 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (BATHROOM_REAL_IDS.has(def.id)) {
+          const fullMesh = buildBathroomTemplateMesh(def.id, this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildBathroomCarcassMesh(def.id, this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.bathroomCarcassMeshes.set(def.id, carcass);
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderBathroomPreviewDataUrl(def.id);
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -1139,6 +1170,7 @@ export class FurnitureManager {
       inst.brisanetWifiRig?.dispose();
       inst.curtainRig?.dispose();
       inst.wallShelfRig?.dispose();
+      inst.bathroomRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -1238,6 +1270,7 @@ export class FurnitureManager {
     let brisanetWifiRig: BrisanetWifiHandle | undefined;
     let curtainRig: CurtainHandle | undefined;
     let wallShelfRig: WallShelfClutterHandle | undefined;
+    let bathroomRig: BathroomItemHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -1442,15 +1475,20 @@ export class FurnitureManager {
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
       rockingChairRig = attachRockingChairParts(cloned, this.scene, item.uid);
       mesh = cloned;
-    } else if (DOUBLE_BOX_BED_IDS.has(item.furnitureId) && this.doubleBoxBedCarcassMesh) {
-      const cloned = this.doubleBoxBedCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+    } else if (
+      DOUBLE_BOX_BED_IDS.has(item.furnitureId) &&
+      this.doubleBoxBedCarcassMeshes.has(item.furnitureId)
+    ) {
+      const cloned = this.doubleBoxBedCarcassMeshes
+        .get(item.furnitureId)!
+        .clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
       cloned.rotation.set(0, item.yaw, 0);
       cloned.isPickable = true;
       cloned.receiveShadows = true;
       cloned.setEnabled(true);
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
-      doubleBoxBedRig = attachDoubleBoxBedParts(cloned, this.scene, item.uid);
+      doubleBoxBedRig = attachDoubleBoxBedParts(cloned, this.scene, item.uid, item.furnitureId);
       mesh = cloned;
     } else if (DARK_WARDROBE_IDS.has(item.furnitureId) && this.darkWardrobeCarcassMesh) {
       const cloned = this.darkWardrobeCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -1568,6 +1606,17 @@ export class FurnitureManager {
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
       wallShelfRig = attachWallShelfParts(cloned, this.scene, item.uid);
       mesh = cloned;
+    } else if (BATHROOM_REAL_IDS.has(item.furnitureId) && this.bathroomCarcassMeshes.has(item.furnitureId)) {
+      const carcass = this.bathroomCarcassMeshes.get(item.furnitureId)!;
+      const cloned = carcass.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      bathroomRig = attachBathroomParts(item.furnitureId, cloned, this.scene, item.uid);
+      mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -1638,6 +1687,7 @@ export class FurnitureManager {
       brisanetWifiRig,
       curtainRig,
       wallShelfRig,
+      bathroomRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1933,6 +1983,15 @@ export class FurnitureManager {
     return inst.wallShelfRig.interact(partKey);
   }
 
+  public interactBathroomPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<BathroomItemHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.bathroomRig) return null;
+    return inst.bathroomRig.interact(partKey);
+  }
+
   public updateAnimations(
     dt: number,
     playerX?: number,
@@ -2056,6 +2115,7 @@ export class FurnitureManager {
       inst.brisanetWifiRig?.update(dt);
       inst.curtainRig?.update(dt, playerX, playerY, playerZ);
       inst.wallShelfRig?.update(dt);
+      inst.bathroomRig?.update(dt);
     }
 
     // Physical bass vibration: make nearby light/medium furniture jump in sync with Sony subwoofer!
@@ -2073,7 +2133,7 @@ export class FurnitureManager {
         fid === 'tv_panel_ripado' ||
         fid === 'tv_panel_marmore' ||
         fid === 'guarda_roupa_tabaco_3b' ||
-        fid === 'cama_box_preta_4b' ||
+        DOUBLE_BOX_BED_IDS.has(fid) ||
         fid === IRON_GATE_ID ||
         fid === CURTAIN_ID
       ) {
@@ -3281,6 +3341,7 @@ export class FurnitureManager {
     inst.brisanetWifiRig?.dispose();
     inst.curtainRig?.dispose();
     inst.wallShelfRig?.dispose();
+    inst.bathroomRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -3560,8 +3621,8 @@ export class FurnitureManager {
     this.beigeSofaCarcassMesh = null;
     this.rockingChairCarcassMesh?.dispose();
     this.rockingChairCarcassMesh = null;
-    this.doubleBoxBedCarcassMesh?.dispose();
-    this.doubleBoxBedCarcassMesh = null;
+    for (const m of this.doubleBoxBedCarcassMeshes.values()) m.dispose();
+    this.doubleBoxBedCarcassMeshes.clear();
     this.darkWardrobeCarcassMesh?.dispose();
     this.darkWardrobeCarcassMesh = null;
     this.pedestalFanCarcassMesh?.dispose();
@@ -3582,6 +3643,8 @@ export class FurnitureManager {
     this.curtainCarcassMesh = null;
     this.wallShelfCarcassMesh?.dispose();
     this.wallShelfCarcassMesh = null;
+    for (const m of this.bathroomCarcassMeshes.values()) m.dispose();
+    this.bathroomCarcassMeshes.clear();
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();
