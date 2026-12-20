@@ -823,12 +823,29 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     tabletop: true,
   },
   // =========================================================================
-  // CORTINA CINZA VOILE (2,5 BLOCOS DE LARGURA x 3 BLOCOS DE ALTURA)
+  // ROTEADOR WI-FI BRISANET PRETO (PAREDE + CAIXINHA DE FIBRA ÓPTICA)
+  // =========================================================================
+  {
+    id: 'wifi_brisanet_preto',
+    meshIndex: -1,
+    name: 'Wi-Fi Brisanet Preto (Parede)',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.36, 0.68, 0.08],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'appliance',
+    accentColor: '#181c23',
+    isProcedural: true,
+    wallMountable: true,
+  },
+  // =========================================================================
+  // CORTINA CINZA VOILE (AUTO-AJUSTE P/ PORTAS E VÃOS · PADRÃO 2,5×3m)
   // =========================================================================
   {
     id: 'cortina_cinza_3x25',
     meshIndex: -1,
-    name: 'Cortina Cinza Voile (2,5×3m)',
+    name: 'Cortina Cinza Voile (Auto / 2,5×3m)',
     category: 'Decoração & Lazer',
     rawCtr: [0, 0, 0],
     rawSize: [2.5, 3.0, 0.08],

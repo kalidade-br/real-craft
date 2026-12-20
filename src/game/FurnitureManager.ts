@@ -231,19 +231,30 @@ import {
   renderIronGatePreviewDataUrl,
 } from './ironGateSet';
 import {
+  attachBrisanetBlackParts,
   attachBrisanetWifiParts,
+  BRISANET_WIFI_BLACK_ID,
   BRISANET_WIFI_IDS,
   BrisanetWifiHandle,
+  buildBrisanetBlackCarcassMesh,
+  buildBrisanetBlackTemplateMesh,
   buildBrisanetWifiCarcassMesh,
   buildBrisanetWifiTemplateMesh,
+  renderBrisanetBlackPreviewDataUrl,
   renderBrisanetWifiPreviewDataUrl,
 } from './brisanetWifiSet';
 import {
   attachCurtainParts,
   buildCurtainCarcassMesh,
   buildCurtainTemplateMesh,
+  CURTAIN_H,
   CURTAIN_ID,
   CURTAIN_IDS,
+  CURTAIN_MAX_H,
+  CURTAIN_MAX_W,
+  CURTAIN_MIN_H,
+  CURTAIN_MIN_W,
+  CURTAIN_W,
   CurtainHandle,
   renderCurtainPreviewDataUrl,
 } from './curtainSet';
@@ -386,6 +397,7 @@ export class FurnitureManager {
   private tableFanCarcassMesh: Mesh | null = null;
   private ironGateCarcassMesh: Mesh | null = null;
   private brisanetWifiCarcassMesh: Mesh | null = null;
+  private brisanetBlackCarcassMesh: Mesh | null = null;
   private curtainCarcassMesh: Mesh | null = null;
   private bassShakeTime = 0;
   private worldColliderQuery: ((wx: number, wy: number, wz: number) => AABB[]) | null = null;
@@ -953,6 +965,27 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (def.id === BRISANET_WIFI_BLACK_ID) {
+          const fullMesh = buildBrisanetBlackTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildBrisanetBlackCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.brisanetBlackCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderBrisanetBlackPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         if (BRISANET_WIFI_IDS.has(def.id)) {
           const fullMesh = buildBrisanetWifiTemplateMesh(this.scene, this.material);
           fullMesh.isPickable = false;
@@ -1452,6 +1485,16 @@ export class FurnitureManager {
         }
       }
       mesh = cloned;
+    } else if (item.furnitureId === BRISANET_WIFI_BLACK_ID && this.brisanetBlackCarcassMesh) {
+      const cloned = this.brisanetBlackCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      brisanetWifiRig = attachBrisanetBlackParts(cloned, this.scene, item.uid);
+      mesh = cloned;
     } else if (BRISANET_WIFI_IDS.has(item.furnitureId) && this.brisanetWifiCarcassMesh) {
       const cloned = this.brisanetWifiCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -1470,7 +1513,17 @@ export class FurnitureManager {
       cloned.receiveShadows = false;
       cloned.setEnabled(true);
       cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
-      curtainRig = attachCurtainParts(cloned, this.scene, item.uid);
+      const snap = this.worldColliderQuery
+        ? this.findCurtainOpeningSnap(item.x, item.y, item.z, item.yaw, false)
+        : null;
+      curtainRig = attachCurtainParts(
+        cloned,
+        this.scene,
+        item.uid,
+        snap?.width ?? CURTAIN_W,
+        snap?.height ?? CURTAIN_H,
+        false
+      );
       mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
@@ -2250,6 +2303,7 @@ export class FurnitureManager {
   public setWorldColliderQuery(fn: (wx: number, wy: number, wz: number) => AABB[]): void {
     this.worldColliderQuery = fn;
     this.refreshAllIronGates();
+    this.refreshAllCurtains();
   }
 
   /**
@@ -2440,6 +2494,259 @@ export class FurnitureManager {
       if (snap) {
         inst.ironGateRig.fitWalls(snap.leftExt, snap.rightExt, snap.topExt);
       }
+    }
+  }
+
+  /**
+   * Intelligently detects doorways, passages, arches, and windows for the curtain.
+   * Fits width (0.68m .. 4.40m) and height (1.15m .. 3.55m) cleanly to surrounding walls & lintels.
+   */
+  public findCurtainOpeningSnap(
+    wx: number,
+    wy: number,
+    wz: number,
+    rawYaw: number,
+    tryAutoAxis = false
+  ): {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    width: number;
+    height: number;
+    snapped: boolean;
+    kind: 'porta' | 'passagem' | 'janela' | 'livre';
+  } {
+    const query = this.worldColliderQuery;
+    const step = Math.PI * 0.5;
+    const baseOrtho = Math.round(rawYaw / step) * step;
+
+    const evaluateAxis = (candYaw: number) => {
+      const cos = Math.round(Math.cos(candYaw));
+      const sin = Math.round(Math.sin(candYaw));
+      const dirX = cos;
+      const dirZ = -sin;
+      const normX = sin;
+      const normZ = cos;
+
+      if (!query) {
+        return {
+          x: wx,
+          y: wy,
+          z: wz,
+          yaw: candYaw,
+          width: CURTAIN_W,
+          height: CURTAIN_H,
+          snapped: false,
+          kind: 'livre' as const,
+          score: 0,
+        };
+      }
+
+      let cxPos = wx;
+      let czPos = wz;
+      let depthSnapped = false;
+
+      const projAlong = (px: number, pz: number) => (px - cxPos) * dirX + (pz - czPos) * dirZ;
+      const projDepth = (px: number, pz: number) => (px - cxPos) * normX + (pz - czPos) * normZ;
+      const sampleYLevels = [wy + 0.55, wy + 1.15, wy + 1.75];
+
+      // 1. Align flush to nearest thin wall/frame centerline within 0.55m
+      let bestDepthShift: number | null = null;
+      let bestDepthScore = 0.58;
+      const cellX0 = Math.floor(wx);
+      const cellZ0 = Math.floor(wz);
+      for (let u = -2; u <= 2; u++) {
+        for (let d = -1; d <= 1; d++) {
+          const tx = cellX0 + u * dirX + d * normX;
+          const tz = cellZ0 + u * dirZ + d * normZ;
+          for (const sy of sampleYLevels) {
+            const cols = query(tx, Math.floor(sy), tz);
+            for (const b of cols) {
+              if (b.maxY < wy + 0.35 || b.minY > wy + 1.95) continue;
+              const dMin = Math.min(projDepth(b.minX, b.minZ), projDepth(b.maxX, b.maxZ));
+              const dMax = Math.max(projDepth(b.minX, b.minZ), projDepth(b.maxX, b.maxZ));
+              const dSpan = dMax - dMin;
+              if (dSpan < 0.06) continue;
+              const dMid = (dMin + dMax) * 0.5;
+              const dist = Math.abs(dMid);
+              if (dist < 0.56 && dMin <= 0.5 && dMax >= -0.5) {
+                const weighted = dSpan <= 0.36 ? dist : dist + 0.14;
+                if (bestDepthShift === null || weighted < bestDepthScore) {
+                  bestDepthScore = weighted;
+                  bestDepthShift = dMid;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (bestDepthShift !== null && Math.abs(bestDepthShift) <= 0.52) {
+        cxPos += normX * bestDepthShift;
+        czPos += normZ * bestDepthShift;
+        depthSnapped = true;
+      }
+
+      // 2. Scan left (-u) and right (+u) jamb faces spanning doorway/arch/window
+      let leftFace: number | null = null;
+      let rightFace: number | null = null;
+      const scanHalfD = 0.28;
+      const minCX = Math.floor(cxPos - 2.6);
+      const maxCX = Math.floor(cxPos + 2.6);
+      const minCZ = Math.floor(czPos - 2.6);
+      const maxCZ = Math.floor(czPos + 2.6);
+
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cz = minCZ; cz <= maxCZ; cz++) {
+          for (const sy of sampleYLevels) {
+            const cols = query(cx, Math.floor(sy), cz);
+            for (const b of cols) {
+              if (b.maxY < wy + 0.32 || b.minY > wy + 1.95) continue;
+              const dMin = Math.min(projDepth(b.minX, b.minZ), projDepth(b.maxX, b.maxZ));
+              const dMax = Math.max(projDepth(b.minX, b.minZ), projDepth(b.maxX, b.maxZ));
+              if (dMax < -scanHalfD || dMin > scanHalfD) continue;
+              const uMin = Math.min(projAlong(b.minX, b.minZ), projAlong(b.maxX, b.maxZ));
+              const uMax = Math.max(projAlong(b.minX, b.minZ), projAlong(b.maxX, b.maxZ));
+              if (uMax <= -0.18 && uMax >= -2.45) {
+                if (leftFace === null || uMax > leftFace) leftFace = uMax;
+              }
+              if (uMin >= 0.18 && uMin <= 2.45) {
+                if (rightFace === null || uMin < rightFace) rightFace = uMin;
+              }
+            }
+          }
+        }
+      }
+
+      let width = CURTAIN_W;
+      let widthSnapped = false;
+      if (leftFace !== null && rightFace !== null) {
+        const openingW = rightFace - leftFace;
+        if (openingW >= CURTAIN_MIN_W - 0.08 && openingW <= CURTAIN_MAX_W) {
+          const uMid = (leftFace + rightFace) * 0.5;
+          cxPos += dirX * uMid;
+          czPos += dirZ * uMid;
+          width = Math.max(CURTAIN_MIN_W, Math.min(CURTAIN_MAX_W, openingW));
+          widthSnapped = true;
+        }
+      }
+
+      // 3. Scan overhead lintel / ceiling directly across opening width
+      let height = CURTAIN_H;
+      let lowestLintelY: number | null = null;
+      const checkOffsets = width < 1.3 ? [0] : [-width * 0.28, 0, width * 0.28];
+      for (const uOff of checkOffsets) {
+        const tx = Math.floor(cxPos + dirX * uOff);
+        const tz = Math.floor(czPos + dirZ * uOff);
+        for (let cy = Math.floor(wy + 1.15); cy <= Math.floor(wy + CURTAIN_MAX_H); cy++) {
+          const cols = query(tx, cy, tz);
+          for (const b of cols) {
+            if (b.minY >= wy + 1.15 && b.minY <= wy + CURTAIN_MAX_H) {
+              if (lowestLintelY === null || b.minY < lowestLintelY) {
+                lowestLintelY = b.minY;
+              }
+            }
+          }
+        }
+      }
+      if (lowestLintelY !== null) {
+        height = Math.max(CURTAIN_MIN_H, Math.min(CURTAIN_MAX_H, lowestLintelY - wy - 0.01));
+      }
+
+      // Slightly offset curtain forward off thin wall centerline only if no opening gap found
+      if (!widthSnapped && depthSnapped) {
+        cxPos += normX * 0.14;
+        czPos += normZ * 0.14;
+      }
+
+      const kind: 'porta' | 'passagem' | 'janela' | 'livre' = !widthSnapped
+        ? 'livre'
+        : height < 1.65
+        ? 'janela'
+        : width <= 1.35
+        ? 'porta'
+        : 'passagem';
+
+      // Prefer real bounded doorway/opening matches!
+      const score = (widthSnapped ? 10 : 0) + (depthSnapped ? 3 : 0) + (lowestLintelY !== null ? 2 : 0) - Math.abs(width - 1.8) * 0.15;
+      return {
+        x: cxPos,
+        y: wy,
+        z: czPos,
+        yaw: candYaw,
+        width: Number(width.toFixed(2)),
+        height: Number(height.toFixed(2)),
+        snapped: widthSnapped || depthSnapped,
+        kind,
+        score,
+      };
+    };
+
+    const primary = evaluateAxis(baseOrtho);
+    if (!tryAutoAxis || primary.kind !== 'livre') {
+      return {
+        x: primary.x,
+        y: primary.y,
+        z: primary.z,
+        yaw: primary.yaw,
+        width: primary.width,
+        height: primary.height,
+        snapped: primary.snapped,
+        kind: primary.kind,
+      };
+    }
+
+    // Try perpendicular wall axis automatically when placing free-aim in a doorway!
+    const perp = evaluateAxis(baseOrtho + step);
+    const chosen = perp.score > primary.score + 2 ? perp : primary;
+    return {
+      x: chosen.x,
+      y: chosen.y,
+      z: chosen.z,
+      yaw: chosen.yaw,
+      width: chosen.width,
+      height: chosen.height,
+      snapped: chosen.snapped,
+      kind: chosen.kind,
+    };
+  }
+
+  public refreshCurtain(uid: string): { width: number; height: number; kind: string; snapped: boolean } | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.curtainRig || !this.worldColliderQuery) return null;
+    const snap = this.findCurtainOpeningSnap(inst.data.x, inst.data.y, inst.data.z, inst.data.yaw, false);
+    inst.curtainRig.fitOpening(snap.width, snap.height);
+    const hw = snap.width * 0.5;
+    inst.worldBox = computeRotatedAABB(
+      new Vector3(-hw, 0, -0.14),
+      new Vector3(hw, snap.height, 0.14),
+      inst.data.x,
+      inst.data.y,
+      inst.data.z,
+      inst.data.yaw
+    );
+    return { width: snap.width, height: snap.height, kind: snap.kind, snapped: snap.snapped };
+  }
+
+  public refreshCurtainsNear(bx: number, by: number, bz: number): void {
+    if (!this.worldColliderQuery) return;
+    for (const inst of this.instances.values()) {
+      if (!inst.curtainRig) continue;
+      if (
+        Math.abs(inst.data.x - (bx + 0.5)) <= 3.6 &&
+        Math.abs(inst.data.y - by) <= 3.6 &&
+        Math.abs(inst.data.z - (bz + 0.5)) <= 3.6
+      ) {
+        this.refreshCurtain(inst.data.uid);
+      }
+    }
+  }
+
+  public refreshAllCurtains(): void {
+    if (!this.worldColliderQuery) return;
+    for (const inst of this.instances.values()) {
+      if (!inst.curtainRig) continue;
+      this.refreshCurtain(inst.data.uid);
     }
   }
 
@@ -2791,7 +3098,9 @@ export class FurnitureManager {
     z: number,
     yaw: number,
     visible: boolean,
-    valid: boolean
+    valid: boolean,
+    scaleX = 1,
+    scaleY = 1
   ): void {
     if (!furnitureId || !visible || !this.loaded) {
       if (this.ghostMesh) {
@@ -2818,6 +3127,7 @@ export class FurnitureManager {
     this.ghostMesh.setEnabled(true);
     this.ghostMesh.position.set(x, y, z);
     this.ghostMesh.rotation.set(0, yaw, 0);
+    this.ghostMesh.scaling.set(scaleX, scaleY, 1);
 
     if (valid) {
       this.ghostMaterial.diffuseColor.set(0.35, 0.95, 0.65);
@@ -2937,7 +3247,8 @@ export class FurnitureManager {
     const tpl = this.templates.get(inst.data.furnitureId);
     if (!tpl) return null;
 
-    const nextYaw = inst.data.yaw + deltaYaw;
+    const stepYaw = inst.curtainRig ? Math.sign(deltaYaw || 1) * (Math.PI / 2) : deltaYaw;
+    const nextYaw = inst.data.yaw + stepYaw;
     inst.data.yaw = nextYaw;
     inst.mesh.rotation.y = nextYaw;
     inst.worldBox = computeRotatedAABB(
@@ -2960,6 +3271,21 @@ export class FurnitureManager {
         inst.mesh.position.set(snap.x, inst.data.y, snap.z);
         inst.mesh.rotation.y = snap.yaw;
         inst.ironGateRig.fitWalls(snap.leftExt, snap.rightExt, snap.topExt);
+      }
+    } else if (inst.curtainRig) {
+      // Snap cleanly along the newly rotated axis & re-fit doorway width/height!
+      if (this.worldColliderQuery) {
+        const snap = this.findCurtainOpeningSnap(inst.data.x, inst.data.y, inst.data.z, nextYaw, false);
+        inst.curtainRig.fitOpening(snap.width, snap.height);
+        const hw = snap.width * 0.5;
+        inst.worldBox = computeRotatedAABB(
+          new Vector3(-hw, 0, -0.14),
+          new Vector3(hw, snap.height, 0.14),
+          inst.data.x,
+          inst.data.y,
+          inst.data.z,
+          nextYaw
+        );
       }
     }
 
@@ -3195,6 +3521,8 @@ export class FurnitureManager {
     this.ironGateCarcassMesh = null;
     this.brisanetWifiCarcassMesh?.dispose();
     this.brisanetWifiCarcassMesh = null;
+    this.brisanetBlackCarcassMesh?.dispose();
+    this.brisanetBlackCarcassMesh = null;
     this.curtainCarcassMesh?.dispose();
     this.curtainCarcassMesh = null;
     this.mediaMats?.dispose();

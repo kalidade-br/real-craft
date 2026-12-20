@@ -7,11 +7,16 @@ import {
   Scene,
   StandardMaterial,
   TransformNode,
+  Vector3,
   VertexData,
 } from '@babylonjs/core';
 
 export const BRISANET_WIFI_ID = 'wifi_brisanet';
-export const BRISANET_WIFI_IDS = new Set<string>([BRISANET_WIFI_ID]);
+export const BRISANET_WIFI_BLACK_ID = 'wifi_brisanet_preto';
+export const BRISANET_WIFI_IDS = new Set<string>([
+  BRISANET_WIFI_ID,
+  BRISANET_WIFI_BLACK_ID,
+]);
 
 // Sleek desktop / wall-mountable Wi-Fi 6 Brisanet fiber router dimensions
 export const WIFI_W = 0.44;
@@ -581,6 +586,510 @@ export function renderBrisanetWifiPreviewDataUrl(): string {
   ctx.fillText('BRISANET', 12, 17);
   ctx.fillStyle = '#f97316';
   ctx.fillRect(6, 22, 78, 2.5);
+
+  return c.toDataURL('image/png');
+}
+
+// =============================================================================
+// BLACK WALL-MOUNTED BRISANET WI-FI ROUTER + LOWER BLACK FIBER BOX / ONU
+// Matches the user's attached screenshot (rounded matte-black body, 4 vertical
+// antennas 2 up + 2 down, white sticker + mark, hanging cables & square box).
+// =============================================================================
+
+function tagBlackPickable(
+  mesh: Mesh,
+  uid: string,
+  partKey: string,
+  partLabel: string
+): void {
+  mesh.isPickable = true;
+  mesh.receiveShadows = true;
+  mesh.metadata = {
+    furnitureUid: uid,
+    furnitureId: BRISANET_WIFI_BLACK_ID,
+    partKey,
+    partLabel,
+  };
+}
+
+/** Front matte-black faceplate texture with the white rectangular sticker + small white logo mark from the photo */
+function createBlackRouterFrontTexture(scene: Scene, uid: string): DynamicTexture {
+  const W = 256;
+  const H = 160;
+  const tex = new DynamicTexture(`bwb_ft_${uid}`, { width: W, height: H }, scene, false);
+  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+
+  // Matte obsidian casing
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#22262f');
+  bg.addColorStop(0.5, '#181c23');
+  bg.addColorStop(1, '#12151a');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle top bevel sheen
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.fillRect(16, 4, W - 32, 3);
+
+  // Center white/silver label sticker (exact match to photo!)
+  ctx.fillStyle = '#e5e7eb';
+  ctx.beginPath();
+  ctx.roundRect(102, 42, 52, 26, 4);
+  ctx.fill();
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(110, 49, 36, 4);
+  ctx.fillStyle = '#64748b';
+  ctx.fillRect(110, 56, 24, 3);
+  ctx.fillRect(110, 61, 30, 2.5);
+
+  // Small white Brisanet/fiber stylized wave mark directly below sticker
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(109, 86, 28, 6);
+  ctx.beginPath();
+  ctx.arc(138, 86, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#181c23';
+  ctx.beginPath();
+  ctx.arc(138, 86, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  tex.update();
+  return tex;
+}
+
+export function buildBrisanetBlackTemplateMesh(
+  scene: Scene,
+  material: StandardMaterial
+): Mesh {
+  const b = new GeomBuilder();
+  // Upper matte-black router body (at y = 0.44m, flush against wall at z = 0)
+  b.addBox(0, 0.44, 0.032, 0.28, 0.175, 0.056, '#181c23');
+  // White front sticker silhouette
+  b.addBox(0, 0.455, 0.062, 0.06, 0.032, 0.004, '#e5e7eb');
+  // 2 upper vertical antennas + 2 lower vertical antennas
+  b.addBox(-0.155, 0.54, 0.025, 0.014, 0.18, 0.012, '#111419');
+  b.addBox(0.155, 0.54, 0.025, 0.014, 0.18, 0.012, '#111419');
+  b.addBox(-0.105, 0.27, 0.025, 0.013, 0.18, 0.011, '#111419');
+  b.addBox(0.105, 0.27, 0.025, 0.013, 0.18, 0.011, '#111419');
+  // Hanging thin cable silhouettes
+  b.addBox(-0.045, 0.26, 0.018, 0.008, 0.18, 0.008, '#1f2937');
+  b.addBox(0.035, 0.26, 0.018, 0.008, 0.18, 0.008, '#1f2937');
+  // Lower square matte-black fiber junction box / ONU
+  b.addBox(0, 0.105, 0.026, 0.135, 0.135, 0.048, '#151920');
+  return b.toMesh(`tpl_${BRISANET_WIFI_BLACK_ID}`, scene, material);
+}
+
+export function buildBrisanetBlackCarcassMesh(
+  scene: Scene,
+  material: StandardMaterial
+): Mesh {
+  const b = new GeomBuilder();
+  b.addBox(0, 0.44, 0.004, 0.04, 0.04, 0.008, '#111419');
+  return b.toMesh(`carcass_${BRISANET_WIFI_BLACK_ID}`, scene, material);
+}
+
+export function attachBrisanetBlackParts(
+  parent: Mesh,
+  scene: Scene,
+  uid: string
+): BrisanetWifiHandle {
+  const disposables: { dispose: () => void }[] = [];
+  const reg = <T extends { dispose: () => void }>(item: T): T => {
+    disposables.push(item);
+    return item;
+  };
+
+  const blackMat = reg(new StandardMaterial(`bwb_bk_${uid}`, scene));
+  blackMat.diffuseColor = new Color3(0.095, 0.108, 0.132);
+  blackMat.specularColor = new Color3(0.28, 0.3, 0.34);
+  blackMat.specularPower = 48;
+
+  const cableMat = reg(new StandardMaterial(`bwb_cb_${uid}`, scene));
+  cableMat.diffuseColor = new Color3(0.06, 0.065, 0.08);
+  cableMat.specularColor = new Color3(0.18, 0.18, 0.2);
+
+  const metalMat = reg(new StandardMaterial(`bwb_mt_${uid}`, scene));
+  metalMat.diffuseColor = new Color3(0.72, 0.75, 0.8);
+  metalMat.specularColor = new Color3(0.85, 0.88, 0.92);
+
+  const frontTex = reg(createBlackRouterFrontTexture(scene, uid));
+  const frontMat = reg(new StandardMaterial(`bwb_fr_${uid}`, scene));
+  frontMat.diffuseTexture = frontTex;
+  frontMat.specularColor = new Color3(0.26, 0.28, 0.32);
+  frontMat.specularPower = 42;
+
+  // --- Upper Rounded Matte-Black Wall Router ---
+  const rY = 0.44;
+  const rW = 0.27;
+  const rH = 0.168;
+  const rD = 0.056;
+  const rZ = rD * 0.5;
+
+  const mainBox = reg(
+    MeshBuilder.CreateBox(`bwb_mb_${uid}`, { width: rW, height: rH, depth: rD }, scene)
+  );
+  mainBox.parent = parent;
+  mainBox.position.set(0, rY, rZ);
+  mainBox.material = blackMat;
+  tagBlackPickable(mainBox, uid, 'body', 'Roteador Wi-Fi Brisanet Preto');
+
+  // Rounded left/right vertical pill flanks
+  for (const side of [-1, 1]) {
+    const flank = reg(
+      MeshBuilder.CreateCylinder(
+        `bwb_fl_${uid}_${side}`,
+        { diameter: rD, height: rH - 0.02, tessellation: 12 },
+        scene
+      )
+    );
+    flank.parent = parent;
+    flank.position.set(side * (rW * 0.5), rY, rZ);
+    flank.material = blackMat;
+    flank.isPickable = false;
+
+    const topCap = reg(
+      MeshBuilder.CreateSphere(`bwb_tc_${uid}_${side}`, { diameter: rD, segments: 10 }, scene)
+    );
+    topCap.parent = parent;
+    topCap.position.set(side * (rW * 0.5 - 0.015), rY + rH * 0.5 - 0.015, rZ);
+    topCap.material = blackMat;
+    topCap.isPickable = false;
+
+    const botCap = reg(
+      MeshBuilder.CreateSphere(`bwb_bc_${uid}_${side}`, { diameter: rD, segments: 10 }, scene)
+    );
+    botCap.parent = parent;
+    botCap.position.set(side * (rW * 0.5 - 0.015), rY - rH * 0.5 + 0.015, rZ);
+    botCap.material = blackMat;
+    botCap.isPickable = false;
+  }
+
+  // Front labeled faceplate facing +Z outward from wall
+  const facePlate = reg(
+    MeshBuilder.CreatePlane(
+      `bwb_fp_${uid}`,
+      { width: rW - 0.01, height: rH - 0.01, sideOrientation: Mesh.DOUBLESIDE },
+      scene
+    )
+  );
+  facePlate.parent = parent;
+  facePlate.position.set(0, rY, rD + 0.002);
+  facePlate.rotation.y = Math.PI;
+  facePlate.material = frontMat;
+  tagBlackPickable(facePlate, uid, 'body', 'Roteador Wi-Fi Brisanet Preto');
+
+  // --- 4 Vertical Matte-Black Antennas (2 pointing UP on flanks, 2 pointing DOWN below!) ---
+  const addAntenna = (
+    key: string,
+    ax: number,
+    ay: number,
+    height: number,
+    dir: 1 | -1
+  ) => {
+    const knuckle = reg(
+      MeshBuilder.CreateCylinder(
+        `bwb_ak_${uid}_${key}`,
+        { diameter: 0.018, height: 0.022, tessellation: 8 },
+        scene
+      )
+    );
+    knuckle.parent = parent;
+    knuckle.position.set(ax, ay, 0.022);
+    knuckle.rotation.z = Math.PI * 0.5;
+    knuckle.material = blackMat;
+    knuckle.isPickable = false;
+
+    const rod = reg(
+      MeshBuilder.CreateBox(
+        `bwb_ar_${uid}_${key}`,
+        { width: 0.012, height, depth: 0.009 },
+        scene
+      )
+    );
+    rod.parent = parent;
+    rod.position.set(ax, ay + dir * (height * 0.5), 0.022);
+    rod.material = blackMat;
+    tagBlackPickable(rod, uid, 'antenna', 'Antena Wi-Fi Brisanet');
+  };
+
+  // Outer upper pair pointing straight UP
+  addAntenna('ul', -0.162, rY - 0.015, 0.195, 1);
+  addAntenna('ur', 0.162, rY - 0.015, 0.195, 1);
+  // Inner lower pair pointing straight DOWN alongside the hanging cables!
+  addAntenna('dl', -0.108, rY - rH * 0.5 + 0.005, 0.195, -1);
+  addAntenna('dr', 0.108, rY - rH * 0.5 + 0.005, 0.195, -1);
+
+  // --- Lower Square Matte-Black Fiber Box / ONU ("negócio preto ali") ---
+  const bY = 0.108;
+  const bS = 0.132;
+  const bD = 0.044;
+  const fiberBox = reg(
+    MeshBuilder.CreateBox(
+      `bwb_fb_${uid}`,
+      { width: bS, height: bS, depth: bD },
+      scene
+    )
+  );
+  fiberBox.parent = parent;
+  fiberBox.position.set(0, bY, bD * 0.5);
+  fiberBox.material = blackMat;
+  tagBlackPickable(fiberBox, uid, 'box', 'Caixinha Fibra Óptica / ONU');
+
+  // Tiny metallic corner screw/mounting hole clusters on top-left and top-right corners (matches photo!)
+  for (const sx of [-1, 1]) {
+    for (const dx of [-0.008, 0.008]) {
+      for (const dy of [-0.008, 0.008]) {
+        const rivet = reg(
+          MeshBuilder.CreateBox(
+            `bwb_rv_${uid}_${sx}_${dx}_${dy}`,
+            { width: 0.005, height: 0.005, depth: 0.004 },
+            scene
+          )
+        );
+        rivet.parent = parent;
+        rivet.position.set(sx * (bS * 0.5 - 0.018) + dx, bY + bS * 0.5 - 0.018 + dy, bD + 0.001);
+        rivet.material = metalMat;
+        rivet.isPickable = false;
+      }
+    }
+  }
+
+  // --- Realistic curved hanging cables (router -> lower fiber box -> wall exit) ---
+  const mkCable = (key: string, pts: Vector3[], radius: number) => {
+    const tube = reg(
+      MeshBuilder.CreateTube(
+        `bwb_tb_${uid}_${key}`,
+        { path: pts, radius, tessellation: 6, cap: Mesh.CAP_ALL },
+        scene
+      )
+    );
+    tube.parent = parent;
+    tube.material = cableMat;
+    tube.isPickable = false;
+  };
+
+  // Left dangling patch loop from router bottom
+  mkCable(
+    'loop1',
+    [
+      new Vector3(-0.07, rY - rH * 0.5, 0.018),
+      new Vector3(-0.065, rY - rH * 0.5 - 0.095, 0.02),
+      new Vector3(-0.025, rY - rH * 0.5 - 0.11, 0.024),
+      new Vector3(-0.01, rY - rH * 0.5, 0.018),
+    ],
+    0.0038
+  );
+
+  // Main fiber/LAN jumper dropping from router to top of square black box
+  mkCable(
+    'drop1',
+    [
+      new Vector3(-0.04, rY - rH * 0.5, 0.016),
+      new Vector3(-0.055, 0.27, 0.014),
+      new Vector3(-0.032, bY + bS * 0.5, 0.018),
+    ],
+    0.0036
+  );
+  mkCable(
+    'drop2',
+    [
+      new Vector3(0.055, rY - rH * 0.5, 0.016),
+      new Vector3(0.07, 0.26, 0.016),
+      new Vector3(0.038, bY + bS * 0.5, 0.018),
+    ],
+    0.0034
+  );
+
+  // Bottom loop under the square black box
+  mkCable(
+    'botloop',
+    [
+      new Vector3(-0.028, bY - bS * 0.5, 0.018),
+      new Vector3(-0.018, bY - bS * 0.5 - 0.048, 0.02),
+      new Vector3(0.022, bY - bS * 0.5 - 0.038, 0.02),
+      new Vector3(0.03, bY - bS * 0.5, 0.018),
+    ],
+    0.0036
+  );
+
+  // Side power/fiber cable exiting right along wall
+  mkCable(
+    'exit',
+    [
+      new Vector3(0.03, bY - bS * 0.5 - 0.012, 0.014),
+      new Vector3(0.11, bY - bS * 0.5 - 0.015, 0.01),
+      new Vector3(0.24, bY - bS * 0.5 - 0.042, 0.008),
+    ],
+    0.0036
+  );
+
+  // --- Tiny status LEDs on router top-front & lower fiber box ---
+  const ledMats: StandardMaterial[] = [];
+  const ledCoords: Array<[number, number, number]> = [
+    [-0.042, rY + rH * 0.5 - 0.022, rD + 0.004], // PWR
+    [-0.014, rY + rH * 0.5 - 0.022, rD + 0.004], // PON
+    [0.014, rY + rH * 0.5 - 0.022, rD + 0.004],  // 2.4G
+    [0.042, rY + rH * 0.5 - 0.022, rD + 0.004],  // 5G
+    [0, bY - bS * 0.5 + 0.016, bD + 0.003],      // ONU optical LED
+  ];
+  ledCoords.forEach(([lx, ly, lz], i) => {
+    const lm = reg(new StandardMaterial(`bwb_lm_${uid}_${i}`, scene));
+    lm.disableLighting = true;
+    lm.diffuseColor = Color3.Black();
+    lm.emissiveColor = new Color3(0.05, 0.05, 0.05);
+    ledMats.push(lm);
+
+    const ld = reg(
+      MeshBuilder.CreateBox(`bwb_ld_${uid}_${i}`, { width: 0.008, height: 0.006, depth: 0.004 }, scene)
+    );
+    ld.parent = parent;
+    ld.position.set(lx, ly, lz);
+    ld.material = lm;
+    ld.isPickable = false;
+  });
+
+  const glow = reg(new PointLight(`bwb_gl_${uid}`, parent.position.clone(), scene));
+  glow.parent = parent;
+  glow.position.set(0, rY + 0.02, 0.14);
+  glow.range = 1.4;
+  glow.intensity = 0.14;
+  glow.diffuse = new Color3(0.2, 0.95, 0.58);
+
+  let mode: 'on' | 'rebooting' | 'off' = 'on';
+  let rebootTimer = 0;
+  let time = Math.random() * 10;
+
+  return {
+    update: (dt: number) => {
+      const safeDt = Math.min(0.05, Math.max(0, dt));
+      time += safeDt;
+
+      if (mode === 'rebooting') {
+        rebootTimer -= safeDt;
+        const p = Math.sin(time * 16) > 0;
+        ledMats[0].emissiveColor.set(1.0, 0.55, 0.1);
+        ledMats[1].emissiveColor.set(p ? 0.95 : 0.05, p ? 0.55 : 0.05, 0.05);
+        ledMats[2].emissiveColor.set(!p ? 0.1 : 0.03, !p ? 0.7 : 0.03, !p ? 1.0 : 0.03);
+        ledMats[3].emissiveColor.set(p ? 0.1 : 0.03, p ? 0.85 : 0.03, p ? 1.0 : 0.03);
+        ledMats[4].emissiveColor.set(p ? 0.95 : 0.08, p ? 0.3 : 0.03, 0.05);
+        glow.intensity = p ? 0.18 : 0.06;
+        glow.diffuse.set(1.0, 0.55, 0.1);
+        if (rebootTimer <= 0) mode = 'on';
+        return;
+      }
+
+      if (mode === 'off') {
+        for (const lm of ledMats) lm.emissiveColor.set(0.03, 0.03, 0.03);
+        glow.intensity = 0;
+        return;
+      }
+
+      const b1 = Math.sin(time * 11.2) > -0.35 ? 1.0 : 0.3;
+      const b2 = Math.sin(time * 15.6 + 1.1) > -0.4 ? 1.0 : 0.25;
+      ledMats[0].emissiveColor.set(0.14, 1.0, 0.4);
+      ledMats[1].emissiveColor.set(0.12, 0.95, 0.46);
+      ledMats[2].emissiveColor.set(0.15 * b1, 0.85 * b1, 1.0 * b1);
+      ledMats[3].emissiveColor.set(0.15 * b2, 0.62 * b2, 1.0 * b2);
+      ledMats[4].emissiveColor.set(0.12, 1.0 * b1, 0.42);
+      glow.diffuse.set(0.2, 0.92, 0.6);
+      glow.intensity = 0.12;
+    },
+    interact: (partKey?: string) => {
+      if (partKey === 'box') {
+        if (mode === 'off') {
+          mode = 'rebooting';
+          rebootTimer = 2.2;
+          return { msg: 'Caixinha fibra ligada! Sincronizando sinal óptico...', sound: 'snap', flag: true };
+        }
+        return { msg: 'Caixinha de fibra Brisanet: sinal PON excelente (-16 dBm)!', sound: 'click', flag: true };
+      }
+      if (mode === 'off') {
+        mode = 'rebooting';
+        rebootTimer = 2.4;
+        return { msg: 'Ligando Wi-Fi Brisanet Preto (Parede)...', sound: 'snap', flag: true };
+      }
+      if (mode === 'on') {
+        mode = 'off';
+        return { msg: 'Wi-Fi Brisanet Preto desligado.', sound: 'snap', flag: false };
+      }
+      return { msg: 'Reiniciando roteador Brisanet...', sound: 'click', flag: false };
+    },
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/** Crisp 2D catalog preview card for the black wall-mounted Brisanet Wi-Fi router + lower fiber box */
+export function renderBrisanetBlackPreviewDataUrl(): string {
+  const c = document.createElement('canvas');
+  c.width = 160;
+  c.height = 120;
+  const ctx = c.getContext('2d');
+  if (!ctx) return '';
+
+  // Warm indoor plaster wall background matching screenshot mood
+  const wall = ctx.createLinearGradient(0, 0, 160, 120);
+  wall.addColorStop(0, '#dcb4a2');
+  wall.addColorStop(1, '#b88d7c');
+  ctx.fillStyle = wall;
+  ctx.fillRect(0, 0, 160, 120);
+
+  // Hanging dark cables
+  ctx.strokeStyle = '#1e242d';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(72, 60);
+  ctx.quadraticCurveTo(66, 74, 74, 83);
+  ctx.moveTo(88, 60);
+  ctx.quadraticCurveTo(95, 74, 86, 83);
+  ctx.moveTo(84, 106);
+  ctx.quadraticCurveTo(106, 106, 128, 113);
+  ctx.stroke();
+
+  // 4 matte-black vertical antennas (2 up, 2 down)
+  ctx.fillStyle = '#0f1319';
+  ctx.fillRect(46, 16, 4.5, 42);
+  ctx.fillRect(109.5, 16, 4.5, 42);
+  ctx.fillRect(58, 56, 4, 29);
+  ctx.fillRect(98, 56, 4, 29);
+
+  // Rounded matte-black router body
+  ctx.fillStyle = '#181c23';
+  ctx.beginPath();
+  ctx.roundRect(50, 26, 60, 36, 9);
+  ctx.fill();
+
+  // Center white label sticker + mark
+  ctx.fillStyle = '#e5e7eb';
+  ctx.beginPath();
+  ctx.roundRect(71, 34, 18, 9, 2);
+  ctx.fill();
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(73, 47, 11, 2.5);
+  ctx.beginPath();
+  ctx.arc(86, 47.5, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Lower square matte-black fiber box/ONU
+  ctx.fillStyle = '#151920';
+  ctx.beginPath();
+  ctx.roundRect(66, 82, 28, 26, 3);
+  ctx.fill();
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(69, 85, 3, 3);
+  ctx.fillRect(88, 85, 3, 3);
+
+  // Tiny green LED dot
+  ctx.fillStyle = '#22c55e';
+  ctx.fillRect(78, 103, 4, 2);
+
+  // Label badge
+  ctx.fillStyle = 'rgba(15,23,42,0.86)';
+  ctx.fillRect(5, 5, 86, 14);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 8.5px sans-serif';
+  ctx.fillText('WI-FI BRISANET', 10, 15);
 
   return c.toDataURL('image/png');
 }

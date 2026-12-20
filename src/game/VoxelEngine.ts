@@ -51,7 +51,7 @@ import { SUNFLOWER_VASE_IDS } from './sunflowerVaseSet';
 import { TABLE_FAN_IDS } from './tableFanSet';
 import { IRON_GATE_ID, IRON_GATE_IDS } from './ironGateSet';
 import { BRISANET_WIFI_IDS } from './brisanetWifiSet';
-import { CURTAIN_ID, CURTAIN_IDS } from './curtainSet';
+import { CURTAIN_H, CURTAIN_ID, CURTAIN_IDS, CURTAIN_W } from './curtainSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
   AABB,
@@ -979,6 +979,7 @@ export class VoxelEngine {
     if (count > 0) {
       this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
       this.furnitureManager.refreshAllIronGates();
+      this.furnitureManager.refreshAllCurtains();
     }
     return count;
   }
@@ -2093,6 +2094,8 @@ export class VoxelEngine {
     z: number;
     yaw: number;
     valid: boolean;
+    scaleX?: number;
+    scaleY?: number;
   } | null {
     if (!this.heldFurnitureId || target.kind === 'none') return null;
 
@@ -2103,8 +2106,7 @@ export class VoxelEngine {
       this.heldFurnitureId === 'tv_panel_marmore' ||
       this.heldFurnitureId === 'tv_home_theater' ||
       this.heldFurnitureId === 'tv_rack_moderno' ||
-      this.heldFurnitureId === SONY_RACK_ID ||
-      this.heldFurnitureId === CURTAIN_ID;
+      this.heldFurnitureId === SONY_RACK_ID;
     const isTabletopItem =
       Boolean(heldDef?.tabletop) ||
       this.heldFurnitureId === 'microwave' ||
@@ -2224,6 +2226,25 @@ export class VoxelEngine {
         pz = snap.z;
         placeYaw = snap.yaw;
       }
+    }
+    let ghostScaleX = 1;
+    let ghostScaleY = 1;
+    if (this.heldFurnitureId === CURTAIN_ID) {
+      const snap = this.furnitureManager.findCurtainOpeningSnap(px, py, pz, placeYaw, true);
+      px = snap.x;
+      py = snap.y;
+      pz = snap.z;
+      let facingYaw = snap.yaw;
+      // Ensure the front side of the snapped curtain faces the player's side of the doorway
+      const toPlayerX = this.pos.x - px;
+      const toPlayerZ = this.pos.z - pz;
+      const frontDot = toPlayerX * Math.sin(facingYaw) + toPlayerZ * Math.cos(facingYaw);
+      if (frontDot < -0.05) {
+        facingYaw += Math.PI;
+      }
+      placeYaw = facingYaw;
+      ghostScaleX = snap.width / CURTAIN_W;
+      ghostScaleY = snap.height / CURTAIN_H;
     } else if (this.heldFurnitureId === IRON_GATE_ID) {
       const snap = this.furnitureManager.findIronGateWallSnap(px, py, pz, placeYaw);
       if (snap) {
@@ -2242,7 +2263,7 @@ export class VoxelEngine {
       placeYaw
     );
     let valid = Boolean(box);
-    if (box) {
+    if (box && this.heldFurnitureId !== CURTAIN_ID) {
       const pMinX = this.pos.x - PLAYER_HALF_W + 0.03;
       const pMaxX = this.pos.x + PLAYER_HALF_W - 0.03;
       const pMinY = this.pos.y + 0.04;
@@ -2261,7 +2282,7 @@ export class VoxelEngine {
       }
     }
 
-    return { x: px, y: py, z: pz, yaw: placeYaw, valid };
+    return { x: px, y: py, z: pz, yaw: placeYaw, valid, scaleX: ghostScaleX, scaleY: ghostScaleY };
   }
 
   private clearSeatState(): void {
@@ -3262,6 +3283,11 @@ export class VoxelEngine {
           if (snap?.snapped) {
             pairedMsg = ' · Conectada às paredes sem espaço!';
           }
+        } else if (this.heldFurnitureId === CURTAIN_ID) {
+          const info = this.furnitureManager.refreshCurtain(placed.uid);
+          if (info && info.kind !== 'livre') {
+            pairedMsg = ` · Ajustada à ${info.kind} (${info.width.toFixed(1).replace('.', ',')}×${info.height.toFixed(1).replace('.', ',')}m)!`;
+          }
         }
         this.captureFurnitureAfter();
         const def = FURNITURE_BY_ID[this.heldFurnitureId];
@@ -3853,6 +3879,7 @@ export class VoxelEngine {
 
     if (this.world.setBlockAndUpdate(bx, by, bz, BlockId.AIR)) {
       this.furnitureManager.refreshIronGatesNear(bx, by, bz);
+      this.furnitureManager.refreshCurtainsNear(bx, by, bz);
       if (isDoor && doorMeta) {
         const partnerY = doorMeta.topHalf ? by - 1 : by + 1;
         if (this.world.getBlock(bx, partnerY, bz) === blockId) {
@@ -5087,6 +5114,7 @@ export class VoxelEngine {
 
     if (this.world.setBlockAndUpdate(tx, ty, tz, this.selectedBlock, metaVal)) {
       this.furnitureManager.refreshIronGatesNear(tx, ty, tz);
+      this.furnitureManager.refreshCurtainsNear(tx, ty, tz);
       this.swingTimer = 1.0;
       soundManager.playPlace(this.selectedBlock);
       this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
@@ -5515,7 +5543,9 @@ export class VoxelEngine {
           placement.z,
           placement.yaw,
           true,
-          placement.valid
+          placement.valid,
+          placement.scaleX ?? 1,
+          placement.scaleY ?? 1
         );
       } else {
         this.furnitureManager.hideGhost();
