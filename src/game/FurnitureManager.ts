@@ -230,6 +230,23 @@ import {
   IronGateHandle,
   renderIronGatePreviewDataUrl,
 } from './ironGateSet';
+import {
+  attachBrisanetWifiParts,
+  BRISANET_WIFI_IDS,
+  BrisanetWifiHandle,
+  buildBrisanetWifiCarcassMesh,
+  buildBrisanetWifiTemplateMesh,
+  renderBrisanetWifiPreviewDataUrl,
+} from './brisanetWifiSet';
+import {
+  attachCurtainParts,
+  buildCurtainCarcassMesh,
+  buildCurtainTemplateMesh,
+  CURTAIN_ID,
+  CURTAIN_IDS,
+  CurtainHandle,
+  renderCurtainPreviewDataUrl,
+} from './curtainSet';
 import { sonyAudioEngine } from './sonyAudioEngine';
 import { AABB } from './shapes';
 
@@ -285,6 +302,8 @@ interface ActiveFurnitureInstance {
   sunflowerVaseRig?: SunflowerVaseHandle;
   tableFanRig?: TableFanHandle;
   ironGateRig?: IronGateHandle;
+  brisanetWifiRig?: BrisanetWifiHandle;
+  curtainRig?: CurtainHandle;
 }
 
 function computeRotatedAABB(
@@ -366,6 +385,8 @@ export class FurnitureManager {
   private sunflowerVaseCarcassMesh: Mesh | null = null;
   private tableFanCarcassMesh: Mesh | null = null;
   private ironGateCarcassMesh: Mesh | null = null;
+  private brisanetWifiCarcassMesh: Mesh | null = null;
+  private curtainCarcassMesh: Mesh | null = null;
   private bassShakeTime = 0;
   private worldColliderQuery: ((wx: number, wy: number, wz: number) => AABB[]) | null = null;
   private onCornerEventCallback?: (msg: string) => void;
@@ -932,6 +953,48 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (BRISANET_WIFI_IDS.has(def.id)) {
+          const fullMesh = buildBrisanetWifiTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildBrisanetWifiCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.brisanetWifiCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderBrisanetWifiPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
+        if (CURTAIN_IDS.has(def.id)) {
+          const fullMesh = buildCurtainTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildCurtainCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.curtainCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderCurtainPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -1009,6 +1072,8 @@ export class FurnitureManager {
       inst.sunflowerVaseRig?.dispose();
       inst.tableFanRig?.dispose();
       inst.ironGateRig?.dispose();
+      inst.brisanetWifiRig?.dispose();
+      inst.curtainRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -1105,6 +1170,8 @@ export class FurnitureManager {
     let sunflowerVaseRig: SunflowerVaseHandle | undefined;
     let tableFanRig: TableFanHandle | undefined;
     let ironGateRig: IronGateHandle | undefined;
+    let brisanetWifiRig: BrisanetWifiHandle | undefined;
+    let curtainRig: CurtainHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -1385,6 +1452,26 @@ export class FurnitureManager {
         }
       }
       mesh = cloned;
+    } else if (BRISANET_WIFI_IDS.has(item.furnitureId) && this.brisanetWifiCarcassMesh) {
+      const cloned = this.brisanetWifiCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      brisanetWifiRig = attachBrisanetWifiParts(cloned, this.scene, item.uid);
+      mesh = cloned;
+    } else if (CURTAIN_IDS.has(item.furnitureId) && this.curtainCarcassMesh) {
+      const cloned = this.curtainCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = false;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      curtainRig = attachCurtainParts(cloned, this.scene, item.uid);
+      mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -1452,6 +1539,8 @@ export class FurnitureManager {
       sunflowerVaseRig,
       tableFanRig,
       ironGateRig,
+      brisanetWifiRig,
+      curtainRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1720,7 +1809,30 @@ export class FurnitureManager {
     return inst.ironGateRig.interact(partKey);
   }
 
-  public updateAnimations(dt: number): void {
+  public interactBrisanetWifiPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<BrisanetWifiHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.brisanetWifiRig) return null;
+    return inst.brisanetWifiRig.interact(partKey);
+  }
+
+  public interactCurtainPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<CurtainHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.curtainRig) return null;
+    return inst.curtainRig.interact(partKey);
+  }
+
+  public updateAnimations(
+    dt: number,
+    playerX?: number,
+    playerY?: number,
+    playerZ?: number
+  ): void {
     const speed = Math.min(1, dt * 8.5);
     for (const inst of this.instances.values()) {
       const kit = inst.kitchenRig;
@@ -1835,6 +1947,8 @@ export class FurnitureManager {
       inst.sunflowerVaseRig?.update(dt);
       inst.tableFanRig?.update(dt);
       inst.ironGateRig?.update(dt);
+      inst.brisanetWifiRig?.update(dt);
+      inst.curtainRig?.update(dt, playerX, playerY, playerZ);
     }
 
     // Physical bass vibration: make nearby light/medium furniture jump in sync with Sony subwoofer!
@@ -1853,7 +1967,8 @@ export class FurnitureManager {
         fid === 'tv_panel_marmore' ||
         fid === 'guarda_roupa_tabaco_3b' ||
         fid === 'cama_box_preta_4b' ||
-        fid === IRON_GATE_ID
+        fid === IRON_GATE_ID ||
+        fid === CURTAIN_ID
       ) {
         continue;
       }
@@ -2799,6 +2914,8 @@ export class FurnitureManager {
     inst.sunflowerVaseRig?.dispose();
     inst.tableFanRig?.dispose();
     inst.ironGateRig?.dispose();
+    inst.brisanetWifiRig?.dispose();
+    inst.curtainRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -2910,6 +3027,8 @@ export class FurnitureManager {
     if (!this.loaded) return [];
     const out: AABB[] = [];
     for (const inst of this.instances.values()) {
+      // Curtain has walk-through cloth physics instead of a solid collider box
+      if (CURTAIN_IDS.has(inst.data.furnitureId)) continue;
       const candidateBoxes = inst.ironGateRig
         ? (() => {
             const ex = inst.ironGateRig.getExtensions();
@@ -3074,6 +3193,10 @@ export class FurnitureManager {
     this.tableFanCarcassMesh = null;
     this.ironGateCarcassMesh?.dispose();
     this.ironGateCarcassMesh = null;
+    this.brisanetWifiCarcassMesh?.dispose();
+    this.brisanetWifiCarcassMesh = null;
+    this.curtainCarcassMesh?.dispose();
+    this.curtainCarcassMesh = null;
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();

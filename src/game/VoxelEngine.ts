@@ -50,6 +50,8 @@ import { sonyAudioEngine } from './sonyAudioEngine';
 import { SUNFLOWER_VASE_IDS } from './sunflowerVaseSet';
 import { TABLE_FAN_IDS } from './tableFanSet';
 import { IRON_GATE_ID, IRON_GATE_IDS } from './ironGateSet';
+import { BRISANET_WIFI_IDS } from './brisanetWifiSet';
+import { CURTAIN_ID, CURTAIN_IDS } from './curtainSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
   AABB,
@@ -2101,7 +2103,8 @@ export class VoxelEngine {
       this.heldFurnitureId === 'tv_panel_marmore' ||
       this.heldFurnitureId === 'tv_home_theater' ||
       this.heldFurnitureId === 'tv_rack_moderno' ||
-      this.heldFurnitureId === SONY_RACK_ID;
+      this.heldFurnitureId === SONY_RACK_ID ||
+      this.heldFurnitureId === CURTAIN_ID;
     const isTabletopItem =
       Boolean(heldDef?.tabletop) ||
       this.heldFurnitureId === 'microwave' ||
@@ -3157,6 +3160,19 @@ export class VoxelEngine {
         if (res.sound === 'door') soundManager.playDoor(Boolean(res.flag));
         else if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
         else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (BRISANET_WIFI_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactBrisanetWifiPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
+        else soundManager.playSelect();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (CURTAIN_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactCurtainPart(hit.uid, hit.partKey);
+      if (res) {
+        soundManager.playFabricSway();
         this.callbacks.onToast?.(res.msg);
       }
     } else if (def.interactiveKind === 'appliance') {
@@ -5726,7 +5742,7 @@ export class VoxelEngine {
 
     this.updateParticles(dt);
     this.updateActiveTnts(dt);
-    this.furnitureManager.updateAnimations(dt);
+    this.furnitureManager.updateAnimations(dt, this.pos.x, this.pos.y, this.pos.z);
     this.venezianaManager.update(dt);
     this.remotePlayersManager.sync(this.remotePlayersTarget, dt);
 

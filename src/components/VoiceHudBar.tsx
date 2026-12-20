@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Mic, MicOff, PhoneCall, PhoneOff, Volume2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Mic, MicOff, PhoneCall, PhoneOff, Users } from 'lucide-react';
 import type { VoicePeerHud } from '../game/voiceChat';
 
 interface VoiceHudBarProps {
@@ -12,6 +12,7 @@ interface VoiceHudBarProps {
   onToggleMute: () => void;
   onHangupDirect: () => void;
   onDirectCall: (playerId: string) => void;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function VoiceHudBar({
@@ -24,103 +25,165 @@ export function VoiceHudBar({
   onToggleMute,
   onHangupDirect,
   onDirectCall,
+  onOpenChange,
 }: VoiceHudBarProps) {
   const [expanded, setExpanded] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   const directPeer = peers.find((p) => p.playerId === directCallTargetId);
 
+  const setOpen = (next: boolean) => {
+    setExpanded(next);
+    onOpenChange?.(next);
+  };
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setExpanded(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [expanded]);
+
   return (
-    <div
-      onPointerDown={(e) => e.stopPropagation()}
-      className="fixed left-3 top-14 sm:top-16 z-20 flex flex-col gap-1.5 select-none pointer-events-auto"
-    >
-      <div className="flex items-center gap-1.5">
+    <div ref={rootRef} className="relative flex items-center gap-1 select-none">
+      <button
+        type="button"
+        onClick={enabled ? onToggleMute : onToggleEnable}
+        className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 relative ${
+          !enabled
+            ? 'text-slate-200 hover:bg-white/10'
+            : muted
+            ? 'bg-rose-500/20 text-rose-200 border border-rose-400/40'
+            : localSpeaking
+            ? 'bg-emerald-500 text-white shadow-inner'
+            : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+        }`}
+        title={
+          enabled
+            ? muted
+              ? 'Ativar microfone'
+              : 'Silenciar microfone'
+            : 'Entrar na call de voz por proximidade'
+        }
+        aria-label={
+          enabled ? (muted ? 'Ativar microfone' : 'Silenciar microfone') : 'Ativar voz'
+        }
+      >
+        {!enabled || muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+        <span className="hidden lg:inline">
+          {!enabled ? 'Voz' : muted ? 'Mudo' : localSpeaking ? 'Falando' : 'Voz ON'}
+        </span>
+        {enabled && !muted && (
+          <span
+            className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
+              localSpeaking ? 'bg-white animate-pulse' : 'bg-emerald-400'
+            }`}
+          />
+        )}
+      </button>
+
+      {enabled && (
         <button
           type="button"
-          onClick={enabled ? onToggleMute : onToggleEnable}
-          className={`h-8 px-2.5 rounded-full border backdrop-blur-md text-[11px] font-bold flex items-center gap-1.5 shadow-lg transition ${
-            !enabled
-              ? 'bg-slate-900/75 border-white/20 text-slate-200 hover:bg-slate-800/90'
-              : muted
-              ? 'bg-rose-950/85 border-rose-400/50 text-rose-200'
-              : localSpeaking
-              ? 'bg-emerald-600/90 border-emerald-300 text-white shadow-emerald-500/40'
-              : 'bg-emerald-950/85 border-emerald-400/45 text-emerald-200'
+          onClick={() => setOpen(!expanded)}
+          className={`h-8 sm:h-9 px-1.5 rounded-md text-[11px] font-bold flex items-center gap-1 transition-colors shrink-0 ${
+            expanded
+              ? 'bg-white/15 text-white'
+              : directPeer
+              ? 'bg-rose-600/85 text-white'
+              : 'text-teal-200 hover:bg-white/10'
           }`}
-          title={enabled ? (muted ? 'Ativar microfone' : 'Silenciar microfone') : 'Entrar na call de voz por proximidade'}
+          title="Gerenciar call de voz e jogadores próximos"
+          aria-label="Lista de voz por proximidade"
         >
-          {!enabled || muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-          <span>{!enabled ? 'Call' : muted ? 'Mudo' : localSpeaking ? 'Falando' : 'Voz ON'}</span>
-        </button>
-
-        {enabled && (
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="h-8 px-2.5 rounded-full bg-slate-900/80 border border-white/20 text-white text-[10.5px] font-bold flex items-center gap-1 shadow-lg"
-          >
-            <Volume2 className="w-3.5 h-3.5 text-teal-300" />
-            <span>{peers.length}</span>
-          </button>
-        )}
-
-        {directPeer && (
-          <button
-            type="button"
-            onClick={onHangupDirect}
-            className="h-8 px-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-black flex items-center gap-1 shadow-lg"
-          >
+          {directPeer ? (
             <PhoneOff className="w-3.5 h-3.5" />
-            <span className="max-w-[72px] truncate">{directPeer.displayName}</span>
-          </button>
-        )}
-      </div>
+          ) : (
+            <Users className="w-3.5 h-3.5 text-teal-300" />
+          )}
+          <span className="font-mono-tabular">{peers.length}</span>
+        </button>
+      )}
 
       {expanded && enabled && (
-        <div className="w-56 rounded-2xl bg-slate-950/90 border border-white/15 backdrop-blur-md p-2.5 text-white shadow-2xl">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 flex items-center justify-between">
-            <span>Proximidade (Voz)</span>
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute right-0 top-full mt-2 w-60 rounded-xl bg-slate-950/92 border border-white/15 backdrop-blur-md p-2.5 text-white shadow-2xl z-40"
+        >
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
+            <span>Voz por Proximidade</span>
             <button
               type="button"
-              onClick={onToggleEnable}
-              className="text-[9.5px] text-rose-400 hover:underline"
+              onClick={() => {
+                setOpen(false);
+                onToggleEnable();
+              }}
+              className="text-[10px] font-semibold text-rose-400 hover:text-rose-300 hover:underline"
             >
-              Sair
+              Sair da call
             </button>
           </div>
+
+          {directPeer && (
+            <button
+              type="button"
+              onClick={onHangupDirect}
+              className="w-full mb-2 h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <PhoneOff className="w-3.5 h-3.5" />
+              <span className="truncate">Desligar: {directPeer.displayName}</span>
+            </button>
+          )}
+
           {peers.length === 0 ? (
-            <div className="text-[10px] text-slate-400 py-2">
-              Aproxime-se de outros jogadores no mundo online para conversar!
+            <div className="text-[11px] text-slate-400 py-2 leading-relaxed">
+              Aproxime-se de outros jogadores no modo online para conversar.
             </div>
           ) : (
-            <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
+            <div className="flex flex-col gap-1.5 max-h-44 overflow-y-auto pr-0.5">
               {peers.map((p) => (
                 <div
                   key={p.playerId}
-                  className="p-1.5 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2"
+                  className="p-2 rounded-lg bg-white/5 border border-white/10 flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <div className="text-[10.5px] font-bold truncate flex items-center gap-1">
+                    <div className="text-[11px] font-semibold truncate flex items-center gap-1.5">
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          p.speaking ? 'bg-emerald-400 animate-pulse' : p.connected ? 'bg-sky-400' : 'bg-slate-500'
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          p.speaking
+                            ? 'bg-emerald-400 animate-pulse'
+                            : p.connected
+                            ? 'bg-sky-400'
+                            : 'bg-slate-500'
                         }`}
                       />
-                      {p.displayName}
+                      <span className="truncate">{p.displayName}</span>
                     </div>
-                    <div className="text-[8.5px] text-slate-400">
-                      {p.inDirectCall ? 'Em ligação direta • 100%' : `${p.distance}m • ${p.volumePct}% vol`}
+                    <div className="text-[9.5px] text-slate-400">
+                      {p.inDirectCall
+                        ? 'Ligação direta • 100%'
+                        : `${p.distance}m • ${p.volumePct}% vol`}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => (p.inDirectCall ? onHangupDirect() : onDirectCall(p.playerId))}
-                    className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
-                      p.inDirectCall ? 'bg-rose-500 text-white' : 'bg-emerald-500/20 text-emerald-300'
+                    className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 transition-colors ${
+                      p.inDirectCall
+                        ? 'bg-rose-500 hover:bg-rose-400 text-white'
+                        : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300'
                     }`}
-                    title={p.inDirectCall ? 'Desligar' : 'Ligar direto (ignora distância)'}
+                    title={p.inDirectCall ? 'Desligar' : 'Ligar direto'}
                   >
-                    {p.inDirectCall ? <PhoneOff className="w-3 h-3" /> : <PhoneCall className="w-3 h-3" />}
+                    {p.inDirectCall ? (
+                      <PhoneOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <PhoneCall className="w-3.5 h-3.5" />
+                    )}
                   </button>
                 </div>
               ))}

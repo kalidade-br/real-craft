@@ -804,6 +804,40 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     accentColor: '#1c2023',
     isProcedural: true,
   },
+  // =========================================================================
+  // ROTEADOR WI-FI BRISANET FIBRA (MESA OU PAREDE)
+  // =========================================================================
+  {
+    id: 'wifi_brisanet',
+    meshIndex: -1,
+    name: 'Roteador Wi-Fi Brisanet Fibra',
+    category: 'TV & Painéis',
+    rawCtr: [0, 0, 0],
+    rawSize: [0.44, 0.3, 0.24],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'appliance',
+    accentColor: '#f97316',
+    isProcedural: true,
+    wallMountable: true,
+    tabletop: true,
+  },
+  // =========================================================================
+  // CORTINA CINZA VOILE (2,5 BLOCOS DE LARGURA x 3 BLOCOS DE ALTURA)
+  // =========================================================================
+  {
+    id: 'cortina_cinza_3x25',
+    meshIndex: -1,
+    name: 'Cortina Cinza Voile (2,5×3m)',
+    category: 'Decoração & Lazer',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.5, 3.0, 0.08],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#c4c3c1',
+    isProcedural: true,
+  },
 ];
 
 export const FURNITURE_BY_ID: Record<string, FurnitureDefinition> = Object.fromEntries(
