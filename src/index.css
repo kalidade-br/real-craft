@@ -27,3 +27,25 @@
   image-rendering: pixelated;
   image-rendering: crisp-edges;
 }
+
+@keyframes sleep-zzz-float {
+  0% {
+    transform: translate3d(0, 16px, 0) scale(0.7) rotate(-8deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.92;
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(26px, -110px, 0) scale(1.22) rotate(10deg);
+    opacity: 0;
+  }
+}
+
+.animate-sleep-zzz {
+  animation: sleep-zzz-float 3.2s ease-in-out infinite;
+}
+

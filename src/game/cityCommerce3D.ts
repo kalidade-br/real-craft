@@ -530,9 +530,9 @@ export class CityCommerce3D {
         x: pl.x,
         y: baseY + pl.y + 0.25,
         z: pl.z,
-        radius: 2.35,
-        label: `Pegar ${prod.name}`,
-        sublabel: `${prod.weight} • R$ ${prod.price.toFixed(2).replace('.', ',')}`,
+        radius: 2.45,
+        label: `Prateleira • ${prod.category}`,
+        sublabel: 'Ver produtos pela imagem e pegar',
         productId: prod.id,
       });
     });

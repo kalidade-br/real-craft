@@ -75,6 +75,13 @@ export interface WorldDeltaPayload {
   furniture?: FurnitureSaveData;
 }
 
+export interface RoomSleepState {
+  sleepingIds: string[];
+  sleepingNames: string[];
+  totalPlayers: number;
+  resolveAtMs: number | null;
+}
+
 export type ServerWsMessage =
   | {
       type: 'room:joined';
@@ -83,6 +90,9 @@ export type ServerWsMessage =
       worldCode: string;
       worldName: string;
       timeOfDay: 'day' | 'sunset' | 'night';
+      clockMinutes?: number;
+      clockServerMs?: number;
+      sleepState?: RoomSleepState;
       players: RemotePlayerState[];
       messages: ChatMessageItem[];
       worldData?: { world: WorldSaveData; furniture: FurnitureSaveData };
@@ -110,12 +120,28 @@ export type ServerWsMessage =
       furniture?: FurnitureSaveData;
     }
   | { type: 'world:time'; fromId: string; timeOfDay: 'day' | 'sunset' | 'night' }
+  | { type: 'clock:sync'; clockMinutes: number; clockServerMs: number; timeOfDay: 'day' | 'sunset' | 'night' }
+  | { type: 'sleep:state'; state: RoomSleepState }
+  | {
+      type: 'sleep:wake';
+      clockMinutes: number;
+      clockServerMs: number;
+      timeOfDay: 'day' | 'sunset' | 'night';
+      skippedMinutes: number;
+    }
   | { type: 'vehicle:update'; fromId: string; vehicle: VehicleNetState }
   | { type: 'chat:message'; msg: ChatMessageItem }
   | { type: 'voice:offer'; fromId: string; sdp: RTCSessionDescriptionInit; directCall?: boolean }
   | { type: 'voice:answer'; fromId: string; sdp: RTCSessionDescriptionInit }
   | { type: 'voice:ice'; fromId: string; candidate: RTCIceCandidateInit }
-  | { type: 'voice:state'; fromId: string; muted: boolean; speaking: boolean; inCallWith?: string | null }
+  | {
+      type: 'voice:state';
+      fromId: string;
+      muted: boolean;
+      speaking: boolean;
+      inCallWith?: string | null;
+      callAction?: 'ready' | 'ring' | 'decline' | 'hangup';
+    }
   | {
       type: 'economy:pix_received';
       fromNick: string;
@@ -168,12 +194,20 @@ export type ClientWsMessage =
   | { type: 'player:skin'; displayName: string; skin: PlayerSkinConfig }
   | { type: 'world:delta'; voxels: VoxelSnapshot[]; furniture?: FurnitureSaveData }
   | { type: 'world:time'; timeOfDay: 'day' | 'sunset' | 'night' }
+  | { type: 'sleep:toggle'; sleeping: boolean }
   | { type: 'vehicle:update'; vehicle: VehicleNetState }
   | { type: 'chat:send'; message: string }
   | { type: 'voice:offer'; toId: string; sdp: RTCSessionDescriptionInit; directCall?: boolean }
   | { type: 'voice:answer'; toId: string; sdp: RTCSessionDescriptionInit }
   | { type: 'voice:ice'; toId: string; candidate: RTCIceCandidateInit }
-  | { type: 'voice:state'; muted: boolean; speaking: boolean; inCallWith?: string | null }
+  | {
+      type: 'voice:state';
+      muted: boolean;
+      speaking: boolean;
+      inCallWith?: string | null;
+      callAction?: 'ready' | 'ring' | 'decline' | 'hangup';
+      targetId?: string;
+    }
   | {
       type: 'economy:pix_notify';
       fromNick: string;

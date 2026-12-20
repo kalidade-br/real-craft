@@ -742,3 +742,44 @@ export async function loadRecentFirestoreTransactions(uid: string): Promise<PixT
 export function buildDmRoomId(uidA: string, uidB: string): string {
   return sortDmRoomId(uidA, uidB);
 }
+
+export function creditMonthlySalary(
+  account: BankAccountState,
+  monthLabel: string,
+  amount = 1742
+): { account: BankAccountState; tx: PixTransactionRecord } {
+  const nextBalance = Math.round((account.bankBalance + amount) * 100) / 100;
+  const updated: BankAccountState = {
+    ...account,
+    bankBalance: nextBalance,
+    updatedAt: new Date().toISOString(),
+  };
+  saveLocalAccount(updated);
+
+  const tx: PixTransactionRecord = {
+    id: safeId('sal'),
+    fromUid: 'prefeitura',
+    toUid: updated.uid,
+    fromNick: 'prefeitura',
+    toNick: updated.nick,
+    fromBank: 'prefeitura',
+    toBank: updated.bankId,
+    amount,
+    kind: 'salary',
+    description: `Salário Mensal (${monthLabel})`,
+    createdAt: new Date().toISOString(),
+  };
+  saveLocalTransaction(tx);
+
+  // Best-effort sync to Firestore when logged in
+  const user = auth.currentUser;
+  if (user && updated.source === 'firestore') {
+    void updateDoc(doc(db, 'bankAccounts', user.uid), {
+      bankBalance: nextBalance,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }
+
+  return { account: updated, tx };
+}
+

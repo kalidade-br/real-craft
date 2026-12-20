@@ -14,6 +14,7 @@ import {
   worlds,
 } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
+import { localStore, type LocalAccountRow, type LocalWorldRow } from './localMultiplayerStore.ts';
 import {
   createDefaultSkin,
   sanitizeSkinColors,
@@ -25,6 +26,7 @@ import type {
   ChatMessageItem,
   ClientWsMessage,
   RemotePlayerState,
+  RoomSleepState,
   ServerWsMessage,
 } from '../game/multiplayerTypes.ts';
 
@@ -69,7 +71,15 @@ function generateInviteCode(): string {
   return out;
 }
 
-function toAccountProfile(row: typeof accounts.$inferSelect): AccountProfile {
+function toAccountProfile(row: {
+  id: number;
+  username: string;
+  displayName: string;
+  firebaseUid: string | null;
+  skinId: string;
+  skinColors: DbSkinColors;
+  skinImageUrl: string;
+}): AccountProfile {
   return {
     id: row.id,
     username: row.username,
@@ -82,6 +92,12 @@ function toAccountProfile(row: typeof accounts.$inferSelect): AccountProfile {
     },
   };
 }
+
+function toIsoString(val: Date | string): string {
+  return val instanceof Date ? val.toISOString() : String(val);
+}
+
+type AnyAccountRow = typeof accounts.$inferSelect | LocalAccountRow;
 
 function sanitizeTimeOfDay(val: unknown): 'day' | 'sunset' | 'night' {
   return val === 'sunset' || val === 'night' ? val : 'day';
@@ -123,18 +139,25 @@ function getBearerToken(req: Request): string | null {
 async function createSessionForAccount(accountId: number): Promise<string> {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashToken(rawToken);
-  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-  await db.insert(sessions).values({
-    accountId,
-    tokenHash,
-    expiresAt,
-  });
+  const expiresAtMs = Date.now() + SESSION_TTL_MS;
+  if (isSqlConfigured()) {
+    await db.insert(sessions).values({
+      accountId,
+      tokenHash,
+      expiresAt: new Date(expiresAtMs),
+    });
+  } else {
+    localStore.createSession(accountId, tokenHash, expiresAtMs);
+  }
   return rawToken;
 }
 
-async function resolveAccountFromToken(rawToken: string | undefined): Promise<typeof accounts.$inferSelect | null> {
-  if (!rawToken || rawToken.length < 16 || !isSqlConfigured()) return null;
+async function resolveAccountFromToken(rawToken: string | undefined): Promise<AnyAccountRow | null> {
+  if (!rawToken || rawToken.length < 16) return null;
   const tokenHash = hashToken(rawToken);
+  if (!isSqlConfigured()) {
+    return localStore.resolveAccountByTokenHash(tokenHash);
+  }
   const rows = await db
     .select({ account: accounts })
     .from(sessions)
@@ -145,7 +168,7 @@ async function resolveAccountFromToken(rawToken: string | undefined): Promise<ty
 }
 
 interface AuthedRequest extends Request {
-  account?: typeof accounts.$inferSelect;
+  account?: AnyAccountRow;
 }
 
 async function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunction): Promise<void> {
@@ -162,10 +185,6 @@ async function optionalAuth(req: AuthedRequest, _res: Response, next: NextFuncti
 }
 
 async function requireAccount(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
-  if (!isSqlConfigured()) {
-    res.status(503).json({ error: 'Banco de dados SQL não configurado neste ambiente.' });
-    return;
-  }
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: 'Faça login para continuar.' });
@@ -198,6 +217,11 @@ interface LiveRoom {
   worldCode: string;
   worldName: string;
   timeOfDay: 'day' | 'sunset' | 'night';
+  gameClockMinutes: number;
+  clockAnchorMs: number;
+  sleepingIds: Set<string>;
+  sleepTimer: NodeJS.Timeout | null;
+  sleepResolveAtMs: number | null;
   clients: Map<string, LiveClient>;
   pendingVoxels: Map<string, Record<string, unknown>>;
   latestFurniture: Record<string, unknown> | null;
@@ -205,7 +229,109 @@ interface LiveRoom {
   dirty: boolean;
 }
 
+const ROOM_IN_GAME_MIN_PER_REAL_SEC = (12 * 60) / 300; // 5 real min = 12 in-game hours
+const ROOM_MINUTES_PER_DAY = 24 * 60;
+const ROOM_DEFAULT_CLOCK_MINUTES = 8 * 60; // Day 1, 08:00 AM
+const SLEEP_CONFIRM_DELAY_MS = 2800; // Cozy dark veil + Zzz duration before wake
+
 const rooms = new Map<string, LiveRoom>();
+const savedRoomClocks = new Map<string, { gameClockMinutes: number; anchorMs: number }>();
+
+function getRoomClockMinutes(room: LiveRoom, now = Date.now()): number {
+  const elapsedSec = Math.max(0, (now - room.clockAnchorMs) / 1000);
+  return room.gameClockMinutes + elapsedSec * ROOM_IN_GAME_MIN_PER_REAL_SEC;
+}
+
+function todFromMinutes(totalMinutes: number): 'day' | 'sunset' | 'night' {
+  const hour = Math.floor((Math.floor(Math.max(0, totalMinutes)) % ROOM_MINUTES_PER_DAY) / 60);
+  if (hour >= 6 && hour < 17) return 'day';
+  if ((hour >= 17 && hour < 19) || (hour >= 5 && hour < 6)) return 'sunset';
+  return 'night';
+}
+
+function advanceRoomClockToTod(currentMinutes: number, tod: 'day' | 'sunset' | 'night'): number {
+  const targetMinOfDay = tod === 'day' ? 9 * 60 : tod === 'sunset' ? 17 * 60 + 30 : 21 * 60;
+  const curMinOfDay = Math.floor(currentMinutes) % ROOM_MINUTES_PER_DAY;
+  let diff = targetMinOfDay - curMinOfDay;
+  if (diff <= 0) diff += ROOM_MINUTES_PER_DAY;
+  return currentMinutes + diff;
+}
+
+function buildSleepState(room: LiveRoom): RoomSleepState {
+  const ids: string[] = [];
+  const names: string[] = [];
+  for (const id of room.sleepingIds) {
+    const client = room.clients.get(id);
+    if (client) {
+      ids.push(id);
+      names.push(client.state.displayName);
+    } else {
+      room.sleepingIds.delete(id);
+    }
+  }
+  return {
+    sleepingIds: ids,
+    sleepingNames: names,
+    totalPlayers: room.clients.size,
+    resolveAtMs: room.sleepResolveAtMs,
+  };
+}
+
+function cancelRoomSleepTimer(room: LiveRoom): void {
+  if (room.sleepTimer) {
+    clearTimeout(room.sleepTimer);
+    room.sleepTimer = null;
+  }
+  room.sleepResolveAtMs = null;
+}
+
+function evaluateRoomSleep(room: LiveRoom): void {
+  // Prune any disconnected sleepers
+  for (const id of Array.from(room.sleepingIds)) {
+    if (!room.clients.has(id)) room.sleepingIds.delete(id);
+  }
+  const allSleeping = room.clients.size > 0 && room.sleepingIds.size >= room.clients.size;
+
+  if (!allSleeping) {
+    cancelRoomSleepTimer(room);
+    broadcastRoom(room, { type: 'sleep:state', state: buildSleepState(room) });
+    return;
+  }
+
+  // Everyone is sleeping! Start the synchronized transition if not already scheduled
+  if (!room.sleepTimer) {
+    room.sleepResolveAtMs = Date.now() + SLEEP_CONFIRM_DELAY_MS;
+    broadcastRoom(room, { type: 'sleep:state', state: buildSleepState(room) });
+    room.sleepTimer = setTimeout(() => {
+      room.sleepTimer = null;
+      room.sleepResolveAtMs = null;
+      if (room.clients.size === 0 || room.sleepingIds.size < room.clients.size) {
+        broadcastRoom(room, { type: 'sleep:state', state: buildSleepState(room) });
+        return;
+      }
+      const now = Date.now();
+      const skippedMinutes = 420 + Math.floor(Math.random() * 61); // 7h00 to 8h00
+      const nextMinutes = getRoomClockMinutes(room, now) + skippedMinutes;
+      room.gameClockMinutes = nextMinutes;
+      room.clockAnchorMs = now;
+      room.timeOfDay = todFromMinutes(nextMinutes);
+      savedRoomClocks.set(room.worldId, { gameClockMinutes: nextMinutes, anchorMs: now });
+      room.sleepingIds.clear();
+      scheduleRoomFlush(room);
+      broadcastRoom(room, {
+        type: 'sleep:wake',
+        clockMinutes: nextMinutes,
+        clockServerMs: now,
+        timeOfDay: room.timeOfDay,
+        skippedMinutes,
+      });
+      broadcastRoom(room, { type: 'sleep:state', state: buildSleepState(room) });
+    }, SLEEP_CONFIRM_DELAY_MS);
+    room.sleepTimer.unref?.();
+  } else {
+    broadcastRoom(room, { type: 'sleep:state', state: buildSleepState(room) });
+  }
+}
 
 function sendWs(ws: WebSocket, payload: ServerWsMessage): void {
   if (ws.readyState === WebSocket.OPEN) {
@@ -224,7 +350,7 @@ function broadcastRoom(room: LiveRoom, payload: ServerWsMessage, excludeId?: str
 }
 
 async function flushRoomToDb(room: LiveRoom): Promise<void> {
-  if (!room.dirty || !isSqlConfigured()) return;
+  if (!room.dirty) return;
   if (room.saveTimer) {
     clearTimeout(room.saveTimer);
     room.saveTimer = null;
@@ -236,6 +362,70 @@ async function flushRoomToDb(room: LiveRoom): Promise<void> {
   room.pendingVoxels.clear();
   room.latestFurniture = null;
   room.dirty = false;
+
+  if (!isSqlConfigured()) {
+    const existingLocal = localStore.findWorldById(room.worldId);
+    if (!existingLocal) return;
+    if (voxelBatch.length === 0 && !furniturePatch) {
+      localStore.updateWorld(room.worldId, { timeOfDay });
+      return;
+    }
+    const currentData = sanitizeWorldData(existingLocal.worldData);
+    const wObj = { ...currentData.world };
+    const deltas: Record<string, number> = {
+      ...((wObj.deltas && typeof wObj.deltas === 'object' ? wObj.deltas : {}) as Record<string, number>),
+    };
+    const metaDeltas: Record<string, number> = {
+      ...((wObj.metaDeltas && typeof wObj.metaDeltas === 'object' ? wObj.metaDeltas : {}) as Record<string, number>),
+    };
+    const faceFinishes: Record<string, unknown> = {
+      ...((wObj.faceFinishes && typeof wObj.faceFinishes === 'object' ? wObj.faceFinishes : {}) as Record<string, unknown>),
+    };
+    const fillPieces: Record<string, unknown> = {
+      ...((wObj.fillPieces && typeof wObj.fillPieces === 'object' ? wObj.fillPieces : {}) as Record<string, unknown>),
+    };
+    const underCeramics: Record<string, number> = {
+      ...((wObj.underCeramics && typeof wObj.underCeramics === 'object' ? wObj.underCeramics : {}) as Record<string, number>),
+    };
+    const openPostigos = new Set<string>(Array.isArray(wObj.openPostigos) ? (wObj.openPostigos as string[]) : []);
+    for (const snap of voxelBatch) {
+      const wx = Number(snap.wx);
+      const wy = Number(snap.wy);
+      const wz = Number(snap.wz);
+      const id = Number(snap.id);
+      const meta = Number(snap.meta ?? 0);
+      if (!Number.isInteger(wx) || !Number.isInteger(wy) || !Number.isInteger(wz)) continue;
+      const key = `${wx},${wy},${wz}`;
+      deltas[key] = Number.isFinite(id) ? id : 0;
+      if (meta !== 0) metaDeltas[key] = meta;
+      else delete metaDeltas[key];
+      if (snap.faceFinishes && typeof snap.faceFinishes === 'object') faceFinishes[key] = snap.faceFinishes;
+      else delete faceFinishes[key];
+      if (Array.isArray(snap.fillPieces) && snap.fillPieces.length > 0) fillPieces[key] = snap.fillPieces;
+      else delete fillPieces[key];
+      if (typeof snap.underCeramic === 'number' && snap.underCeramic > 0) underCeramics[key] = snap.underCeramic;
+      else delete underCeramics[key];
+      if (snap.postigoOpen) openPostigos.add(key);
+      else openPostigos.delete(key);
+    }
+    wObj.deltas = deltas;
+    wObj.metaDeltas = metaDeltas;
+    wObj.faceFinishes = faceFinishes;
+    wObj.fillPieces = fillPieces;
+    wObj.underCeramics = underCeramics;
+    wObj.openPostigos = Array.from(openPostigos);
+    const nextFurniture = furniturePatch ?? currentData.furniture;
+    const placedCount = Array.isArray((nextFurniture as { placed?: unknown }).placed)
+      ? ((nextFurniture as { placed: unknown[] }).placed.length)
+      : existingLocal.furnitureCount;
+    localStore.updateWorld(room.worldId, {
+      timeOfDay,
+      worldData: { world: wObj, furniture: nextFurniture },
+      modifiedCount: Object.keys(deltas).length,
+      furnitureCount: placedCount,
+    });
+    return;
+  }
 
   if (voxelBatch.length === 0 && !furniturePatch) {
     try {
@@ -364,10 +554,6 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
   });
 
   app.post('/api/auth/register', async (req, res) => {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ error: 'Banco de dados SQL não configurado.' });
-      return;
-    }
     const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const rawDisplay = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
@@ -386,6 +572,24 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
     const defaultSkin = createDefaultSkin();
 
     try {
+      if (!isSqlConfigured()) {
+        if (localStore.findAccountByUsername(username)) {
+          res.status(409).json({ error: 'Este nome de usuário já está em uso. Tente entrar!' });
+          return;
+        }
+        const created = localStore.createAccount({
+          username,
+          displayName,
+          passwordHash: hashPassword(password),
+          skinId: defaultSkin.skinId,
+          skinColors: defaultSkin.colors as DbSkinColors,
+          skinImageUrl: '',
+        });
+        const token = await createSessionForAccount(created.id);
+        res.status(201).json({ token, account: toAccountProfile(created) });
+        return;
+      }
+
       const existing = await db
         .select({ id: accounts.id })
         .from(accounts)
@@ -420,10 +624,6 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
   });
 
   app.post('/api/auth/login', async (req, res) => {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ error: 'Banco de dados SQL não configurado.' });
-      return;
-    }
     const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -433,6 +633,17 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
     }
 
     try {
+      if (!isSqlConfigured()) {
+        const found = localStore.findAccountByUsername(rawUsername);
+        if (!found || !found.passwordHash || !verifyPassword(password, found.passwordHash)) {
+          res.status(401).json({ error: 'Usuário ou senha incorretos.' });
+          return;
+        }
+        const token = await createSessionForAccount(found.id);
+        res.json({ token, account: toAccountProfile(found) });
+        return;
+      }
+
       const rows = await db
         .select()
         .from(accounts)
@@ -520,8 +731,12 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
   app.post('/api/auth/logout', async (req, res) => {
     try {
       const token = getBearerToken(req);
-      if (token && isSqlConfigured()) {
-        await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token)));
+      if (token) {
+        if (isSqlConfigured()) {
+          await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token)));
+        } else {
+          localStore.deleteSession(hashToken(token));
+        }
       }
       res.json({ ok: true });
     } catch {
@@ -540,6 +755,21 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
     const skin = sanitizeSkinPayload(req.body?.skin);
 
     try {
+      if (!isSqlConfigured()) {
+        const updated = localStore.updateAccountSkin(acc.id, {
+          displayName,
+          skinId: skin.skinId,
+          skinColors: skin.colors as DbSkinColors,
+          skinImageUrl: skin.imageUrl ?? '',
+        });
+        if (!updated) {
+          res.status(404).json({ error: 'Conta não encontrada.' });
+          return;
+        }
+        res.json({ account: toAccountProfile(updated) });
+        return;
+      }
+
       const [updated] = await db
         .update(accounts)
         .set({
@@ -561,7 +791,28 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
 
   app.get('/api/worlds', optionalAuth, async (req: AuthedRequest, res) => {
     if (!isSqlConfigured()) {
-      res.status(503).json({ error: 'Banco de dados SQL não configurado.', worlds: [] });
+      const rows = localStore.listWorlds(req.account?.id ?? null);
+      const mapped = rows
+        .map((r) => ({
+          id: r.id,
+          code: r.code,
+          ownerAccountId: r.ownerAccountId,
+          ownerUsername: r.ownerUsername,
+          name: r.name,
+          description: r.description,
+          isPublic: r.isPublic,
+          timeOfDay: sanitizeTimeOfDay(r.timeOfDay),
+          previewImage: r.previewImage,
+          modifiedCount: r.modifiedCount,
+          furnitureCount: r.furnitureCount,
+          onlineCount: rooms.get(r.id)?.clients.size ?? 0,
+          updatedAt: toIsoString(r.updatedAt),
+        }))
+        .sort((a, b) => {
+          if (b.onlineCount !== a.onlineCount) return b.onlineCount - a.onlineCount;
+          return b.updatedAt.localeCompare(a.updatedAt);
+        });
+      res.json({ worlds: mapped });
       return;
     }
 
@@ -610,13 +861,35 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
   });
 
   app.get('/api/worlds/code/:code', optionalAuth, async (req, res) => {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ error: 'Banco de dados SQL não configurado.' });
-      return;
-    }
     const code = String(req.params.code || '').trim().toUpperCase();
     if (!CODE_RE.test(code)) {
       res.status(400).json({ error: 'Código inválido.' });
+      return;
+    }
+
+    if (!isSqlConfigured()) {
+      const found = localStore.findWorldByCode(code);
+      if (!found) {
+        res.status(404).json({ error: 'Nenhum mundo encontrado com este código.' });
+        return;
+      }
+      res.json({
+        world: {
+          id: found.id,
+          code: found.code,
+          ownerAccountId: found.ownerAccountId,
+          ownerUsername: found.ownerUsername,
+          name: found.name,
+          description: found.description,
+          isPublic: found.isPublic,
+          timeOfDay: sanitizeTimeOfDay(found.timeOfDay),
+          previewImage: found.previewImage,
+          modifiedCount: found.modifiedCount,
+          furnitureCount: found.furnitureCount,
+          onlineCount: rooms.get(found.id)?.clients.size ?? 0,
+          updatedAt: toIsoString(found.updatedAt),
+        },
+      });
       return;
     }
 
@@ -695,6 +968,44 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
         : 0;
 
     try {
+      if (!isSqlConfigured()) {
+        let code = generateInviteCode();
+        for (let i = 0; i < 6 && localStore.findWorldByCode(code); i++) {
+          code = generateInviteCode();
+        }
+        const created = localStore.createWorld({
+          code,
+          ownerAccountId: acc.id,
+          ownerUsername: acc.username,
+          name,
+          description,
+          isPublic,
+          timeOfDay,
+          previewImage,
+          worldData,
+          modifiedCount,
+          furnitureCount,
+        });
+        res.status(201).json({
+          world: {
+            id: created.id,
+            code: created.code,
+            ownerAccountId: created.ownerAccountId,
+            ownerUsername: created.ownerUsername,
+            name: created.name,
+            description: created.description,
+            isPublic: created.isPublic,
+            timeOfDay: sanitizeTimeOfDay(created.timeOfDay),
+            previewImage: created.previewImage,
+            modifiedCount: created.modifiedCount,
+            furnitureCount: created.furnitureCount,
+            onlineCount: 0,
+            updatedAt: toIsoString(created.updatedAt),
+          },
+        });
+        return;
+      }
+
       let created: typeof worlds.$inferSelect | null = null;
       for (let attempt = 0; attempt < 5; attempt++) {
         const id = crypto.randomUUID();
@@ -752,13 +1063,55 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
   });
 
   app.get('/api/worlds/:id', optionalAuth, async (req: AuthedRequest, res) => {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ error: 'Banco de dados SQL não configurado.' });
-      return;
-    }
     const worldId = String(req.params.id || '').trim();
     if (!worldId) {
       res.status(400).json({ error: 'Mundo inválido.' });
+      return;
+    }
+
+    if (!isSqlConfigured()) {
+      const found = localStore.findWorldById(worldId);
+      if (!found) {
+        res.status(404).json({ error: 'Mundo não encontrado.' });
+        return;
+      }
+      const suppliedCode = typeof req.query.code === 'string' ? req.query.code.trim().toUpperCase() : '';
+      const isOwner = req.account?.id === found.ownerAccountId;
+      if (!found.isPublic && !isOwner && suppliedCode !== found.code) {
+        res.status(403).json({ error: 'Este mundo é privado. Use o código de convite.' });
+        return;
+      }
+      const activeRoom = rooms.get(found.id);
+      if (activeRoom && activeRoom.dirty) {
+        await flushRoomToDb(activeRoom);
+      }
+      const refreshed = localStore.findWorldById(found.id) ?? found;
+      const msgs = localStore.getMessages(found.id, 35);
+      res.json({
+        world: {
+          id: refreshed.id,
+          code: refreshed.code,
+          ownerAccountId: refreshed.ownerAccountId,
+          ownerUsername: refreshed.ownerUsername,
+          name: refreshed.name,
+          description: refreshed.description,
+          isPublic: refreshed.isPublic,
+          timeOfDay: sanitizeTimeOfDay(refreshed.timeOfDay),
+          previewImage: refreshed.previewImage,
+          modifiedCount: refreshed.modifiedCount,
+          furnitureCount: refreshed.furnitureCount,
+          onlineCount: activeRoom?.clients.size ?? 0,
+          updatedAt: toIsoString(refreshed.updatedAt),
+          worldData: sanitizeWorldData(refreshed.worldData),
+          messages: msgs.map((m) => ({
+            id: m.id,
+            senderName: m.senderName,
+            senderSkinId: m.senderSkinId,
+            message: m.message,
+            createdAt: toIsoString(m.createdAt),
+          })),
+        },
+      });
       return;
     }
 
@@ -841,6 +1194,67 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
   app.put('/api/worlds/:id', requireAccount, async (req: AuthedRequest, res) => {
     const acc = req.account!;
     const worldId = String(req.params.id || '').trim();
+
+    if (!isSqlConfigured()) {
+      const found = localStore.findWorldById(worldId);
+      if (!found) {
+        res.status(404).json({ error: 'Mundo não encontrado.' });
+        return;
+      }
+      if (found.ownerAccountId !== acc.id && !found.isPublic) {
+        res.status(403).json({ error: 'Sem permissão para salvar neste mundo.' });
+        return;
+      }
+      const patch: Partial<LocalWorldRow> = {};
+      if (found.ownerAccountId === acc.id) {
+        if (typeof req.body?.name === 'string' && req.body.name.trim()) patch.name = req.body.name.trim().slice(0, 48);
+        if (typeof req.body?.description === 'string') patch.description = req.body.description.trim().slice(0, 140);
+        if (typeof req.body?.isPublic === 'boolean') patch.isPublic = req.body.isPublic;
+      }
+      if (req.body?.timeOfDay !== undefined) patch.timeOfDay = sanitizeTimeOfDay(req.body.timeOfDay);
+      if (req.body?.previewImage !== undefined) patch.previewImage = sanitizePreviewImage(req.body.previewImage);
+      if (req.body?.worldData !== undefined) {
+        const sanitized = sanitizeWorldData(req.body.worldData);
+        if (Buffer.byteLength(JSON.stringify(sanitized), 'utf8') > MAX_WORLD_JSON_BYTES) {
+          res.status(413).json({ error: 'Tamanho do mundo excedeu o limite.' });
+          return;
+        }
+        patch.worldData = sanitized;
+        const deltas = sanitized.world.deltas;
+        patch.modifiedCount =
+          typeof req.body?.modifiedCount === 'number'
+            ? Math.max(0, Math.floor(req.body.modifiedCount))
+            : deltas && typeof deltas === 'object'
+            ? Object.keys(deltas).length
+            : 0;
+        const placed = (sanitized.furniture as { placed?: unknown }).placed;
+        patch.furnitureCount =
+          typeof req.body?.furnitureCount === 'number'
+            ? Math.max(0, Math.floor(req.body.furnitureCount))
+            : Array.isArray(placed)
+            ? placed.length
+            : 0;
+      }
+      const updated = localStore.updateWorld(worldId, patch) ?? found;
+      res.json({
+        world: {
+          id: updated.id,
+          code: updated.code,
+          ownerAccountId: updated.ownerAccountId,
+          ownerUsername: updated.ownerUsername,
+          name: updated.name,
+          description: updated.description,
+          isPublic: updated.isPublic,
+          timeOfDay: sanitizeTimeOfDay(updated.timeOfDay),
+          previewImage: updated.previewImage,
+          modifiedCount: updated.modifiedCount,
+          furnitureCount: updated.furnitureCount,
+          onlineCount: rooms.get(updated.id)?.clients.size ?? 0,
+          updatedAt: toIsoString(updated.updatedAt),
+        },
+      });
+      return;
+    }
 
     try {
       const existing = await db
@@ -935,6 +1349,30 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
     const acc = req.account!;
     const worldId = String(req.params.id || '').trim();
 
+    if (!isSqlConfigured()) {
+      const existing = localStore.findWorldById(worldId);
+      if (!existing) {
+        res.status(404).json({ error: 'Mundo não encontrado.' });
+        return;
+      }
+      if (existing.ownerAccountId !== acc.id) {
+        res.status(403).json({ error: 'Somente o dono pode excluir este mundo.' });
+        return;
+      }
+      const room = rooms.get(worldId);
+      if (room) {
+        if (room.saveTimer) clearTimeout(room.saveTimer);
+        for (const client of room.clients.values()) {
+          sendWs(client.ws, { type: 'error', message: 'O dono excluiu este mundo.' });
+          client.ws.close();
+        }
+        rooms.delete(worldId);
+      }
+      localStore.deleteWorld(worldId);
+      res.json({ ok: true });
+      return;
+    }
+
     try {
       const existing = await db
         .select({ ownerAccountId: worlds.ownerAccountId })
@@ -981,6 +1419,20 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
     });
   });
 
+  // Keepalive ping every 25s so Cloud Run / reverse proxies never close idle multiplayer sockets
+  const wsHeartbeat = setInterval(() => {
+    for (const clientWs of wss.clients) {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, 25000);
+  wsHeartbeat.unref?.();
+
   wss.on('connection', (ws) => {
     let activeClient: LiveClient | null = null;
 
@@ -991,8 +1443,16 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
       const room = rooms.get(client.worldId);
       if (!room) return;
       room.clients.delete(client.id);
+      room.sleepingIds.delete(client.id);
       broadcastRoom(room, { type: 'player:leave', playerId: client.id });
-      if (room.clients.size === 0) {
+      if (room.clients.size > 0) {
+        evaluateRoomSleep(room);
+      } else {
+        cancelRoomSleepTimer(room);
+        savedRoomClocks.set(room.worldId, {
+          gameClockMinutes: getRoomClockMinutes(room),
+          anchorMs: Date.now(),
+        });
         if (room.dirty) {
           void flushRoomToDb(room).finally(() => {
             if (rooms.get(room.worldId)?.clients.size === 0) {
@@ -1025,10 +1485,6 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
 
       if (msg.type === 'room:join') {
         detachClient();
-        if (!isSqlConfigured()) {
-          sendWs(ws, { type: 'error', message: 'Banco SQL indisponível para modo online.' });
-          return;
-        }
         const worldId = typeof msg.worldId === 'string' ? msg.worldId.trim() : '';
         if (!worldId) {
           sendWs(ws, { type: 'error', message: 'Mundo inválido.' });
@@ -1036,12 +1492,33 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
         }
 
         try {
-          const rows = await db
-            .select()
-            .from(worlds)
-            .where(eq(worlds.id, worldId))
-            .limit(1);
-          const worldRow = rows[0];
+          let worldRow: {
+            id: string;
+            code: string;
+            name: string;
+            ownerAccountId: number;
+            isPublic: boolean;
+            timeOfDay: string;
+          } | null = null;
+
+          if (!isSqlConfigured()) {
+            worldRow = localStore.findWorldById(worldId);
+          } else {
+            const rows = await db
+              .select({
+                id: worlds.id,
+                code: worlds.code,
+                name: worlds.name,
+                ownerAccountId: worlds.ownerAccountId,
+                isPublic: worlds.isPublic,
+                timeOfDay: worlds.timeOfDay,
+              })
+              .from(worlds)
+              .where(eq(worlds.id, worldId))
+              .limit(1);
+            worldRow = rows[0] ?? null;
+          }
+
           if (!worldRow) {
             sendWs(ws, { type: 'error', message: 'Mundo não encontrado.' });
             return;
@@ -1061,11 +1538,23 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
 
           let room = rooms.get(worldRow.id);
           if (!room) {
+            const savedClock = savedRoomClocks.get(worldRow.id);
+            const nowMs = Date.now();
+            const initialClock = savedClock
+              ? savedClock.gameClockMinutes +
+                Math.min(120, Math.max(0, (nowMs - savedClock.anchorMs) / 1000)) *
+                  ROOM_IN_GAME_MIN_PER_REAL_SEC
+              : ROOM_DEFAULT_CLOCK_MINUTES;
             room = {
               worldId: worldRow.id,
               worldCode: worldRow.code,
               worldName: worldRow.name,
               timeOfDay: sanitizeTimeOfDay(worldRow.timeOfDay),
+              gameClockMinutes: initialClock,
+              clockAnchorMs: nowMs,
+              sleepingIds: new Set(),
+              sleepTimer: null,
+              sleepResolveAtMs: null,
               clients: new Map(),
               pendingVoxels: new Map(),
               latestFurniture: null,
@@ -1104,18 +1593,44 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
           const existingPlayers = Array.from(room.clients.values()).map((c) => c.state);
           room.clients.set(playerId, client);
 
-          const msgs = await db
-            .select({
-              id: worldMessages.id,
-              senderName: worldMessages.senderName,
-              senderSkinId: worldMessages.senderSkinId,
-              message: worldMessages.message,
-              createdAt: worldMessages.createdAt,
-            })
-            .from(worldMessages)
-            .where(eq(worldMessages.worldId, worldRow.id))
-            .orderBy(desc(worldMessages.id))
-            .limit(35);
+          const roomMsgs: ChatMessageItem[] = !isSqlConfigured()
+            ? localStore.getMessages(worldRow.id, 35).map((m) => ({
+                id: m.id,
+                senderName: m.senderName,
+                senderSkinId: m.senderSkinId,
+                message: m.message,
+                createdAt: toIsoString(m.createdAt),
+              }))
+            : (
+                await db
+                  .select({
+                    id: worldMessages.id,
+                    senderName: worldMessages.senderName,
+                    senderSkinId: worldMessages.senderSkinId,
+                    message: worldMessages.message,
+                    createdAt: worldMessages.createdAt,
+                  })
+                  .from(worldMessages)
+                  .where(eq(worldMessages.worldId, worldRow.id))
+                  .orderBy(desc(worldMessages.id))
+                  .limit(35)
+              )
+                .reverse()
+                .map((m) => ({
+                  id: m.id,
+                  senderName: m.senderName,
+                  senderSkinId: m.senderSkinId,
+                  message: m.message,
+                  createdAt: m.createdAt.toISOString(),
+                }));
+
+          // Newcomer joined while others might be waiting to sleep -> cancel pending wake
+          if (room.sleepTimer) {
+            cancelRoomSleepTimer(room);
+          }
+          const joinNowMs = Date.now();
+          const joinClockMinutes = getRoomClockMinutes(room, joinNowMs);
+          const sleepState = buildSleepState(room);
 
           sendWs(ws, {
             type: 'room:joined',
@@ -1123,18 +1638,18 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
             worldId: worldRow.id,
             worldCode: worldRow.code,
             worldName: worldRow.name,
-            timeOfDay: room.timeOfDay,
+            timeOfDay: todFromMinutes(joinClockMinutes),
+            clockMinutes: joinClockMinutes,
+            clockServerMs: joinNowMs,
+            sleepState,
             players: existingPlayers,
-            messages: msgs.reverse().map((m) => ({
-              id: m.id,
-              senderName: m.senderName,
-              senderSkinId: m.senderSkinId,
-              message: m.message,
-              createdAt: m.createdAt.toISOString(),
-            })),
+            messages: roomMsgs,
           });
 
           broadcastRoom(room, { type: 'player:join', player: state }, playerId);
+          if (sleepState.sleepingIds.length > 0) {
+            broadcastRoom(room, { type: 'sleep:state', state: sleepState }, playerId);
+          }
         } catch (err) {
           console.error('WS room:join error:', err);
           sendWs(ws, { type: 'error', message: 'Erro ao entrar no mundo online.' });
@@ -1225,9 +1740,30 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
 
       if (msg.type === 'world:time') {
         const tod = sanitizeTimeOfDay(msg.timeOfDay);
+        const now = Date.now();
+        const nextMinutes = advanceRoomClockToTod(getRoomClockMinutes(room, now), tod);
+        room.gameClockMinutes = nextMinutes;
+        room.clockAnchorMs = now;
         room.timeOfDay = tod;
+        savedRoomClocks.set(room.worldId, { gameClockMinutes: nextMinutes, anchorMs: now });
         scheduleRoomFlush(room);
+        broadcastRoom(room, {
+          type: 'clock:sync',
+          clockMinutes: nextMinutes,
+          clockServerMs: now,
+          timeOfDay: tod,
+        });
         broadcastRoom(room, { type: 'world:time', fromId: activeClient.id, timeOfDay: tod }, activeClient.id);
+        return;
+      }
+
+      if (msg.type === 'sleep:toggle') {
+        if (msg.sleeping) {
+          room.sleepingIds.add(activeClient.id);
+        } else {
+          room.sleepingIds.delete(activeClient.id);
+        }
+        evaluateRoomSleep(room);
         return;
       }
 
@@ -1298,17 +1834,29 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
       }
 
       if (msg.type === 'voice:state') {
-        broadcastRoom(
-          room,
-          {
-            type: 'voice:state',
-            fromId: activeClient.id,
-            muted: Boolean(msg.muted),
-            speaking: Boolean(msg.speaking),
-            inCallWith: typeof msg.inCallWith === 'string' ? msg.inCallWith : null,
-          },
-          activeClient.id
-        );
+        const callAction =
+          msg.callAction === 'ready' ||
+          msg.callAction === 'ring' ||
+          msg.callAction === 'decline' ||
+          msg.callAction === 'hangup'
+            ? msg.callAction
+            : undefined;
+        const outgoing: ServerWsMessage = {
+          type: 'voice:state',
+          fromId: activeClient.id,
+          muted: Boolean(msg.muted),
+          speaking: Boolean(msg.speaking),
+          inCallWith: typeof msg.inCallWith === 'string' ? msg.inCallWith : null,
+          ...(callAction ? { callAction } : {}),
+        };
+        if (typeof msg.targetId === 'string' && msg.targetId) {
+          const target = room.clients.get(msg.targetId);
+          if (target && target.ws.readyState === WebSocket.OPEN) {
+            sendWs(target.ws, outgoing);
+          }
+        } else {
+          broadcastRoom(room, outgoing, activeClient.id);
+        }
         return;
       }
 
@@ -1376,6 +1924,13 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
           } catch (err) {
             console.error('Chat persist error:', err);
           }
+        } else {
+          localStore.addMessage({
+            worldId: room.worldId,
+            senderName: payload.senderName,
+            senderSkinId: payload.senderSkinId,
+            message: payload.message,
+          });
         }
       }
     });
@@ -1385,6 +1940,7 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
   });
 
   return async () => {
+    clearInterval(wsHeartbeat);
     const flushJobs: Promise<void>[] = [];
     for (const room of rooms.values()) {
       if (room.saveTimer) {
@@ -1396,6 +1952,7 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
       }
     }
     await Promise.allSettled(flushJobs);
+    if (!isSqlConfigured()) localStore.flushSync();
     wss.close();
   };
 }

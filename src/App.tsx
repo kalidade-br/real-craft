@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Armchair,
   ArrowUpFromLine,
+  Banknote,
   Box,
   Car,
   Compass,
   Download,
   Droplets,
+  Store,
   Eye,
   EyeOff,
   Feather,
@@ -18,6 +20,8 @@ import {
   Moon,
   MoreHorizontal,
   Pause,
+  PhoneIncoming,
+  PhoneOff,
   Play,
   Redo2,
   RefreshCw,
@@ -54,7 +58,10 @@ import { GamepadSettingsModal } from './components/GamepadSettingsModal';
 import { MinecraftLobby } from './components/MinecraftLobby';
 import { MultiplayerChat } from './components/MultiplayerChat';
 import { BankTerminalModal } from './components/BankTerminalModal';
+import { GameCalendarHud } from './components/GameCalendarHud';
 import { MarketCheckoutModal } from './components/MarketCheckoutModal';
+import { MarketShelfModal } from './components/MarketShelfModal';
+import { SleepOverlay } from './components/SleepOverlay';
 import { VoiceHudBar } from './components/VoiceHudBar';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import type { CommerceAnchor } from './game/cityCommerce3D';
@@ -70,9 +77,20 @@ import {
   type PixTransactionRecord,
   type WhatsAppMsg,
 } from './game/economyTypes';
-import { PRODUCT_BY_ID } from './game/marketCatalog';
+import { PRODUCT_BY_ID, type ProductCategory } from './game/marketCatalog';
+import {
+  advanceClockToTimeOfDay,
+  getGameCalendarState,
+  getPendingPaydayMonthKeys,
+  IN_GAME_MINUTES_PER_REAL_SECOND,
+  loadGameClock,
+  MONTHLY_SALARY_BRL,
+  saveGameClock,
+  type GameClockPersisted,
+} from './game/gameClock';
 import {
   computeCartTotal,
+  creditMonthlySalary,
   ensureFirestoreBankAccount,
   getOrCreateLocalAccount,
   loadCart,
@@ -95,7 +113,11 @@ import {
   subscribeWhatsAppGlobal,
   updateBankProfile,
 } from './game/realLifeStore';
-import { ProximityVoiceManager, type VoicePeerHud } from './game/voiceChat';
+import {
+  ProximityVoiceManager,
+  type IncomingCallInfo,
+  type VoicePeerHud,
+} from './game/voiceChat';
 import {
   GamepadAction,
   GamepadConfig,
@@ -110,6 +132,7 @@ import type {
   AccountProfile,
   ChatMessageItem,
   RemotePlayerState,
+  RoomSleepState,
   WorldDetail,
   WorldSummary,
 } from './game/multiplayerTypes';
@@ -408,11 +431,32 @@ export default function App() {
     mode: 'cart' | 'checkout';
     cashierName: string;
   } | null>(null);
+  const [shelfModal, setShelfModal] = useState<{
+    initialCategory: ProductCategory | 'Todos';
+    title: string;
+  } | null>(null);
+  const [gameClock, setGameClock] = useState<GameClockPersisted>(() => loadGameClock());
+  const gameClockRef = useRef<GameClockPersisted>(gameClock);
+  const [paydayBanner, setPaydayBanner] = useState<string | null>(null);
+  const paydayTimerRef = useRef<number | null>(null);
+  const calendarState = useMemo(
+    () => getGameCalendarState(gameClock.totalGameMinutes),
+    [gameClock.totalGameMinutes]
+  );
+  const [isSleeping, setIsSleeping] = useState(false);
+  const [sleepState, setSleepState] = useState<RoomSleepState | null>(null);
+  const [soloSleepWaking, setSoloSleepWaking] = useState(false);
+  const soloSleepTimerRef = useRef<number | null>(null);
+  const isSleepingRef = useRef(false);
+  const applySyncedClockRef = useRef<
+    ((nextMinutes: number, nextTod?: TimeOfDay, silentPayday?: boolean) => void) | null
+  >(null);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [voiceLocalSpeaking, setVoiceLocalSpeaking] = useState(false);
   const [voicePeers, setVoicePeers] = useState<VoicePeerHud[]>([]);
   const [directCallTargetId, setDirectCallTargetId] = useState<string | null>(null);
+  const [incomingCall, setIncomingCall] = useState<IncomingCallInfo | null>(null);
   const voiceManagerRef = useRef<ProximityVoiceManager | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
   const [pcState, setPcState] = useState<{
@@ -679,12 +723,18 @@ export default function App() {
 
   const handleChangeCartQty = useCallback((productId: string, delta: number) => {
     setCart((prev) => {
-      const next = prev
-        .map((item) => (item.productId === productId ? { ...item, qty: item.qty + delta } : item))
-        .filter((item) => item.qty > 0);
+      const exists = prev.some((item) => item.productId === productId);
+      const next = exists
+        ? prev
+            .map((item) => (item.productId === productId ? { ...item, qty: item.qty + delta } : item))
+            .filter((item) => item.qty > 0)
+        : delta > 0
+        ? [...prev, { productId, qty: delta }]
+        : prev;
       saveCart(next);
       return next;
     });
+    if (delta > 0) soundManager.playSelect();
   }, []);
 
   const handleClearCart = useCallback(() => {
@@ -753,8 +803,15 @@ export default function App() {
         engineRef.current?.setModalOpen(true);
         setBankModalLabel(anchor.bankLabel || anchor.label);
         soundManager.playRemoteClick();
-      } else if (anchor.kind === 'market_product' && anchor.productId) {
-        addProductToCart(anchor.productId);
+      } else if (anchor.kind === 'market_product') {
+        if (document.pointerLockElement) document.exitPointerLock?.();
+        engineRef.current?.setModalOpen(true);
+        const prod = anchor.productId ? PRODUCT_BY_ID[anchor.productId] : undefined;
+        setShelfModal({
+          initialCategory: prod?.category || 'Todos',
+          title: prod ? `Prateleira • ${prod.category}` : 'Gôndola do Supermercado Andreazza',
+        });
+        soundManager.playRemoteClick();
       } else if (anchor.kind === 'market_cart') {
         if (document.pointerLockElement) document.exitPointerLock?.();
         engineRef.current?.setModalOpen(true);
@@ -767,7 +824,7 @@ export default function App() {
         soundManager.playRemoteClick();
       }
     },
-    [addProductToCart]
+    []
   );
 
   const handleSwitchBank = useCallback(
@@ -981,6 +1038,7 @@ export default function App() {
   const handleToggleVoiceMute = useCallback(() => {
     const vm = voiceManagerRef.current;
     if (!vm || !vm.isEnabled()) return;
+    vm.resumeAudio();
     const next = !vm.isMuted();
     vm.setMuted(next);
     setVoiceMuted(next);
@@ -999,12 +1057,36 @@ export default function App() {
         setVoiceEnabled(true);
         setVoiceMuted(false);
       }
+      vm.resumeAudio();
       vm.setDirectCall(playerId);
       setDirectCallTargetId(playerId);
       showActionToast(`Ligando para ${name || 'jogador'}...`);
     },
     [showActionToast]
   );
+
+  const handleAcceptIncomingCall = useCallback(async () => {
+    const vm = voiceManagerRef.current;
+    if (!vm || !incomingCall) return;
+    const { fromId, displayName } = incomingCall;
+    setIncomingCall(null);
+    const res = await vm.acceptIncomingCall(fromId);
+    if (!res.ok) {
+      showActionToast(res.error || 'Permita o microfone para atender.');
+      return;
+    }
+    setVoiceEnabled(true);
+    setVoiceMuted(vm.isMuted());
+    setDirectCallTargetId(fromId);
+    showActionToast(`Em ligação com ${displayName}`);
+  }, [incomingCall, showActionToast]);
+
+  const handleDeclineIncomingCall = useCallback(() => {
+    const vm = voiceManagerRef.current;
+    if (!vm || !incomingCall) return;
+    vm.declineIncomingCall(incomingCall.fromId);
+    setIncomingCall(null);
+  }, [incomingCall]);
 
   const handleHangupDirectCall = useCallback(() => {
     voiceManagerRef.current?.setDirectCall(null);
@@ -1242,8 +1324,20 @@ export default function App() {
       onSendIce: (toId, candidate) => {
         mpClientRef.current?.sendVoiceIce(toId, candidate);
       },
-      onSendState: (mutedState, speakingState, inCallWith) => {
-        mpClientRef.current?.sendVoiceState(mutedState, speakingState, inCallWith);
+      onSendState: (mutedState, speakingState, inCallWith, callAction, targetId) => {
+        mpClientRef.current?.sendVoiceState(
+          mutedState,
+          speakingState,
+          inCallWith,
+          callAction,
+          targetId
+        );
+      },
+      onIncomingCall: (call) => {
+        setIncomingCall(call);
+      },
+      onDirectCallChange: (targetPlayerId) => {
+        setDirectCallTargetId(targetPlayerId);
       },
       onHudUpdate: (peers, localSpeaking) => {
         setVoicePeers(peers);
@@ -1262,8 +1356,13 @@ export default function App() {
         engine?.setVehicleSelfPlayerId(info.selfId);
         voiceManager.setSelfId(info.selfId);
         setChatMessages(info.messages);
-        setTimeOfDay(info.timeOfDay);
-        engine?.setTimeOfDay(info.timeOfDay);
+        if (typeof info.clockMinutes === 'number') {
+          applySyncedClockRef.current?.(info.clockMinutes, info.timeOfDay, true);
+        } else {
+          setTimeOfDay(info.timeOfDay);
+          engine?.setTimeOfDay(info.timeOfDay);
+        }
+        setSleepState(info.sleepState ?? null);
         showActionToast(`Online em "${info.worldName}" (#${info.worldCode})`);
       },
       onPlayersChange: (players) => {
@@ -1281,6 +1380,22 @@ export default function App() {
         setTimeOfDay(tod);
         engine?.setTimeOfDay(tod);
       },
+      onClockSync: (clockMinutes, _serverMs, tod) => {
+        applySyncedClockRef.current?.(clockMinutes, tod);
+      },
+      onSleepState: (state) => {
+        setSleepState(state);
+      },
+      onSleepWake: (ev) => {
+        applySyncedClockRef.current?.(ev.clockMinutes, ev.timeOfDay);
+        isSleepingRef.current = false;
+        setIsSleeping(false);
+        setSoloSleepWaking(false);
+        const hrs = Math.floor(ev.skippedMinutes / 60);
+        const mins = ev.skippedMinutes % 60;
+        showActionToast(`Bom dia! Vocês dormiram ${hrs}h${mins > 0 ? `${String(mins).padStart(2, '0')}m` : ''}.`);
+        soundManager.playRemoteOk();
+      },
       onChatMessage: (msg) => {
         setChatMessages((prev) => [...prev.slice(-49), msg]);
       },
@@ -1293,8 +1408,8 @@ export default function App() {
       onVoiceIce: (fromId, candidate) => {
         void voiceManager.handleIce(fromId, candidate);
       },
-      onVoiceState: (fromId, mutedState, speakingState, inCallWith) => {
-        voiceManager.handlePeerState(fromId, mutedState, speakingState, inCallWith);
+      onVoiceState: (fromId, mutedState, speakingState, inCallWith, callAction) => {
+        voiceManager.handlePeerState(fromId, mutedState, speakingState, inCallWith, callAction);
       },
       onPixReceived: (ev) => {
         const cur = bankAccountRef.current;
@@ -1486,6 +1601,7 @@ export default function App() {
         !activeStation &&
         !bankModalLabel &&
         !marketModal &&
+        !shelfModal &&
         !vehicleHud &&
         nearbyCommerce
       ) {
@@ -1533,6 +1649,7 @@ export default function App() {
     activeBlockId,
     bankModalLabel,
     marketModal,
+    shelfModal,
     vehicleHud,
     nearbyCommerce,
     handleCommerceInteract,
@@ -1759,13 +1876,191 @@ export default function App() {
     engineRef.current?.setControlMode(mode);
   };
 
+  // Keep ref in sync so WebSocket callbacks always apply synced clock + payday safely
+  const applySyncedClock = useCallback(
+    (nextMinutes: number, explicitTod?: TimeOfDay, silentFirstJoin = false) => {
+      const prev = gameClockRef.current;
+      const nextCal = getGameCalendarState(nextMinutes);
+      const tod = explicitTod ?? nextCal.timeOfDay;
+      setTimeOfDay(tod);
+      engineRef.current?.setTimeOfDay(tod);
+
+      let nextLastPayday = prev.lastPaydayMonthKey;
+      if (!silentFirstJoin && nextMinutes > prev.totalGameMinutes) {
+        const pendingPaydays = getPendingPaydayMonthKeys(
+          prev.totalGameMinutes,
+          nextMinutes,
+          prev.lastPaydayMonthKey
+        );
+        for (const p of pendingPaydays) {
+          const { account: credited, tx } = creditMonthlySalary(
+            bankAccountRef.current,
+            p.label,
+            MONTHLY_SALARY_BRL
+          );
+          bankAccountRef.current = credited;
+          setBankAccount(credited);
+          setPixTransactions((old) => [tx, ...old].slice(0, 60));
+          nextLastPayday = p.monthKey;
+          setPaydayBanner(`Dia 30! Salário de ${formatBRL(MONTHLY_SALARY_BRL)} depositado (${p.label})`);
+          if (paydayTimerRef.current) window.clearTimeout(paydayTimerRef.current);
+          paydayTimerRef.current = window.setTimeout(() => setPaydayBanner(null), 8000);
+          showPhoneBanner(`Salário recebido: +${formatBRL(MONTHLY_SALARY_BRL)} (${p.label})`);
+          soundManager.playRemoteOk();
+        }
+      } else if (silentFirstJoin && !nextLastPayday && nextCal.day >= 30) {
+        // Avoid instant retroactive spam when first joining a room already on day 30
+        nextLastPayday = prev.lastPaydayMonthKey;
+      }
+
+      const nextClock: GameClockPersisted = {
+        totalGameMinutes: nextMinutes,
+        lastRealMs: Date.now(),
+        lastPaydayMonthKey: nextLastPayday,
+      };
+      gameClockRef.current = nextClock;
+      setGameClock(nextClock);
+      saveGameClock(nextClock);
+    },
+    [showPhoneBanner]
+  );
+
+  useEffect(() => {
+    applySyncedClockRef.current = applySyncedClock;
+  }, [applySyncedClock]);
+
+  const handleStartSleeping = useCallback(() => {
+    if (!seatedInfo || seatedInfo.kind !== 'lie') return;
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    isSleepingRef.current = true;
+    setIsSleeping(true);
+    setSoloSleepWaking(false);
+    soundManager.playSelect();
+
+    if (activeWorld && wsStatus === 'connected') {
+      mpClientRef.current?.sendSleepToggle(true);
+      return;
+    }
+
+    // Single-player / offline: fade dark with Zzz, then skip 7h to 8h!
+    if (soloSleepTimerRef.current) window.clearTimeout(soloSleepTimerRef.current);
+    setSoloSleepWaking(true);
+    soloSleepTimerRef.current = window.setTimeout(() => {
+      soloSleepTimerRef.current = null;
+      if (!isSleepingRef.current) return;
+      const skippedMinutes = 420 + Math.floor(Math.random() * 61); // 7h00 to 8h00
+      const nextMinutes = gameClockRef.current.totalGameMinutes + skippedMinutes;
+      applySyncedClock(nextMinutes);
+      isSleepingRef.current = false;
+      setIsSleeping(false);
+      setSoloSleepWaking(false);
+      const hrs = Math.floor(skippedMinutes / 60);
+      const mins = skippedMinutes % 60;
+      showActionToast(`Bom dia! Você dormiu ${hrs}h${mins > 0 ? `${String(mins).padStart(2, '0')}m` : ''}.`);
+      soundManager.playRemoteOk();
+    }, 2800);
+  }, [seatedInfo, activeWorld, wsStatus, applySyncedClock, showActionToast]);
+
+  const handleStopSleeping = useCallback((alsoStandUp = true) => {
+    if (soloSleepTimerRef.current) {
+      window.clearTimeout(soloSleepTimerRef.current);
+      soloSleepTimerRef.current = null;
+    }
+    const wasSleeping = isSleepingRef.current;
+    isSleepingRef.current = false;
+    setIsSleeping(false);
+    setSoloSleepWaking(false);
+    if (wasSleeping && activeWorld && wsStatus === 'connected') {
+      mpClientRef.current?.sendSleepToggle(false);
+    }
+    if (alsoStandUp) {
+      engineRef.current?.standUpFromFurniture();
+    }
+  }, [activeWorld, wsStatus]);
+
+  // Ensure getting out of bed always cancels sleep vote immediately
+  useEffect(() => {
+    if (!seatedInfo && isSleepingRef.current) {
+      handleStopSleeping(false);
+    }
+  }, [seatedInfo, handleStopSleeping]);
+
   const handleTimeChange = (tod: TimeOfDay) => {
     setTimeOfDay(tod);
     engineRef.current?.setTimeOfDay(tod);
+    // Advance clock smoothly to match selected lighting period
+    const cur = gameClockRef.current;
+    const advancedMinutes = advanceClockToTimeOfDay(cur.totalGameMinutes, tod);
+    applySyncedClock(advancedMinutes, tod);
     if (activeWorld) {
       mpClientRef.current?.sendTimeOfDay(tod);
     }
   };
+
+  // Accelerated real-time clock: every 5 real minutes = 12 in-game hours.
+  // Automatically syncs sky lighting and pays R$ 1.742,00 on Day 30 of each month!
+  useEffect(() => {
+    if (!started || lobbyOpen) return;
+    let tickCount = 0;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const prev = gameClockRef.current;
+      const elapsedSec = Math.min(15, Math.max(0.25, (now - prev.lastRealMs) / 1000));
+      const nextMinutes = prev.totalGameMinutes + elapsedSec * IN_GAME_MINUTES_PER_REAL_SECOND;
+
+      const prevCal = getGameCalendarState(prev.totalGameMinutes);
+      const nextCal = getGameCalendarState(nextMinutes);
+
+      // Update sky lighting when period shifts
+      if (prevCal.timeOfDay !== nextCal.timeOfDay) {
+        setTimeOfDay(nextCal.timeOfDay);
+        engineRef.current?.setTimeOfDay(nextCal.timeOfDay);
+      }
+
+      // Check Day 30 payday
+      const pendingPaydays = getPendingPaydayMonthKeys(
+        prev.totalGameMinutes,
+        nextMinutes,
+        prev.lastPaydayMonthKey
+      );
+      let nextLastPayday = prev.lastPaydayMonthKey;
+      for (const p of pendingPaydays) {
+        const { account: credited, tx } = creditMonthlySalary(
+          bankAccountRef.current,
+          p.label,
+          MONTHLY_SALARY_BRL
+        );
+        bankAccountRef.current = credited;
+        setBankAccount(credited);
+        setPixTransactions((old) => [tx, ...old].slice(0, 60));
+        nextLastPayday = p.monthKey;
+
+        setPaydayBanner(`Dia 30! Salário de ${formatBRL(MONTHLY_SALARY_BRL)} depositado no seu banco!`);
+        if (paydayTimerRef.current) window.clearTimeout(paydayTimerRef.current);
+        paydayTimerRef.current = window.setTimeout(() => setPaydayBanner(null), 8000);
+        showPhoneBanner(`Salário recebido: +${formatBRL(MONTHLY_SALARY_BRL)} (${p.label})`);
+        soundManager.playRemoteOk();
+      }
+
+      const nextClock: GameClockPersisted = {
+        totalGameMinutes: nextMinutes,
+        lastRealMs: now,
+        lastPaydayMonthKey: nextLastPayday,
+      };
+      gameClockRef.current = nextClock;
+      setGameClock(nextClock);
+
+      tickCount++;
+      if (tickCount % 5 === 0 || pendingPaydays.length > 0) {
+        saveGameClock(nextClock);
+      }
+    }, 1000);
+
+    return () => {
+      window.clearInterval(timer);
+      saveGameClock(gameClockRef.current);
+    };
+  }, [started, lobbyOpen, showPhoneBanner]);
 
   const handleToggleMute = () => {
     const next = !muted;
@@ -2251,6 +2546,28 @@ export default function App() {
                 )}
               </div>
 
+              {started && !lobbyOpen && (
+                <GameCalendarHud
+                  calendar={calendarState}
+                  lastPaydayMonthKey={gameClock.lastPaydayMonthKey}
+                  onOpenBank={() => {
+                    setPhoneInitialApp('bank');
+                    setPhoneInitialBankTab('home');
+                    setPhoneOpen(true);
+                  }}
+                />
+              )}
+
+              {paydayBanner && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="fixed top-14 left-1/2 -translate-x-1/2 z-[125] pointer-events-auto flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 to-emerald-500 text-slate-950 font-black text-xs sm:text-sm shadow-2xl border border-yellow-200 animate-bounce"
+                >
+                  <Banknote className="w-5 h-5 shrink-0" />
+                  <span>{paydayBanner}</span>
+                </div>
+              )}
+
               {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && (
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
@@ -2331,6 +2648,41 @@ export default function App() {
                       void handleStartDirectCall(pid, peer?.displayName);
                     }}
                   />
+                  {incomingCall && (
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      className="fixed top-14 left-1/2 -translate-x-1/2 z-[120] pointer-events-auto flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-slate-950/95 border border-emerald-400/50 shadow-2xl backdrop-blur-md text-white"
+                    >
+                      <span className="w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 animate-pulse shrink-0">
+                        <PhoneIncoming className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0 pr-1">
+                        <div className="text-[11px] font-semibold text-emerald-300 leading-tight">
+                          Ligação recebida
+                        </div>
+                        <div className="text-xs font-bold truncate max-w-[140px]">
+                          {incomingCall.displayName}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleAcceptIncomingCall()}
+                        className="h-8 px-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                      >
+                        <PhoneIncoming className="w-3.5 h-3.5" />
+                        Atender
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDeclineIncomingCall}
+                        className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                      >
+                        <PhoneOff className="w-3.5 h-3.5" />
+                        Recusar
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -2509,6 +2861,27 @@ export default function App() {
                           {cart.reduce((s, i) => s + i.qty, 0)}
                         </span>
                       )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        if (document.pointerLockElement) document.exitPointerLock?.();
+                        engineRef.current?.setModalOpen(true);
+                        setShelfModal({
+                          initialCategory: 'Todos',
+                          title: 'Gôndola do Supermercado Andreazza',
+                        });
+                        soundManager.playSelect();
+                      }}
+                      className="w-full h-9 px-2.5 rounded-lg flex items-center justify-between text-xs hover:bg-white/10 transition-colors"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Store className="w-4 h-4 text-yellow-300" />
+                        <span>Prateleiras do Mercado</span>
+                      </span>
+                      <span className="text-[10px] font-bold text-yellow-300">2.800+</span>
                     </button>
 
                     <button
@@ -2746,7 +3119,7 @@ export default function App() {
               </div>
             )}
 
-            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && !bankModalLabel && !marketModal && !vehicleHud && nearbyCommerce && (
+            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && !bankModalLabel && !marketModal && !shelfModal && !vehicleHud && nearbyCommerce && (
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
@@ -2793,9 +3166,19 @@ export default function App() {
                     <span>{seatedInfo.kind === 'toilet' ? 'Dar Descarga' : 'Água'}</span>
                   </button>
                 )}
+                {seatedInfo.kind === 'lie' && (
+                  <button
+                    type="button"
+                    onClick={handleStartSleeping}
+                    className="flex items-center gap-1.5 rounded-lg bg-indigo-500/95 hover:bg-indigo-400 active:scale-95 px-2.5 py-1.5 text-xs font-bold text-white transition-all cursor-pointer shadow"
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>Dormir (7–8h)</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => engineRef.current?.standUpFromFurniture()}
+                  onClick={() => handleStopSleeping(true)}
                   className="flex items-center gap-1.5 rounded-lg bg-emerald-500/90 hover:bg-emerald-400 active:scale-95 px-2.5 py-1.5 text-xs font-semibold text-slate-950 transition-all cursor-pointer"
                 >
                   <ArrowUpFromLine className="w-3.5 h-3.5" />
@@ -3822,9 +4205,9 @@ export default function App() {
             }),
           });
           if (resp.ok) {
-            showActionToast('Mundo salvo no Google Cloud SQL!');
+            showActionToast('Mundo salvo no servidor online!');
           } else {
-            showActionToast('Não foi possível salvar no SQL.');
+            showActionToast('Não foi possível salvar o mundo.');
           }
         }}
         onCaptureCurrentSnapshot={() => {
@@ -3887,6 +4270,13 @@ export default function App() {
           onChangeQty={handleChangeCartQty}
           onClearCart={handleClearCart}
           onPayWithCash={handlePayMarketCash}
+          onBrowseShelves={() => {
+            setMarketModal(null);
+            setShelfModal({
+              initialCategory: 'Todos',
+              title: 'Gôndola do Supermercado Andreazza',
+            });
+          }}
           onStartPixQrScan={({ cashierName, amount, brCode }) => {
             setMarketModal(null);
             setPendingPixPayment({
@@ -3906,6 +4296,53 @@ export default function App() {
             engineRef.current?.setModalOpen(false);
             showPhoneBanner(`Escaneie o QR Code de ${formatBRL(amount)}!`);
           }}
+        />
+      )}
+
+      {/* Visual Market Shelf Catalog (choose from 2,800+ products by image) */}
+      {shelfModal && (
+        <MarketShelfModal
+          initialCategory={shelfModal.initialCategory}
+          shelfTitle={shelfModal.title}
+          cart={cart}
+          onClose={() => {
+            setShelfModal(null);
+            engineRef.current?.setModalOpen(paused || lobbyOpen);
+            if (!paused && !lobbyOpen && controlMode === 'pc') {
+              engineRef.current?.requestLock();
+            }
+          }}
+          onChangeQty={handleChangeCartQty}
+          onOpenCart={() => {
+            setShelfModal(null);
+            setMarketModal({ mode: 'cart', cashierName: 'Carla' });
+          }}
+        />
+      )}
+
+      {/* Minecraft-style notice when other players are sleeping in the room */}
+      {started &&
+        !lobbyOpen &&
+        !isSleeping &&
+        Boolean(activeWorld) &&
+        sleepState &&
+        sleepState.sleepingIds.length > 0 && (
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[115] pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-indigo-950/90 border border-indigo-400/50 text-indigo-100 text-xs font-bold shadow-xl backdrop-blur-md">
+            <Moon className="w-3.5 h-3.5 text-indigo-300 animate-pulse" />
+            <span>
+              {sleepState.sleepingNames[0] || 'Jogador'} está dormindo ({sleepState.sleepingIds.length}/{sleepState.totalPlayers}). Deite em uma cama e durma!
+            </span>
+          </div>
+        )}
+
+      {/* Fullscreen dark veil + floating Zzz sleep overlay */}
+      {started && !lobbyOpen && isSleeping && (
+        <SleepOverlay
+          calendar={calendarState}
+          isOnline={Boolean(activeWorld) && wsStatus === 'connected'}
+          sleepState={sleepState}
+          wakingSoon={soloSleepWaking || Boolean(sleepState?.resolveAtMs)}
+          onStandUp={() => handleStopSleeping(true)}
         />
       )}
 

@@ -1,6 +1,47 @@
-export type ProductShape = 'bag' | 'box' | 'carton' | 'bottle' | 'can' | 'loaf' | 'fruit' | 'tray';
+import { buildExpandedMarketProducts } from './marketCatalogExpanded';
 
-export type ProductCategory = 'Grãos & Mercearia' | 'Bebidas' | 'Padaria & Frios' | 'Hortifrúti' | 'Limpeza & Higiene' | 'Doces & Lanches';
+export type ProductShape =
+  | 'bag'
+  | 'box'
+  | 'carton'
+  | 'bottle'
+  | 'can'
+  | 'loaf'
+  | 'fruit'
+  | 'tray'
+  | 'spray'
+  | 'jar'
+  | 'tub'
+  | 'pouch';
+
+export type ProductCategory =
+  | 'Grãos & Mercearia'
+  | 'Bebidas'
+  | 'Padaria & Frios'
+  | 'Laticínios'
+  | 'Açougue & Congelados'
+  | 'Hortifrúti'
+  | 'Doces & Lanches'
+  | 'Café & Matinais'
+  | 'Limpeza & Higiene'
+  | 'Bebê & Infantil'
+  | 'Pet Shop'
+  | 'Bazar & Casa';
+
+export const MARKET_CATEGORIES: ProductCategory[] = [
+  'Grãos & Mercearia',
+  'Bebidas',
+  'Padaria & Frios',
+  'Laticínios',
+  'Açougue & Congelados',
+  'Hortifrúti',
+  'Doces & Lanches',
+  'Café & Matinais',
+  'Limpeza & Higiene',
+  'Bebê & Infantil',
+  'Pet Shop',
+  'Bazar & Casa',
+];
 
 export interface MarketProduct {
   id: string;
@@ -19,7 +60,7 @@ export interface MarketProduct {
   size: [number, number, number]; // [w, h, d] in world units
 }
 
-export const MARKET_PRODUCTS: MarketProduct[] = [
+export const BASE_MARKET_PRODUCTS: MarketProduct[] = [
   // Grãos & Mercearia
   {
     id: 'arroz-tio-joao',
@@ -415,6 +456,13 @@ export const MARKET_PRODUCTS: MarketProduct[] = [
     consumeLabel: 'Comeu uma maçã Gala crocante!',
     size: [0.2, 0.2, 0.2],
   },
+];
+
+const _baseIds = new Set(BASE_MARKET_PRODUCTS.map((p) => p.id));
+
+export const MARKET_PRODUCTS: MarketProduct[] = [
+  ...BASE_MARKET_PRODUCTS,
+  ...buildExpandedMarketProducts(_baseIds),
 ];
 
 export const PRODUCT_BY_ID: Record<string, MarketProduct> = Object.fromEntries(

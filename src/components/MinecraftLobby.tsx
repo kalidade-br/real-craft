@@ -313,7 +313,7 @@ export function MinecraftLobby({
       );
       await loadWorlds(false);
     } catch {
-      setWorldsError('Falha ao conectar ao banco SQL.');
+      setWorldsError('Falha ao conectar ao servidor online.');
     } finally {
       setCreating(false);
     }

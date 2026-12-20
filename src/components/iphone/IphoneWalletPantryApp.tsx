@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Package, Receipt, ShoppingBag } from 'lucide-react';
 import { formatBRL, type MarketOrderReceipt, type PantryItem } from '../../game/economyTypes';
 import { PRODUCT_BY_ID } from '../../game/marketCatalog';
+import { getProductImageDataUrl } from '../../game/productImageRenderer';
 import { soundManager } from '../../game/sound';
 
 interface IphoneWalletPantryAppProps {
@@ -60,12 +61,11 @@ export function IphoneWalletPantryApp({
                     className="p-2 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <div
-                        className="w-8 h-8 rounded-lg flex items-center justify-center text-[8px] font-black shrink-0 border border-white/20"
-                        style={{ background: prod.bgColor, color: prod.textColor }}
-                      >
-                        {prod.brand.slice(0, 3)}
-                      </div>
+                      <img
+                        src={getProductImageDataUrl(prod)}
+                        alt={prod.name}
+                        className="w-9 h-9 rounded-lg bg-slate-100 p-0.5 object-contain shrink-0 border border-white/20"
+                      />
                       <div className="min-w-0">
                         <div className="text-[10px] font-bold truncate">{prod.name}</div>
                         <div className="text-[8.5px] text-slate-400">

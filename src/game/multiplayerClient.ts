@@ -4,6 +4,7 @@ import type {
   ClientWsMessage,
   LocalPlayerMotion,
   RemotePlayerState,
+  RoomSleepState,
   ServerWsMessage,
 } from './multiplayerTypes';
 import type { PlayerSkinConfig } from './skins';
@@ -17,17 +18,34 @@ export interface MultiplayerClientCallbacks {
     worldCode: string;
     worldName: string;
     timeOfDay: 'day' | 'sunset' | 'night';
+    clockMinutes?: number;
+    clockServerMs?: number;
+    sleepState?: RoomSleepState;
     messages: ChatMessageItem[];
   }) => void;
   onPlayersChange?: (players: RemotePlayerState[]) => void;
   onWorldDelta?: (voxels: VoxelSnapshot[], furniture?: FurnitureSaveData) => void;
   onTimeChange?: (timeOfDay: 'day' | 'sunset' | 'night') => void;
+  onClockSync?: (clockMinutes: number, clockServerMs: number, timeOfDay: 'day' | 'sunset' | 'night') => void;
+  onSleepState?: (state: RoomSleepState) => void;
+  onSleepWake?: (ev: {
+    clockMinutes: number;
+    clockServerMs: number;
+    timeOfDay: 'day' | 'sunset' | 'night';
+    skippedMinutes: number;
+  }) => void;
   onVehicleUpdate?: (fromId: string, vehicle: VehicleNetState) => void;
   onChatMessage?: (msg: ChatMessageItem) => void;
   onVoiceOffer?: (fromId: string, sdp: RTCSessionDescriptionInit, directCall?: boolean) => void;
   onVoiceAnswer?: (fromId: string, sdp: RTCSessionDescriptionInit) => void;
   onVoiceIce?: (fromId: string, candidate: RTCIceCandidateInit) => void;
-  onVoiceState?: (fromId: string, muted: boolean, speaking: boolean, inCallWith?: string | null) => void;
+  onVoiceState?: (
+    fromId: string,
+    muted: boolean,
+    speaking: boolean,
+    inCallWith?: string | null,
+    callAction?: 'ready' | 'ring' | 'decline' | 'hangup'
+  ) => void;
   onPixReceived?: (ev: {
     fromNick: string;
     fromBank: string;
@@ -184,6 +202,9 @@ export class MultiplayerClient {
         worldCode: msg.worldCode,
         worldName: msg.worldName,
         timeOfDay: msg.timeOfDay,
+        clockMinutes: msg.clockMinutes,
+        clockServerMs: msg.clockServerMs,
+        sleepState: msg.sleepState,
         messages: msg.messages,
       });
       this.callbacks.onPlayersChange?.(this.getPlayersSnapshot());
@@ -247,6 +268,26 @@ export class MultiplayerClient {
       return;
     }
 
+    if (msg.type === 'clock:sync') {
+      this.callbacks.onClockSync?.(msg.clockMinutes, msg.clockServerMs, msg.timeOfDay);
+      return;
+    }
+
+    if (msg.type === 'sleep:state') {
+      this.callbacks.onSleepState?.(msg.state);
+      return;
+    }
+
+    if (msg.type === 'sleep:wake') {
+      this.callbacks.onSleepWake?.({
+        clockMinutes: msg.clockMinutes,
+        clockServerMs: msg.clockServerMs,
+        timeOfDay: msg.timeOfDay,
+        skippedMinutes: msg.skippedMinutes,
+      });
+      return;
+    }
+
     if (msg.type === 'vehicle:update') {
       this.callbacks.onVehicleUpdate?.(msg.fromId, msg.vehicle);
       return;
@@ -273,7 +314,13 @@ export class MultiplayerClient {
     }
 
     if (msg.type === 'voice:state') {
-      this.callbacks.onVoiceState?.(msg.fromId, msg.muted, msg.speaking, msg.inCallWith);
+      this.callbacks.onVoiceState?.(
+        msg.fromId,
+        msg.muted,
+        msg.speaking,
+        msg.inCallWith,
+        msg.callAction
+      );
       return;
     }
 
@@ -378,6 +425,10 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'world:time', timeOfDay });
   }
 
+  public sendSleepToggle(sleeping: boolean): void {
+    this.sendRaw({ type: 'sleep:toggle', sleeping });
+  }
+
   public sendVehicleUpdate(vehicle: VehicleNetState): void {
     this.sendRaw({ type: 'vehicle:update', vehicle });
   }
@@ -406,8 +457,21 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'voice:ice', toId, candidate });
   }
 
-  public sendVoiceState(muted: boolean, speaking: boolean, inCallWith?: string | null): void {
-    this.sendRaw({ type: 'voice:state', muted, speaking, inCallWith });
+  public sendVoiceState(
+    muted: boolean,
+    speaking: boolean,
+    inCallWith?: string | null,
+    callAction?: 'ready' | 'ring' | 'decline' | 'hangup',
+    targetId?: string
+  ): void {
+    this.sendRaw({
+      type: 'voice:state',
+      muted,
+      speaking,
+      inCallWith,
+      ...(callAction ? { callAction } : {}),
+      ...(targetId ? { targetId } : {}),
+    });
   }
 
   public sendPixNotify(payload: {

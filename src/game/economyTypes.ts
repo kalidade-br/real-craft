@@ -100,10 +100,10 @@ export interface PixTransactionRecord {
   toUid: string;
   fromNick: string;
   toNick: string;
-  fromBank: BankId | 'especie' | 'mercado';
-  toBank: BankId | 'especie' | 'mercado';
+  fromBank: BankId | 'especie' | 'mercado' | 'prefeitura';
+  toBank: BankId | 'especie' | 'mercado' | 'prefeitura';
   amount: number;
-  kind: 'deposit' | 'withdraw' | 'pix' | 'market';
+  kind: 'deposit' | 'withdraw' | 'pix' | 'market' | 'salary';
   description: string;
   createdAt: string;
 }

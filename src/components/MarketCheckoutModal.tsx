@@ -17,6 +17,7 @@ import {
   type MarketCartItem,
 } from '../game/economyTypes';
 import { PRODUCT_BY_ID } from '../game/marketCatalog';
+import { getProductImageDataUrl } from '../game/productImageRenderer';
 import { computeCartTotal } from '../game/realLifeStore';
 import { soundManager } from '../game/sound';
 import { PixQrCanvas } from './PixQrCanvas';
@@ -31,6 +32,7 @@ interface MarketCheckoutModalProps {
   onClearCart: () => void;
   onPayWithCash: (cashierName: string) => { ok: boolean; error?: string };
   onStartPixQrScan: (opts: { cashierName: string; amount: number; brCode: string }) => void;
+  onBrowseShelves?: () => void;
 }
 
 export function MarketCheckoutModal({
@@ -43,6 +45,7 @@ export function MarketCheckoutModal({
   onClearCart,
   onPayWithCash,
   onStartPixQrScan,
+  onBrowseShelves,
 }: MarketCheckoutModalProps) {
   const [step, setStep] = useState<'review' | 'pix_qr'>('review');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -105,8 +108,19 @@ export function MarketCheckoutModal({
 
         <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
           {cart.length === 0 ? (
-            <div className="py-10 text-center text-slate-400 text-sm">
-              Seu carrinho está vazio! Caminhe pelas gôndolas do <b>Supermercado Andreazza</b> e aperte <b>[E]</b> para pegar produtos reais.
+            <div className="py-10 text-center text-slate-400 text-sm flex flex-col items-center gap-3">
+              <span>
+                Seu carrinho está vazio! Explore as prateleiras do <b>Supermercado Andreazza</b> e escolha os produtos pela imagem.
+              </span>
+              {onBrowseShelves && (
+                <button
+                  type="button"
+                  onClick={onBrowseShelves}
+                  className="px-4 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 text-xs font-black shadow cursor-pointer"
+                >
+                  Abrir Prateleiras
+                </button>
+              )}
             </div>
           ) : step === 'pix_qr' ? (
             <div className="flex flex-col items-center gap-3 py-2 text-center">
@@ -152,13 +166,11 @@ export function MarketCheckoutModal({
                       className="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className="w-10 h-10 rounded-lg flex flex-col items-center justify-center text-[8px] font-black shrink-0 border border-white/20 leading-tight"
-                          style={{ background: prod.bgColor, color: prod.textColor }}
-                        >
-                          <span>{prod.brand.slice(0, 4)}</span>
-                          <span className="text-[7px] opacity-80">{prod.weight}</span>
-                        </div>
+                        <img
+                          src={getProductImageDataUrl(prod)}
+                          alt={prod.name}
+                          className="w-11 h-11 rounded-lg bg-slate-100 p-0.5 object-contain shrink-0 border border-white/20"
+                        />
                         <div className="min-w-0">
                           <div className="text-xs font-bold truncate">{prod.name}</div>
                           <div className="text-[11px] text-yellow-300 font-semibold">
@@ -230,8 +242,19 @@ export function MarketCheckoutModal({
                   </button>
                 </div>
               ) : (
-                <div className="text-[11px] text-center text-slate-300 bg-blue-950/50 border border-blue-400/30 rounded-xl p-2.5">
-                  Vá até um dos 3 caixas (<b>Carla</b>, <b>Marcos</b> ou <b>Bia</b>) e aperte <b>[E]</b> para escanear o QR Code PIX ou pagar em espécie!
+                <div className="flex flex-col gap-2">
+                  {onBrowseShelves && (
+                    <button
+                      type="button"
+                      onClick={onBrowseShelves}
+                      className="w-full py-2.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 text-xs font-black shadow cursor-pointer"
+                    >
+                      Explorar mais produtos nas prateleiras
+                    </button>
+                  )}
+                  <div className="text-[11px] text-center text-slate-300 bg-blue-950/50 border border-blue-400/30 rounded-xl p-2.5">
+                    Vá até um dos 3 caixas (<b>Carla</b>, <b>Marcos</b> ou <b>Bia</b>) e aperte <b>[E]</b> para escanear o QR Code PIX ou pagar em espécie!
+                  </div>
                 </div>
               )}
             </>
