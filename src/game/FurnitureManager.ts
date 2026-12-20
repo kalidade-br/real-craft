@@ -1,6 +1,12 @@
 import {
+  AbstractMesh,
+  ArcRotateCamera,
   Color3,
+  Color4,
+  DirectionalLight,
+  HemisphericLight,
   InstancedMesh,
+  Light,
   Mesh,
   PointLight,
   Ray,
@@ -8,6 +14,7 @@ import {
   StandardMaterial,
   Vector3,
 } from '@babylonjs/core';
+import { RenderTargetTexture } from '@babylonjs/core/Materials/Textures/renderTargetTexture';
 import {
   clearFurnitureSave,
   clearMediaStates,
@@ -1116,6 +1123,7 @@ export class FurnitureManager {
       this.loaded = true;
       this.spawnAllSavedAndDefaults();
       this.onReadyCallback?.({ ...previews });
+      void this.captureReal3DPreviewsAsync(previews);
 
     } catch (err) {
       console.error('Erro ao inicializar móveis procedurais:', err);
@@ -3566,6 +3574,326 @@ export class FurnitureManager {
       } else if (!currentlyEnabled && distSq <= showDistSq) {
         inst.mesh.setEnabled(true);
       }
+    }
+  }
+
+  private disposeInstanceRigs(inst: ActiveFurnitureInstance): void {
+    inst.kitchenRig?.dispose();
+    inst.stoveRig?.dispose();
+    inst.pcRig?.dispose();
+    inst.staticRig?.dispose();
+    inst.cornerRig?.dispose();
+    inst.laundryRig?.dispose();
+    inst.parrotRig?.dispose();
+    inst.fruteiraRig?.dispose();
+    inst.kitchenSinkRig?.dispose();
+    inst.marbleDiningRig?.dispose();
+    inst.tvRackRig?.dispose();
+    inst.santaRackRig?.dispose();
+    inst.beigeSofaRig?.dispose();
+    inst.rockingChairRig?.dispose();
+    inst.doubleBoxBedRig?.dispose();
+    inst.darkWardrobeRig?.dispose();
+    inst.pedestalFanRig?.dispose();
+    inst.sonyRackRig?.dispose();
+    inst.sunflowerVaseRig?.dispose();
+    inst.tableFanRig?.dispose();
+    inst.ironGateRig?.dispose();
+    inst.brisanetWifiRig?.dispose();
+    inst.curtainRig?.dispose();
+    inst.wallShelfRig?.dispose();
+    inst.bathroomRig?.dispose();
+  }
+
+  /**
+   * Renders crisp real 3D studio snapshots of every furniture piece from its
+   * actual Babylon.js mesh & textures using an isolated RenderTargetTexture.
+   * Runs one item per frame so gameplay stays silky smooth.
+   */
+  private async captureReal3DPreviewsAsync(
+    previews: Record<string, string>
+  ): Promise<void> {
+    await new Promise<void>((r) => setTimeout(r, 150));
+    if (this.disposed) return;
+
+    const SIZE = 192;
+    const OUT_SIZE = 160;
+    const THUMB_LAYER = 0x20000000;
+
+    const thumbCam = new ArcRotateCamera(
+      'furn_thumb_cam',
+      Math.PI * 0.5 - 0.55,
+      1.24,
+      4.0,
+      Vector3.Zero(),
+      this.scene
+    );
+    thumbCam.layerMask = THUMB_LAYER;
+    thumbCam.minZ = 0.05;
+    thumbCam.maxZ = 80;
+    thumbCam.fov = 0.5;
+
+    const rtt = new RenderTargetTexture(
+      'furn_thumb_rtt',
+      { width: SIZE, height: SIZE },
+      this.scene,
+      false,
+      true
+    );
+    rtt.clearColor = new Color4(0, 0, 0, 0);
+    rtt.activeCamera = thumbCam;
+    rtt.useCameraPostProcesses = false;
+    rtt.samples = 1;
+    rtt.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+
+    const scratch = document.createElement('canvas');
+    scratch.width = SIZE;
+    scratch.height = SIZE;
+    const sctx = scratch.getContext('2d');
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = OUT_SIZE;
+    outCanvas.height = OUT_SIZE;
+    const octx = outCanvas.getContext('2d');
+
+    if (!sctx || !octx) {
+      rtt.dispose();
+      thumbCam.dispose();
+      return;
+    }
+
+    const frontOrientedIds = new Set<string>([
+      CURTAIN_ID,
+      ...WALL_SHELF_CLUTTER_IDS,
+      BRISANET_WIFI_BLACK_ID,
+      IRON_GATE_ID,
+      'tv_home_theater',
+      'tv_panel_ripado',
+      'tv_panel_marmore',
+      'tv_panel_suspenso',
+      'smart_tv_75',
+      'smart_tv_55',
+      'smart_tv_stand_50',
+      'suporte_papel_higienico',
+      'pia_marmore_preto_inox',
+      'prateleira_canto_papai_noel',
+    ]);
+
+    try {
+      let updatedCount = 0;
+
+      for (const def of FURNITURE_CATALOG) {
+        if (this.disposed) break;
+        if (!this.templates.has(def.id)) continue;
+
+        const tempUid = `__thumb_${def.id}`;
+        const tempInst = this.spawnInstance({
+          uid: tempUid,
+          furnitureId: def.id,
+          x: 0,
+          y: 0,
+          z: 0,
+          yaw: 0,
+          isTownDefault: false,
+        });
+        // Remove immediately so world interactions/animations never touch it
+        this.instances.delete(tempUid);
+        if (!tempInst) continue;
+
+        try {
+          const allMeshes: AbstractMesh[] = [tempInst.mesh];
+          for (const d of tempInst.mesh.getChildMeshes(false)) {
+            allMeshes.push(d);
+          }
+
+          // Compute exact world bounding box across visible geometry
+          const minV = new Vector3(Infinity, Infinity, Infinity);
+          const maxV = new Vector3(-Infinity, -Infinity, -Infinity);
+          const visibleMeshes: AbstractMesh[] = [];
+
+          for (const m of allMeshes) {
+            m.layerMask = THUMB_LAYER;
+            m.isPickable = false;
+            m.receiveShadows = false;
+            if (!m.isEnabled(false) || !m.isVisible || m.visibility <= 0.02) continue;
+            if (m instanceof Mesh && m.getTotalVertices() <= 0) continue;
+            if (m instanceof InstancedMesh && m.sourceMesh.getTotalVertices() <= 0) continue;
+            if (m instanceof Mesh) m.refreshBoundingInfo();
+            m.computeWorldMatrix(true);
+            const bi = m.getBoundingInfo().boundingBox;
+            const bmin = bi.minimumWorld;
+            const bmax = bi.maximumWorld;
+            if (
+              !Number.isFinite(bmin.x) ||
+              !Number.isFinite(bmax.x) ||
+              (Math.abs(bmax.x - bmin.x) < 0.001 &&
+                Math.abs(bmax.y - bmin.y) < 0.001 &&
+                Math.abs(bmax.z - bmin.z) < 0.001)
+            ) {
+              continue;
+            }
+            visibleMeshes.push(m);
+            minV.minimizeInPlace(bmin);
+            maxV.maximizeInPlace(bmax);
+          }
+
+          if (visibleMeshes.length === 0 || !Number.isFinite(minV.x)) {
+            continue;
+          }
+
+          const center = minV.add(maxV).scale(0.5);
+          const sizeVec = maxV.subtract(minV);
+          const maxDim = Math.max(0.08, sizeVec.x, sizeVec.y, sizeVec.z);
+          const radius = maxDim * 1.95;
+
+          const isFront = Boolean(def.wallMountable) || frontOrientedIds.has(def.id);
+          thumbCam.alpha = isFront ? Math.PI * 0.5 - 0.30 : Math.PI * 0.5 - 0.56;
+          thumbCam.beta = isFront ? 1.40 : 1.22;
+          thumbCam.target.copyFrom(center);
+          thumbCam.radius = radius;
+          thumbCam.getViewMatrix(true);
+
+          // Temporarily switch lights to clean studio lighting & disable fog
+          const savedFogMode = this.scene.fogMode;
+          const savedAmbient = this.scene.ambientColor.clone();
+          const savedLights: {
+            light: Light;
+            enabled: boolean;
+            intensity: number;
+            diffuse?: Color3;
+            groundColor?: Color3;
+            direction?: Vector3;
+          }[] = [];
+
+          for (const l of this.scene.lights) {
+            const snap: (typeof savedLights)[number] = {
+              light: l,
+              enabled: l.isEnabled(),
+              intensity: l.intensity,
+            };
+            if (l instanceof HemisphericLight) {
+              snap.diffuse = l.diffuse.clone();
+              snap.groundColor = l.groundColor.clone();
+              snap.direction = l.direction.clone();
+              l.setEnabled(true);
+              l.intensity = 0.96;
+              l.diffuse.set(1, 1, 1);
+              l.groundColor.set(0.56, 0.60, 0.66);
+              l.direction.set(0.2, 1, 0.3);
+            } else if (l instanceof DirectionalLight) {
+              snap.diffuse = l.diffuse.clone();
+              snap.direction = l.direction.clone();
+              l.setEnabled(true);
+              l.intensity = 0.82;
+              l.diffuse.set(1, 0.98, 0.94);
+              l.direction.set(-0.45, -0.78, -0.58);
+            } else {
+              l.setEnabled(false);
+            }
+            savedLights.push(snap);
+          }
+
+          this.scene.fogMode = Scene.FOGMODE_NONE;
+          this.scene.ambientColor.set(0.45, 0.48, 0.52);
+          rtt.renderList = visibleMeshes;
+
+          try {
+            rtt.render(true, false);
+          } finally {
+            rtt.renderList = [];
+            this.scene.fogMode = savedFogMode;
+            this.scene.ambientColor.copyFrom(savedAmbient);
+            for (const s of savedLights) {
+              s.light.setEnabled(s.enabled);
+              s.light.intensity = s.intensity;
+              if (s.light instanceof HemisphericLight) {
+                if (s.diffuse) s.light.diffuse.copyFrom(s.diffuse);
+                if (s.groundColor) s.light.groundColor.copyFrom(s.groundColor);
+                if (s.direction) s.light.direction.copyFrom(s.direction);
+              } else if (s.light instanceof DirectionalLight) {
+                if (s.diffuse) s.light.diffuse.copyFrom(s.diffuse);
+                if (s.direction) s.light.direction.copyFrom(s.direction);
+              }
+            }
+          }
+
+          const rawBuf = await rtt.readPixels(0, 0, null, true, false, 0, 0, SIZE, SIZE);
+          if (this.disposed || !rawBuf) continue;
+          const pixels = rawBuf instanceof Uint8Array
+            ? rawBuf
+            : new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength);
+
+          // Flip WebGL Y-up rows into top-down canvas ImageData and detect tight alpha bounds
+          const img = sctx.createImageData(SIZE, SIZE);
+          let bx0 = SIZE;
+          let by0 = SIZE;
+          let bx1 = -1;
+          let by1 = -1;
+          for (let y = 0; y < SIZE; y++) {
+            const srcRow = (SIZE - 1 - y) * SIZE * 4;
+            const dstRow = y * SIZE * 4;
+            for (let x = 0; x < SIZE; x++) {
+              const si = srcRow + x * 4;
+              const di = dstRow + x * 4;
+              const a = pixels[si + 3];
+              img.data[di] = pixels[si];
+              img.data[di + 1] = pixels[si + 1];
+              img.data[di + 2] = pixels[si + 2];
+              img.data[di + 3] = a;
+              if (a > 12) {
+                if (x < bx0) bx0 = x;
+                if (x > bx1) bx1 = x;
+                if (y < by0) by0 = y;
+                if (y > by1) by1 = y;
+              }
+            }
+          }
+          if (bx1 < bx0 || by1 < by0) continue;
+
+          sctx.clearRect(0, 0, SIZE, SIZE);
+          sctx.putImageData(img, 0, 0);
+
+          // Tight crop centered cleanly inside OUT_SIZE x OUT_SIZE with 6% studio margin
+          const cropW = bx1 - bx0 + 1;
+          const cropH = by1 - by0 + 1;
+          const pad = Math.round(OUT_SIZE * 0.06);
+          const avail = OUT_SIZE - pad * 2;
+          const scale = Math.min(avail / cropW, avail / cropH);
+          const drawW = Math.round(cropW * scale);
+          const drawH = Math.round(cropH * scale);
+          const drawX = Math.round((OUT_SIZE - drawW) * 0.5);
+          const drawY = Math.round((OUT_SIZE - drawH) * 0.5);
+
+          octx.clearRect(0, 0, OUT_SIZE, OUT_SIZE);
+          octx.drawImage(scratch, bx0, by0, cropW, cropH, drawX, drawY, drawW, drawH);
+
+          const dataUrl = outCanvas.toDataURL('image/png');
+          previews[def.id] = dataUrl;
+          const tpl = this.templates.get(def.id);
+          if (tpl) tpl.previewUrl = dataUrl;
+          updatedCount++;
+
+          if (updatedCount % 6 === 0 && !this.disposed) {
+            this.onReadyCallback?.({ ...previews });
+          }
+        } finally {
+          this.disposeInstanceRigs(tempInst);
+          tempInst.mesh.dispose();
+        }
+
+        // Yield to the browser so game frame rate stays responsive
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      }
+
+      if (!this.disposed && updatedCount > 0) {
+        this.onReadyCallback?.({ ...previews });
+      }
+    } catch (err) {
+      console.warn('Falha ao gerar miniaturas 3D dos móveis:', err);
+    } finally {
+      rtt.renderList = [];
+      rtt.dispose();
+      thumbCam.dispose();
     }
   }
 
