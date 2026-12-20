@@ -855,6 +855,23 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
     accentColor: '#c4c3c1',
     isProcedural: true,
   },
+  // =========================================================================
+  // PRATELEIRA DE PAREDE 2 BLOCOS (C/ PELÚCIA, SACO AZUL, TECLADOS, ETC.)
+  // =========================================================================
+  {
+    id: 'prateleira_parede_2b',
+    meshIndex: -1,
+    name: 'Prateleira de Parede Cheia (2 Blocos)',
+    category: 'Decoração & Lazer',
+    rawCtr: [0, 0, 0],
+    rawSize: [2.0, 0.88, 0.36],
+    scale: 1,
+    frontYaw: 0,
+    interactiveKind: 'wood',
+    accentColor: '#2563eb',
+    isProcedural: true,
+    wallMountable: true,
+  },
 ];
 
 export const FURNITURE_BY_ID: Record<string, FurnitureDefinition> = Object.fromEntries(

@@ -52,6 +52,7 @@ import { TABLE_FAN_IDS } from './tableFanSet';
 import { IRON_GATE_ID, IRON_GATE_IDS } from './ironGateSet';
 import { BRISANET_WIFI_IDS } from './brisanetWifiSet';
 import { CURTAIN_H, CURTAIN_ID, CURTAIN_IDS, CURTAIN_W } from './curtainSet';
+import { WALL_SHELF_CLUTTER_IDS } from './wallShelfClutterSet';
 import { VenezianaWindowManager } from './venezianaWindow';
 import {
   AABB,
@@ -3194,6 +3195,14 @@ export class VoxelEngine {
       const res = this.furnitureManager.interactCurtainPart(hit.uid, hit.partKey);
       if (res) {
         soundManager.playFabricSway();
+        this.callbacks.onToast?.(res.msg);
+      }
+    } else if (WALL_SHELF_CLUTTER_IDS.has(def.id)) {
+      const res = this.furnitureManager.interactWallShelfPart(hit.uid, hit.partKey);
+      if (res) {
+        if (res.sound === 'fabric') soundManager.playFabricSway();
+        else if (res.sound === 'snap') soundManager.playPlasticSnap(Boolean(res.flag));
+        else soundManager.playSelect();
         this.callbacks.onToast?.(res.msg);
       }
     } else if (def.interactiveKind === 'appliance') {

@@ -258,6 +258,14 @@ import {
   CurtainHandle,
   renderCurtainPreviewDataUrl,
 } from './curtainSet';
+import {
+  attachWallShelfParts,
+  buildWallShelfCarcassMesh,
+  buildWallShelfTemplateMesh,
+  renderWallShelfPreviewDataUrl,
+  WALL_SHELF_CLUTTER_IDS,
+  WallShelfClutterHandle,
+} from './wallShelfClutterSet';
 import { sonyAudioEngine } from './sonyAudioEngine';
 import { AABB } from './shapes';
 
@@ -315,6 +323,7 @@ interface ActiveFurnitureInstance {
   ironGateRig?: IronGateHandle;
   brisanetWifiRig?: BrisanetWifiHandle;
   curtainRig?: CurtainHandle;
+  wallShelfRig?: WallShelfClutterHandle;
 }
 
 function computeRotatedAABB(
@@ -399,6 +408,7 @@ export class FurnitureManager {
   private brisanetWifiCarcassMesh: Mesh | null = null;
   private brisanetBlackCarcassMesh: Mesh | null = null;
   private curtainCarcassMesh: Mesh | null = null;
+  private wallShelfCarcassMesh: Mesh | null = null;
   private bassShakeTime = 0;
   private worldColliderQuery: ((wx: number, wy: number, wz: number) => AABB[]) | null = null;
   private onCornerEventCallback?: (msg: string) => void;
@@ -1028,6 +1038,27 @@ export class FurnitureManager {
           this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
           continue;
         }
+        if (WALL_SHELF_CLUTTER_IDS.has(def.id)) {
+          const fullMesh = buildWallShelfTemplateMesh(this.scene, this.material);
+          fullMesh.isPickable = false;
+          fullMesh.setEnabled(false);
+          const carcass = buildWallShelfCarcassMesh(this.scene, this.material);
+          carcass.isPickable = false;
+          carcass.setEnabled(false);
+          this.wallShelfCarcassMesh = carcass;
+          const normBi = fullMesh.getBoundingInfo();
+          const localMin = normBi.boundingBox.minimum.clone();
+          const localMax = normBi.boundingBox.maximum.clone();
+          const size: [number, number, number] = [
+            Number((localMax.x - localMin.x).toFixed(2)),
+            Number((localMax.y - localMin.y).toFixed(2)),
+            Number((localMax.z - localMin.z).toFixed(2)),
+          ];
+          const previewUrl = renderWallShelfPreviewDataUrl();
+          previews[def.id] = previewUrl;
+          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
+          continue;
+        }
         const mesh = buildMediaMesh(def.id, this.scene, this.material);
         mesh.isPickable = false;
         mesh.setEnabled(false);
@@ -1107,6 +1138,7 @@ export class FurnitureManager {
       inst.ironGateRig?.dispose();
       inst.brisanetWifiRig?.dispose();
       inst.curtainRig?.dispose();
+      inst.wallShelfRig?.dispose();
       inst.mesh.dispose();
     }
     this.instances.clear();
@@ -1205,6 +1237,7 @@ export class FurnitureManager {
     let ironGateRig: IronGateHandle | undefined;
     let brisanetWifiRig: BrisanetWifiHandle | undefined;
     let curtainRig: CurtainHandle | undefined;
+    let wallShelfRig: WallShelfClutterHandle | undefined;
 
     if (item.furnitureId === RED_KITCHEN_SET_ID && this.kitchenCarcassMesh) {
       const cloned = this.kitchenCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
@@ -1525,6 +1558,16 @@ export class FurnitureManager {
         false
       );
       mesh = cloned;
+    } else if (WALL_SHELF_CLUTTER_IDS.has(item.furnitureId) && this.wallShelfCarcassMesh) {
+      const cloned = this.wallShelfCarcassMesh.clone(`furn_${item.uid}`, null, true, false);
+      cloned.position.set(item.x, item.y, item.z);
+      cloned.rotation.set(0, item.yaw, 0);
+      cloned.isPickable = true;
+      cloned.receiveShadows = true;
+      cloned.setEnabled(true);
+      cloned.metadata = { furnitureUid: item.uid, furnitureId: item.furnitureId };
+      wallShelfRig = attachWallShelfParts(cloned, this.scene, item.uid);
+      mesh = cloned;
     } else if (tpl.def.isProcedural) {
       const cloned = tpl.mesh.clone(`furn_${item.uid}`, null, true, false);
       cloned.position.set(item.x, item.y, item.z);
@@ -1594,6 +1637,7 @@ export class FurnitureManager {
       ironGateRig,
       brisanetWifiRig,
       curtainRig,
+      wallShelfRig,
     };
     this.instances.set(item.uid, record);
     if (tpl.def.hasScreen || tpl.def.hasLed) {
@@ -1880,6 +1924,15 @@ export class FurnitureManager {
     return inst.curtainRig.interact(partKey);
   }
 
+  public interactWallShelfPart(
+    uid: string,
+    partKey?: string
+  ): ReturnType<WallShelfClutterHandle['interact']> | null {
+    const inst = this.instances.get(uid);
+    if (!inst?.wallShelfRig) return null;
+    return inst.wallShelfRig.interact(partKey);
+  }
+
   public updateAnimations(
     dt: number,
     playerX?: number,
@@ -2002,6 +2055,7 @@ export class FurnitureManager {
       inst.ironGateRig?.update(dt);
       inst.brisanetWifiRig?.update(dt);
       inst.curtainRig?.update(dt, playerX, playerY, playerZ);
+      inst.wallShelfRig?.update(dt);
     }
 
     // Physical bass vibration: make nearby light/medium furniture jump in sync with Sony subwoofer!
@@ -3226,6 +3280,7 @@ export class FurnitureManager {
     inst.ironGateRig?.dispose();
     inst.brisanetWifiRig?.dispose();
     inst.curtainRig?.dispose();
+    inst.wallShelfRig?.dispose();
     inst.mesh.dispose();
     this.instances.delete(uid);
     if (this.mediaStates[uid]) {
@@ -3525,6 +3580,8 @@ export class FurnitureManager {
     this.brisanetBlackCarcassMesh = null;
     this.curtainCarcassMesh?.dispose();
     this.curtainCarcassMesh = null;
+    this.wallShelfCarcassMesh?.dispose();
+    this.wallShelfCarcassMesh = null;
     this.mediaMats?.dispose();
     this.mediaMats = null;
     this.material.dispose();
