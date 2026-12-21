@@ -32,7 +32,7 @@ interface MarketShelfModalProps {
 
 export function MarketShelfModal({
   initialCategory = 'Todos',
-  shelfTitle = 'Gôndola do Supermercado Andreazza',
+  shelfTitle = 'Gôndola do Supermercado Horizonte',
   cart,
   onClose,
   onChangeQty,

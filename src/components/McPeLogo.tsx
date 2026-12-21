@@ -38,7 +38,7 @@ export function McPeLogo({ compact = false, splashIndex }: McPeLogoProps) {
         viewBox="0 0 760 156"
         className={compact ? 'w-[300px] sm:w-[400px] h-auto drop-shadow-[0_6px_0_rgba(0,0,0,0.65)]' : 'w-[320px] sm:w-[460px] md:w-[540px] lg:w-[600px] h-auto drop-shadow-[0_7px_0_rgba(0,0,0,0.7)]'}
         role="img"
-        aria-label="BlocoCraft Pocket Edition"
+        aria-label="REAL CRAFT Pocket Edition"
       >
         <defs>
           <linearGradient id="mcStoneFace" x1="0" y1="0" x2="0" y2="1">
@@ -76,7 +76,7 @@ export function McPeLogo({ compact = false, splashIndex }: McPeLogoProps) {
             strokeWidth="12"
             strokeLinejoin="miter"
           >
-            BLOCOCRAFT
+            REAL CRAFT
           </text>
         </g>
         <g transform="translate(0, 7)">
@@ -93,7 +93,7 @@ export function McPeLogo({ compact = false, splashIndex }: McPeLogoProps) {
             strokeWidth="10"
             strokeLinejoin="miter"
           >
-            BLOCOCRAFT
+            REAL CRAFT
           </text>
         </g>
 
@@ -112,7 +112,7 @@ export function McPeLogo({ compact = false, splashIndex }: McPeLogoProps) {
           strokeLinejoin="miter"
           paintOrder="stroke fill"
         >
-          BLOCOCRAFT
+          REAL CRAFT
         </text>
 
         {/* Subtle stone highlight line & cracks */}

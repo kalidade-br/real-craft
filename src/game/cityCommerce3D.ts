@@ -44,7 +44,7 @@ interface AnimatedNpc {
  * - Banco 24h ATMs (Praça Central near spawn, RealBank Mini-Agência outside market, and inside market)
  * - Seu Roberto (Bank Teller NPC behind glass)
  * - Real packaged Brazilian products (Tio João, Camil, Pilão, Coca-Cola, Italac, Oreo, OMO, Lacta, etc.)
- *   on the Supermercado Andreazza shelves, coolers, bakery & hortifrúti
+ *   on the Supermercado Horizonte shelves, coolers, bakery & hortifrúti
  * - 3 animated cashier NPCs (Carla, Marcos, Bia) with glowing PIX QR Code totems on each checkout lane
  * - Interactive shopping cart station
  */
@@ -328,7 +328,7 @@ export class CityCommerce3D {
     // 1. Praça Central right near Spawn (visible immediately on login!)
     this.buildAtmTotem('praca', 5.8, baseY, 3.6, -Math.PI / 2, 'Praça Central');
 
-    // 2. RealBank Mini-Agência glass kiosk beside Supermercado Andreazza entrance
+    // 2. RealBank Mini-Agência glass kiosk beside Supermercado Horizonte entrance
     const kx = 52.8;
     const kz = -13.2;
     const marbleMat = this.colorMat('bk-marble', '#f1f5f9');
@@ -347,7 +347,7 @@ export class CityCommerce3D {
     this.box('bk-counter', 0.72, 1.02, 2.8, kx + 0.5, baseY + 0.58, kz + 0.1, marbleMat);
     this.box('bk-sec-glass', 0.08, 0.85, 2.6, kx + 0.18, baseY + 1.52, kz + 0.1, glassMat);
 
-    // Sign facing Av. Mário Andreazza (-X)
+    // Sign facing Av. Horizonte Central (-X)
     const signTex = this.makeTex('bk-sign', 512, 128, (ctx, w, h) => {
       ctx.fillStyle = '#0f2d6b';
       ctx.fillRect(0, 0, w, h);
@@ -395,8 +395,8 @@ export class CityCommerce3D {
       bankLabel: 'Agência RealBank',
     });
 
-    // 3. ATM right inside Supermercado Andreazza next to checkout!
-    this.buildAtmTotem('mercado', 57.6, baseY, -13.6, Math.PI / 2, 'Supermercado Andreazza');
+    // 3. ATM right inside Supermercado Horizonte next to checkout!
+    this.buildAtmTotem('mercado', 57.6, baseY, -13.6, Math.PI / 2, 'Supermercado Horizonte');
   }
 
   private createProductMesh(
@@ -444,7 +444,7 @@ export class CityCommerce3D {
 
   private buildMarketProducts(baseY: number): void {
     // Distribute ALL 24 real Brazilian products across clearly accessible spots
-    // on both sides of the Supermercado Andreazza aisles, coolers, bakery, and produce island!
+    // on both sides of the Supermercado Horizonte aisles, coolers, bakery, and produce island!
     const placements: Array<{ productId: string; x: number; y: number; z: number; rotY: number }> = [
       // Aisle 1 (x = 64.6) - Grãos & Mercearia (west face x = 63.95)
       { productId: 'arroz-tio-joao', x: 63.95, y: 1.0, z: -9.5, rotY: Math.PI / 2 },
@@ -587,7 +587,7 @@ export class CityCommerce3D {
       z: 12.6,
       radius: 3.0,
       label: 'Pegar / Abrir Carrinho',
-      sublabel: 'Supermercado Andreazza • Produtos reais',
+      sublabel: 'Supermercado Horizonte • Produtos reais',
     });
   }
 

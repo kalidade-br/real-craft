@@ -54,7 +54,7 @@ function makeStreetSignTexture(scene: Scene, line1: string, line2: string): Dyna
   ctx.fillText(line1, 256, 120);
   ctx.fillStyle = '#93c5fd';
   ctx.font = '24px Arial, sans-serif';
-  ctx.fillText('MÁRIO ANDREAZZA • BAYEUX - PB', 256, 160);
+  ctx.fillText('VILA HORIZONTE • NOVA SERRA', 256, 160);
   tex.update();
   return tex;
 }
@@ -120,7 +120,7 @@ export class PowerGrid3D {
     const poles: PoleSpec[] = [];
     const poleZs = [-104, -84, -64, -42, -24, -8, 8, 24, 42, 64, 84, 104];
 
-    // 1. Rua Manoel Francisco (alternating concrete poles matching user's Street View!)
+    // 1. Rua das Acácias (alternating concrete poles)
     for (let i = 0; i < poleZs.length; i++) {
       const pz = poleZs[i];
       const west = i % 2 === 0;
@@ -132,11 +132,11 @@ export class PowerGrid3D {
         lampDirX: west ? 1 : -1,
         lampDirZ: 0,
         transformer: pz === -24 || pz === 24,
-        group: 'manoel',
+        group: 'acacias',
       });
     }
 
-    // 2. Av. Mário Andreazza (tall central median poles with DOUBLE cobra-head lamps!)
+    // 2. Av. Horizonte Central (tall central median poles with DOUBLE cobra-head lamps!)
     for (const pz of poleZs) {
       if (Math.abs(pz - -47) <= 4 || Math.abs(pz - 47) <= 4 || Math.abs(pz - -92) <= 4 || Math.abs(pz - 91) <= 4) {
         continue;
@@ -150,18 +150,18 @@ export class PowerGrid3D {
         lampDirZ: 0,
         doubleLamp: true,
         transformer: pz === 8 || pz === -42 || pz === 64,
-        group: 'mario',
+        group: 'horizonte',
       });
     }
 
-    // 3. Rua dos Anjos, Rua São João Batista (curved!), Rua Chico Mendes
+    // 3. Rua das Gaivotas, Rua do Ipê Amarelo (curved!), Rua do Bosque
     for (const [rx, group, dir] of [
-      [78.5, 'anjos', 1],
-      [-58.5, 'saojoao', 1],
-      [-97.5, 'chico', 1],
+      [78.5, 'gaivotas', 1],
+      [-58.5, 'ipeamarelo', 1],
+      [-97.5, 'bosque', 1],
     ] as Array<[number, string, number]>) {
       for (let pz = -104; pz <= 104; pz += 26) {
-        const effectiveX = group === 'saojoao' && pz >= -4 ? -68.5 : rx;
+        const effectiveX = group === 'ipeamarelo' && pz >= -4 ? -68.5 : rx;
         poles.push({
           x: effectiveX,
           z: pz + 0.5,
@@ -169,17 +169,17 @@ export class PowerGrid3D {
           armAxis: 'X',
           lampDirX: dir,
           lampDirZ: 0,
-          transformer: pz === 0 && group === 'anjos',
+          transformer: pz === 0 && group === 'gaivotas',
           group,
         });
       }
     }
 
-    // 4. Cross streets: Av. Vereador Genival Guedes & Rua Severina Alexandre
+    // 4. Cross streets: Av. do Sol Poente & Rua das Bromélias
     const crossXs = [-104, -78, -50, -24, 0, 24, 50, 78, 104];
     for (const [cz, group, dz] of [
-      [-52.5, 'genival', 1],
-      [42.5, 'severina', -1],
+      [-52.5, 'solpoente', 1],
+      [42.5, 'bromelias', -1],
     ] as Array<[number, string, number]>) {
       for (const px of crossXs) {
         poles.push({
@@ -189,7 +189,7 @@ export class PowerGrid3D {
           armAxis: 'Z',
           lampDirX: 0,
           lampDirZ: dz,
-          transformer: px === 0 && group === 'genival',
+          transformer: px === 0 && group === 'solpoente',
           group,
         });
       }
@@ -406,8 +406,8 @@ export class PowerGrid3D {
         }
       }
 
-      // Authentic sagging house service drops (ramais de entrada!) on Rua Manoel Francisco
-      if (groupName === 'manoel') {
+      // Authentic sagging house service drops (ramais de entrada!) on Rua das Acácias
+      if (groupName === 'acacias') {
         for (const p of list) {
           if (Math.abs(p.z) > 48) continue;
           const secY = baseY + p.height - 2.1;
@@ -429,7 +429,7 @@ export class PowerGrid3D {
       }
     }
 
-    // Extra dramatic street-crossing distribution cables at major intersections (just like Bayeux-PB!)
+    // Extra dramatic street-crossing distribution cables at major intersections
     const crossLinks: Array<[Vector3, Vector3, number]> = [
       [new Vector3(-9.5, 12.8, 8.5), new Vector3(-2.5, 12.8, 24.5), 1.15],
       [new Vector3(-9.5, 12.5, -8.5), new Vector3(-2.5, 12.5, -24.5), 1.05],
@@ -471,9 +471,9 @@ export class PowerGrid3D {
     };
 
     // Actual asphalt bounds (inclusive block ranges -> world float [min, max+1]):
-    // Z roads: Manoel Francisco [-9,-3), Av. Mário Andreazza [35,47), dos Anjos [80,87), Chico Mendes [-96,-89)
-    // X roads: Luiz Gonzaga [-96,-89), Genival Guedes [-51,-43), Travessa Santa Luzia [16,21) for x in [-3,35),
-    //          Severina Alexandre [44,51), Margarida Maria Alves [89,96)
+    // Z roads: Acácias [-9,-3), Av. Horizonte Central [35,47), Gaivotas [80,87), Bosque [-96,-89)
+    // X roads: Harmonia [-96,-89), Sol Poente [-51,-43), Travessa da Brisa [16,21) for x in [-3,35),
+    //          Bromélias [44,51), Laranjeiras [89,96)
     const isCrossZ = (z: number, x?: number) =>
       (z >= -97 && z <= -88.5) ||
       (z >= -53.8 && z <= -40.5) ||
@@ -487,7 +487,7 @@ export class PowerGrid3D {
       (x >= 32.0 && x <= 50.0) ||
       (x >= 79 && x <= 87.5);
 
-    // Av. Mário Andreazza (x: 35..47, center = 41.0): double solid yellow centerlines + crisp white edge lines
+    // Av. Horizonte Central (x: 35..47, center = 41.0): double solid yellow centerlines + crisp white edge lines
     for (let z = -112; z <= 112; z += 4) {
       if (isCrossZ(z, 41.0)) continue;
       addMark(yellowMarkings, 0.18, 3.6, 40.7, z);
@@ -496,7 +496,7 @@ export class PowerGrid3D {
       addMark(whiteMarkings, 0.16, 3.6, 46.75, z);
     }
 
-    // Av. Vereador Genival Guedes (z: -51..-43, center = -47.0): dashed yellow centerline + white edges
+    // Av. do Sol Poente (z: -51..-43, center = -47.0): dashed yellow centerline + white edges
     for (let x = -112; x <= 112; x += 6) {
       if (isCrossX(x)) continue;
       addMark(yellowMarkings, 3.0, 0.22, x, -47.0);
@@ -504,7 +504,7 @@ export class PowerGrid3D {
       addMark(whiteMarkings, 5.4, 0.16, x, -43.25);
     }
 
-    // Rua Severina Alexandre (z: 44..51, center = 47.5): dashed yellow centerline + white edges
+    // Rua das Bromélias (z: 44..51, center = 47.5): dashed yellow centerline + white edges
     for (let x = -112; x <= 112; x += 6) {
       if (isCrossX(x)) continue;
       addMark(yellowMarkings, 2.8, 0.2, x, 47.5);
@@ -512,12 +512,12 @@ export class PowerGrid3D {
       addMark(whiteMarkings, 5.2, 0.16, x, 50.75);
     }
 
-    // Travessa Santa Luzia (x: -3..35, z: 16..21, center = 18.5)
+    // Travessa da Brisa (x: -3..35, z: 16..21, center = 18.5)
     for (let x = 0; x <= 32; x += 6) {
       addMark(yellowMarkings, 2.6, 0.18, x, 18.5);
     }
 
-    // Rua Compositor Luiz Gonzaga & Rua Margarida Maria Alves
+    // Rua da Harmonia & Rua das Laranjeiras
     for (const rz of [-92.5, 92.5]) {
       for (let x = -112; x <= 112; x += 6) {
         if (isCrossX(x)) continue;
@@ -525,13 +525,13 @@ export class PowerGrid3D {
       }
     }
 
-    // Rua Manoel Francisco (x: -9..-3, center = -6.0): crisp dashed centerline
+    // Rua das Acácias (x: -9..-3, center = -6.0): crisp dashed centerline
     for (let z = -110; z <= 110; z += 6) {
       if (isCrossZ(z, -6.0)) continue;
       addMark(yellowMarkings, 0.18, 2.6, -6.0, z);
     }
 
-    // Rua dos Anjos (center = 83.5) & Rua Chico Mendes (center = -92.5)
+    // Rua das Gaivotas (center = 83.5) & Rua do Bosque (center = -92.5)
     for (const rx of [83.5, -92.5]) {
       for (let z = -110; z <= 110; z += 6) {
         if (isCrossZ(z)) continue;
@@ -539,7 +539,7 @@ export class PowerGrid3D {
       }
     }
 
-    // Rua São João Batista (curved!)
+    // Rua do Ipê Amarelo (curved!)
     for (let z = -110; z <= -4; z += 6) {
       if (isCrossZ(z)) continue;
       addMark(yellowMarkings, 0.18, 2.6, -54.0, z);
@@ -550,25 +550,25 @@ export class PowerGrid3D {
     }
 
     // Crisp flat white zebra crosswalks strictly ON asphalt approach lanes aligned to sidewalk edges!
-    // Av. Mário Andreazza (x: 35..47) approaching Genival Guedes (-51..-43) & Severina Alexandre (44..51)
+    // Av. Horizonte Central (x: 35..47) approaching Sol Poente (-51..-43) & Bromélias (44..51)
     for (const cz of [-52.2, -41.8, 42.8, 52.2]) {
       for (let x = 36.0; x <= 46.0; x += 1.25) {
         addMark(whiteMarkings, 0.62, 1.8, x, cz);
       }
     }
-    // Cross-street zebra stripes on Genival Guedes (-51..-43) & Severina Alexandre (44..51) approaching Av. Mário Andreazza
+    // Cross-street zebra stripes on Sol Poente (-51..-43) & Bromélias (44..51) approaching Av. Horizonte Central
     for (const cx of [33.8, 48.2]) {
       for (let z = -50.2; z <= -43.8; z += 1.2) addMark(whiteMarkings, 1.8, 0.58, cx, z);
       for (let z = 44.8; z <= 50.2; z += 1.2) addMark(whiteMarkings, 1.8, 0.58, cx, z);
     }
-    // Rua Manoel Francisco (x: -9..-3) approaching Genival Guedes, Severina Alexandre, and Travessa Santa Luzia
+    // Rua das Acácias (x: -9..-3) approaching Sol Poente, Bromélias, and Travessa da Brisa
     for (const cz of [-52.2, -41.8, 42.8, 52.2]) {
       for (let x = -8.3; x <= -3.7; x += 1.1) addMark(whiteMarkings, 0.54, 1.6, x, cz);
     }
     for (const cx of [-2.0, 33.8]) {
       for (let z = 16.7; z <= 20.3; z += 1.1) addMark(whiteMarkings, 1.6, 0.54, cx, z);
     }
-    // Rua Manoel Francisco zebra crosswalks flanking Travessa Santa Luzia (near user's house!)
+    // Rua das Acácias zebra crosswalks flanking Travessa da Brisa (near spawn!)
     for (let x = -8.3; x <= -3.7; x += 1.1) {
       addMark(whiteMarkings, 0.54, 1.6, x, 14.8);
       addMark(whiteMarkings, 0.54, 1.6, x, 22.2);
@@ -726,13 +726,13 @@ export class PowerGrid3D {
 
     // Crisp blue Brazilian street-name plaques mounted at main corners!
     const streetSigns: Array<{ x: number; z: number; rotY: number; line1: string; line2: string }> = [
-      { x: -1.8, z: 16.5, rotY: 0, line1: 'R. Manoel Francisco', line2: 'CEP 58112-328' },
-      { x: -1.8, z: 43.2, rotY: Math.PI / 2, line1: 'R. Severina Alexandre', line2: 'ESQUINA' },
-      { x: -1.8, z: -42.5, rotY: 0, line1: 'Av. Ver. Genival Guedes', line2: 'AVENIDA' },
-      { x: 34.0, z: 15.8, rotY: -Math.PI / 2, line1: 'Av. Mário Andreazza', line2: 'PRINCIPAL' },
-      { x: 34.0, z: -42.5, rotY: 0, line1: 'Av. Mário Andreazza', line2: 'PRAÇA CENTRAL' },
-      { x: -58.5, z: -42.2, rotY: 0, line1: 'R. São João Batista', line2: 'ESCOLA EMEF' },
-      { x: 78.8, z: 42.8, rotY: Math.PI / 2, line1: 'R. dos Anjos', line2: 'BAIRRO' },
+      { x: -1.8, z: 16.5, rotY: 0, line1: 'R. das Acácias', line2: 'CEP 00120-045' },
+      { x: -1.8, z: 43.2, rotY: Math.PI / 2, line1: 'R. das Bromélias', line2: 'ESQUINA' },
+      { x: -1.8, z: -42.5, rotY: 0, line1: 'Av. do Sol Poente', line2: 'AVENIDA' },
+      { x: 34.0, z: 15.8, rotY: -Math.PI / 2, line1: 'Av. Horizonte Central', line2: 'PRINCIPAL' },
+      { x: 34.0, z: -42.5, rotY: 0, line1: 'Av. Horizonte Central', line2: 'PRAÇA CENTRAL' },
+      { x: -58.5, z: -42.2, rotY: 0, line1: 'R. do Ipê Amarelo', line2: 'ESCOLA EMEF' },
+      { x: 78.8, z: 42.8, rotY: Math.PI / 2, line1: 'R. das Gaivotas', line2: 'BAIRRO' },
     ];
     const signPostMat = new StandardMaterial('pg-sign-post', scene);
     signPostMat.diffuseColor = new Color3(0.32, 0.34, 0.36);

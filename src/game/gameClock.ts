@@ -162,14 +162,9 @@ export function loadGameClock(): GameClockPersisted {
         typeof parsed.totalGameMinutes === 'number' &&
         Number.isFinite(parsed.totalGameMinutes)
       ) {
-        // Cap offline catch-up so reopening after days doesn't skip multiple months
-        const lastMs =
-          typeof parsed.lastRealMs === 'number' && Number.isFinite(parsed.lastRealMs)
-            ? parsed.lastRealMs
-            : now;
-        const elapsedSec = Math.min(120, Math.max(0, (now - lastMs) / 1000));
+        // Resume at the exact hour and day saved when the player last left the world
         return {
-          totalGameMinutes: parsed.totalGameMinutes + elapsedSec * IN_GAME_MINUTES_PER_REAL_SECOND,
+          totalGameMinutes: parsed.totalGameMinutes,
           lastRealMs: now,
           lastPaydayMonthKey:
             typeof parsed.lastPaydayMonthKey === 'string' ? parsed.lastPaydayMonthKey : '',

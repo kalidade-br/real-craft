@@ -717,7 +717,7 @@ export function MinecraftLobby({
           </div>
 
           <div className="flex items-center justify-between text-[11px] sm:text-[12px] font-pixel text-white mc-pe-shadow-text px-0.5">
-            <span>© BlocoCraft 3D</span>
+            <span>© REAL CRAFT</span>
             <span>v1.1.5</span>
           </div>
         </div>
@@ -1228,7 +1228,7 @@ export function MinecraftLobby({
                 <div className="flex items-center gap-2.5">
                   <ShoppingBag className="w-6 h-6 text-[#ffd84d]" />
                   <div>
-                    <div className="font-pixel text-xs text-white">Pacote de Skins BlocoCraft</div>
+                    <div className="font-pixel text-xs text-white">Pacote de Skins REAL CRAFT</div>
                     <div className="text-[11px] text-slate-300">Escolha qualquer visual grátis para usar offline ou online.</div>
                   </div>
                 </div>

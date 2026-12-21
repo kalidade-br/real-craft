@@ -8,7 +8,7 @@ export interface TownCell {
 }
 
 /**
- * Spawn right on the sidewalk of Rua Manoel Francisco facing the user's house (x: -44..-12, z: 3..18).
+ * Spawn right on the sidewalk of Rua das Acácias facing the main house (x: -44..-12, z: 3..18).
  */
 export const TOWN_SPAWN = {
   x: -10.5,
@@ -62,7 +62,7 @@ interface TownBlueprint {
 
 let cachedBlueprint: TownBlueprint | null = null;
 
-// Full Mário Andreazza (Bayeux-PB) neighborhood bounds (~236 x 236 blocks)
+// Full Vila Horizonte (Nova Serra) neighborhood bounds (~236 x 236 blocks)
 const AREA_MIN_X = -118;
 const AREA_MAX_X = 118;
 const AREA_MIN_Z = -116;
@@ -143,7 +143,7 @@ function buildTownBlueprint(): TownBlueprint {
   const cells = new Map<string, TownCell>();
   const finishes = new Map<string, BlockFaceFinishes>();
   const houseAnchors: HouseDecorAnchor[] = [];
-  const rng = createRng(58112336);
+  const rng = createRng(42091847);
 
   const pick = <T,>(arr: T[]): T => arr[Math.floor(rng() * arr.length)];
   const rInt = (min: number, max: number) => min + Math.floor(rng() * (max - min + 1));
@@ -831,7 +831,7 @@ function buildTownBlueprint(): TownBlueprint {
       const rem = zEnd - cur + 1;
       const lotLen = rem <= 12 ? rem : rInt(7, 11);
       const lotEnd = Math.min(zEnd, cur + lotLen - 1);
-      // Avoid clipping the user's house on the West side of Manoel Francisco
+      // Avoid clipping the main house on the West side of Rua das Acácias
       if (facing === 'E' && x1 >= -44 && x0 <= -12 && lotEnd >= 3 && cur <= 18) {
         cur = lotEnd + 1;
         continue;
@@ -910,7 +910,7 @@ function buildTownBlueprint(): TownBlueprint {
   };
 
   // =========================================================================
-  // 1. MALHA VIÁRIA COMPLETA DE MÁRIO ANDREAZZA (Bayeux - PB)
+  // 1. MALHA VIÁRIA COMPLETA DE VILA HORIZONTE (Nova Serra)
   // =========================================================================
   // Smooth drivable asphalt roads at y=6 (top = 6.082) on solid stone base y=5,
   // with sleek low 0.24m asphalted concrete sidewalks (top = 6.24 -> only 15.8cm curb, no jump needed!).
@@ -936,18 +936,18 @@ function buildTownBlueprint(): TownBlueprint {
   };
 
   // --- Pass 1: Todas as pistas (asfalto liso, cruzamentos 100% abertos) ---
-  setAsphaltRect(35, 46, -114, 114);    // Av. Mário Andreazza
-  setAsphaltRect(80, 86, -114, 114);    // Rua dos Anjos
-  setAsphaltRect(-9, -4, -114, 114);    // Rua Manoel Francisco
-  setAsphaltRect(-57, -52, -114, 2);    // Rua São João Batista (sul)
-  setAsphaltRect(-67, -62, 1, 114);     // Rua São João Batista (norte)
-  setAsphaltRect(-67, -52, -2, 4);      // Curva Rua São João Batista
-  setAsphaltRect(-96, -90, -114, 114);  // Rua Chico Mendes
-  setAsphaltRect(-116, 116, -51, -44);  // Av. Vereador Genival Guedes
-  setAsphaltRect(-116, 116, 44, 50);    // Rua Severina Alexandre da Silva
-  setAsphaltRect(-116, 116, -96, -90);  // Rua Compositor Luiz Gonzaga
-  setAsphaltRect(-116, 116, 89, 95);    // Rua Margarida Maria Alves
-  setAsphaltRect(-3, 34, 16, 20);       // Travessa Santa Luzia
+  setAsphaltRect(35, 46, -114, 114);    // Av. Horizonte Central
+  setAsphaltRect(80, 86, -114, 114);    // Rua das Gaivotas
+  setAsphaltRect(-9, -4, -114, 114);    // Rua das Acácias
+  setAsphaltRect(-57, -52, -114, 2);    // Rua do Ipê Amarelo (sul)
+  setAsphaltRect(-67, -62, 1, 114);     // Rua do Ipê Amarelo (norte)
+  setAsphaltRect(-67, -52, -2, 4);      // Curva Rua do Ipê Amarelo
+  setAsphaltRect(-96, -90, -114, 114);  // Rua do Bosque
+  setAsphaltRect(-116, 116, -51, -44);  // Av. do Sol Poente
+  setAsphaltRect(-116, 116, 44, 50);    // Rua das Bromélias
+  setAsphaltRect(-116, 116, -96, -90);  // Rua da Harmonia
+  setAsphaltRect(-116, 116, 89, 95);    // Rua das Laranjeiras
+  setAsphaltRect(-3, 34, 16, 20);       // Travessa da Brisa
 
   // --- Pass 2: Calçadas finas de tijolo (0.24m), nunca sobrescrevendo asfalto ---
   const addSidewalkZ = (x0: number, x1: number, z0: number, z1: number) => {
@@ -976,7 +976,7 @@ function buildTownBlueprint(): TownBlueprint {
   addSidewalkX(-3, 34, 16, 20);
 
   // =========================================================================
-  // 2. ÍCONES DA RUA MANOEL FRANCISCO (Fotos 1 e 2 + Sua Casa Intacta!)
+  // 2. ÍCONES DA RUA DAS ACÁCIAS (Casas + Casa Principal Intacta!)
   // =========================================================================
   // #35 — Muro cinza c/ caixa de correio preta + pórtico + parabólica
   buildUniqueHouse(-24, -12, -6, 2, 'E', {
@@ -1032,7 +1032,7 @@ function buildTownBlueprint(): TownBlueprint {
   }
   placeRoofPitchedZ(-25, -12, -17, -7, 13, '#f8fafc', false);
 
-  // Rest of West side South of user's house down to Av. Genival Guedes
+  // Rest of West side South of main house down to Av. do Sol Poente
   fillHouseRowZ(-24, -12, -41, -18, 'E');
 
   // #4 — Muro rebocado creme/terracota c/ pórtico + parabólica + jardim (Foto 2 — z: 19..26)
@@ -1081,10 +1081,10 @@ function buildTownBlueprint(): TownBlueprint {
   placeDoor(-12, 6, 39, BlockId.DOOR_MODERN, 1);
 
   // =========================================================================
-  // 3. GRANDES PONTOS REAIS DE MÁRIO ANDREAZZA (Escola, Praça, Pizzaria, Bar, Mercado, Igreja, Creche, Campo, Oficina!)
+  // 3. GRANDES PONTOS DE VILA HORIZONTE (Escola, Praça, Pizzaria, Bar, Mercado, Capela, Creche, Campo, Oficina!)
   // =========================================================================
 
-  // --- ESCOLA MUNICIPAL EMEF JOANA FORTUNATO (azul royal e branco gelo rebocados!) ---
+  // --- ESCOLA MUNICIPAL EMEF VALE VERDE (azul royal e branco gelo rebocados!) ---
   fill(-87, 5, -41, -60, 5, -6, BlockId.STONE);
   for (let x = -87; x <= -60; x++) {
     setBrickPainted(x, 6, -41, '#1d4ed8', packMeta(BlockShape.WALL_CENTER, 0));
@@ -1136,7 +1136,7 @@ function buildTownBlueprint(): TownBlueprint {
   for (let y = 6; y <= 11; y++) set(-62, y, -29, BlockId.IRON_BARS);
   set(-61, 11, -29, BlockId.GRASS); set(-61, 10, -29, BlockId.GOLD);
 
-  // --- PRAÇA DO MÁRIO ANDREAZZA + FEIRINHA & BARRACAS (x: -1..32, z: -41..-16) ---
+  // --- PRAÇA DO HORIZONTE + FEIRINHA & BARRACAS (x: -1..32, z: -41..-16) ---
   fill(-1, 5, -41, 32, 5, -16, BlockId.COBBLESTONE);
   fill(2, 5, -38, 12, 5, -19, BlockId.GRASS);
   fill(19, 5, -38, 29, 5, -19, BlockId.GRASS);
@@ -1167,7 +1167,7 @@ function buildTownBlueprint(): TownBlueprint {
   placeMarketStall(22, -17, 4, 2, BlockId.CONCRETE_WHITE, BlockId.WOOL_RED, BlockId.CONCRETE_WHITE);
   placeMarketStall(27, -17, 4, 2, BlockId.DIAMOND, BlockId.GOLD, BlockId.LEAVES);
 
-  // --- SUPERMERCADO & PADARIA MÁRIO ANDREAZZA (paredes finas de tijolo + estacionamento nivelado!) ---
+  // --- SUPERMERCADO & PADARIA HORIZONTE (paredes finas de tijolo + estacionamento nivelado!) ---
   fillFloorCarpet(49, -18, 77, 18, BlockId.ASPHALT);
   fillFloorCarpet(56, -16, 76, 16, BlockId.WHITE_CERAMIC);
   clearBox(57, 7, -15, 75, 11, 15);
@@ -1198,7 +1198,7 @@ function buildTownBlueprint(): TownBlueprint {
     set(52, 10, tz, BlockId.LAMP_ON);
   }
 
-  // --- BAR & ESPETINHO DO ANDREAZZA (x: 49..77, z: -41..-22) ---
+  // --- BAR & ESPETINHO DO MIRANTE (x: 49..77, z: -41..-22) ---
   fill(49, 5, -41, 77, 5, -22, BlockId.COBBLESTONE);
   buildShop(56, 76, -40, -23, 'W', '#1e293b', BlockId.GOLD, BlockId.ASPHALT, '#facc15', 4, true);
   // Warm patio string lights (bar counter, taps, bottles, pool table, grill & tables come from CityInteriors3D!)
@@ -1206,7 +1206,7 @@ function buildTownBlueprint(): TownBlueprint {
     set(51, 9, z, BlockId.LAMP_ON);
   }
 
-  // --- CORREDOR DE LOJAS & BARRACAS NA AV. MÁRIO ANDREAZZA (Oeste: x: 19..32) ---
+  // --- CORREDOR DE LOJAS & BARRACAS NA AV. HORIZONTE CENTRAL (Oeste: x: 19..32) ---
   buildShop(20, 32, -13, -4, 'E', '#f8fafc', BlockId.WOOL_RED, BlockId.CONCRETE_WHITE, '#dc2626', 4, false); // Farmácia
   buildShop(20, 32, -3, 5, 'E', '#fbcfe8', BlockId.CONCRETE_WHITE, BlockId.WOOL_RED, '#db2777', 4, false); // Salão de Beleza
   buildShop(20, 32, 6, 14, 'E', '#1e293b', BlockId.DIAMOND, BlockId.CONCRETE_WHITE, '#f59e0b', 4, false); // Barbearia / Celular
@@ -1217,7 +1217,7 @@ function buildTownBlueprint(): TownBlueprint {
   // Street food carts/stalls along avenue edge
   placeMarketStall(31, -40, 2, 3, BlockId.GOLD, BlockId.CONCRETE_WHITE, BlockId.LEAVES); // água de coco / tapioca
 
-  // --- IGREJA MATRIZ DE SANTA LUZIA (colonial neoclássica lindíssima c/ torres gêmeas e jardins!) ---
+  // --- CAPELA DO HORIZONTE (colonial neoclássica c/ torres gêmeas e jardins!) ---
   fill(-44, 5, 54, -14, 5, 84, BlockId.GRASS);
   // Tiled atrium walkway & central plaza
   fill(-34, 5, 54, -24, 5, 81, BlockId.COBBLESTONE);
@@ -1308,7 +1308,7 @@ function buildTownBlueprint(): TownBlueprint {
   set(-29, 12, 74, BlockId.LAMP_ON);
   placeRoofPitchedZ(-40, -18, 63, 79, 14, '#fef3c7', false);
 
-  // --- CRECHE MÃE MANDA (rebocada arco-íris alegre c/ paredes finas!) ---
+  // --- CRECHE PEQUENO SOL (rebocada arco-íris alegre c/ paredes finas!) ---
   fill(-44, 5, -86, -14, 5, -55, BlockId.GRASS);
   clearBox(-40, 6, -82, -18, 8, -69);
   const rainbow = ['#ef4444', '#3b82f6', '#22c55e', '#f59e0b'];
@@ -1448,7 +1448,7 @@ function buildTownBlueprint(): TownBlueprint {
     placeTree(x1 - 2, gateZMid, 4, true);
   };
 
-  // Condomínio 1: Residencial Jardim das Palmeiras (x: 49..77, z: 54..86 — Av. Mário Andreazza!)
+  // Condomínio 1: Residencial Parque Azul (x: 49..77, z: 54..86 — Av. Horizonte Central!)
   buildGatedCondo(49, 77, 54, 86, '#f8fafc', '#0f766e', [
     { wall: '#f8fafc', trim: '#0f766e', roof: 3 },
     { wall: '#ccfbf1', trim: '#134e4a', roof: 2 },
@@ -1456,7 +1456,7 @@ function buildTownBlueprint(): TownBlueprint {
     { wall: '#e0f2fe', trim: '#0369a1', roof: 3 },
   ]);
 
-  // Condomínio 2: Condomínio Villa Sol (x: 89..116, z: 54..86 — Rua dos Anjos!)
+  // Condomínio 2: Condomínio Alta Vista (x: 89..116, z: 54..86 — Rua das Gaivotas!)
   buildGatedCondo(89, 116, 54, 86, '#fef3c7', '#b45309', [
     { wall: '#fed7aa', trim: '#9a3412', roof: 0 },
     { wall: '#fef9c3', trim: '#b45309', roof: 3 },
@@ -1467,10 +1467,10 @@ function buildTownBlueprint(): TownBlueprint {
   // =========================================================================
   // 4. TODAS AS DEMAIS QUADRAS RESIDENCIAIS (Casas 100% únicas, coloridas e c/ jardins!)
   // =========================================================================
-  // East side of Rua Manoel Francisco (between Manoel Francisco & Av. Mário Andreazza / Praça)
+  // East side of Rua das Acácias (between Acácias & Av. Horizonte Central / Praça)
   fillHouseRowZ(-1, 16, -13, 13, 'W');
   fillHouseRowZ(-1, 16, 23, 41, 'W');
-  // South & North corners of Manoel Francisco (beyond Av. Genival Guedes & Rua Severina)
+  // South & North corners of Rua das Acácias (beyond Av. do Sol Poente & Rua das Bromélias)
   fillHouseRowZ(-24, -12, -87, -54, 'E');
   fillHouseRowZ(-1, 16, -87, -54, 'W');
   fillHouseRowZ(-1, 16, -114, -99, 'W');
@@ -1478,7 +1478,7 @@ function buildTownBlueprint(): TownBlueprint {
   fillHouseRowZ(-24, -12, 98, 114, 'E');
   fillHouseRowZ(-1, 16, 98, 114, 'W');
 
-  // West of user's house / Rua São João Batista (preservando a Igreja em x:-44..-14, z:54..84!)
+  // West of main house / Rua do Ipê Amarelo (preservando a Capela em x:-44..-14, z:54..84!)
   fillHouseRowZ(-49, -28, -41, -1, 'E');
   fillHouseRowZ(-49, -28, 22, 41, 'E');
   fillHouseRowZ(-59, -46, 54, 86, 'W');
@@ -1490,7 +1490,7 @@ function buildTownBlueprint(): TownBlueprint {
   fillHouseRowZ(-114, -99, 54, 86, 'E');
   fillHouseRowZ(-114, -99, -87, -54, 'E');
 
-  // East of Av. Mário Andreazza & Rua dos Anjos (condomínios ocupam z:54..86!)
+  // East of Av. Horizonte Central & Rua das Gaivotas (condomínios ocupam z:54..86!)
   fillHouseRowZ(49, 64, -87, -54, 'W');
   fillHouseRowZ(66, 77, -87, -54, 'E');
   fillHouseRowZ(89, 103, 5, 41, 'W');
@@ -1498,7 +1498,7 @@ function buildTownBlueprint(): TownBlueprint {
   fillHouseRowZ(105, 116, 5, 41, 'W');
   fillHouseRowZ(105, 116, -87, -54, 'W');
 
-  // North & South border streets (Compositor Luiz Gonzaga & Margarida Maria Alves)
+  // North & South border streets (Rua da Harmonia & Rua das Laranjeiras)
   fillHouseRowX(20, 32, 98, 113, 'S');
   fillHouseRowX(49, 77, 98, 113, 'S');
   fillHouseRowX(89, 114, 98, 113, 'S');
@@ -1510,7 +1510,7 @@ function buildTownBlueprint(): TownBlueprint {
   fillHouseRowX(-87, -70, -113, -99, 'N');
   fillHouseRowX(-49, -28, -113, -99, 'N');
 
-  // Extra corner shops & bodegas along Av. Genival Guedes (varied facades instead of one huge block)
+  // Extra corner shops & bodegas along Av. do Sol Poente (varied facades instead of one huge block)
   buildShop(20, 32, -86, -77, 'E', '#bae6fd', BlockId.DIAMOND, BlockId.CONCRETE_WHITE, '#0369a1', 4, true); // Padaria & Confeitaria
   buildShop(20, 32, -76, -66, 'E', '#fde68a', BlockId.GOLD, BlockId.WOOL_RED, '#b45309', 4, false); // Depósito de Bebidas
   buildShop(20, 32, -65, -54, 'E', '#fecaca', BlockId.WOOL_RED, BlockId.CONCRETE_WHITE, '#b91c1c', 4, true); // Loja de Roupas & Variedades

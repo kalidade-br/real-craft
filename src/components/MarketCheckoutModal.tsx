@@ -56,9 +56,9 @@ export function MarketCheckoutModal({
   const brCode = useMemo(
     () =>
       buildPixBrCode({
-        merchantName: 'SUPERMERCADO ANDREAZZA',
-        merchantCity: 'BAYEUX',
-        pixKey: 'caixa@andreazza.pix',
+        merchantName: 'SUPERMERCADO HORIZONTE',
+        merchantCity: 'NOVA SERRA',
+        pixKey: 'caixa@horizonte.pix',
         amount: total,
         txId: `MKT${Date.now().toString().slice(-8)}`,
       }),
@@ -93,7 +93,7 @@ export function MarketCheckoutModal({
                 {mode === 'checkout' ? `Caixa • Atendente ${cashierName}` : 'Carrinho de Compras'}
               </h2>
               <p className="text-[11px] text-slate-300">
-                Supermercado Andreazza • {itemCount} {itemCount === 1 ? 'item' : 'itens'}
+                Supermercado Horizonte • {itemCount} {itemCount === 1 ? 'item' : 'itens'}
               </p>
             </div>
           </div>
@@ -110,7 +110,7 @@ export function MarketCheckoutModal({
           {cart.length === 0 ? (
             <div className="py-10 text-center text-slate-400 text-sm flex flex-col items-center gap-3">
               <span>
-                Seu carrinho está vazio! Explore as prateleiras do <b>Supermercado Andreazza</b> e escolha os produtos pela imagem.
+                Seu carrinho está vazio! Explore as prateleiras do <b>Supermercado Horizonte</b> e escolha os produtos pela imagem.
               </span>
               {onBrowseShelves && (
                 <button

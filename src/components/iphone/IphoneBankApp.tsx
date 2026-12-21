@@ -464,7 +464,7 @@ export function IphoneBankApp({
                 <Camera className="w-10 h-10 text-teal-400 animate-pulse" />
                 <div className="text-[10.5px] font-bold">Aponte para o QR Code no Caixa</div>
                 <div className="text-[9px] text-slate-400 leading-snug">
-                  No <b>Supermercado Andreazza</b>, pegue seus produtos e fale com Carla, Marcos ou Bia no caixa para gerar o QR Code PIX!
+                  No <b>Supermercado Horizonte</b>, pegue seus produtos e fale com Carla, Marcos ou Bia no caixa para gerar o QR Code PIX!
                 </div>
               </div>
             )}

@@ -49,7 +49,7 @@ export function IphoneWalletPantryApp({
             {pantry.length === 0 ? (
               <div className="py-8 text-center text-[10px] text-slate-400 flex flex-col items-center gap-2">
                 <Package className="w-8 h-8 opacity-50" />
-                <span>Sua despensa está vazia! Vá ao <b>Supermercado Andreazza</b>, encha o carrinho e pague no caixa.</span>
+                <span>Sua despensa está vazia! Vá ao <b>Supermercado Horizonte</b>, encha o carrinho e pague no caixa.</span>
               </div>
             ) : (
               pantry.map((item) => {
@@ -101,7 +101,7 @@ export function IphoneWalletPantryApp({
               orders.map((ord) => (
                 <div key={ord.id} className="p-2.5 rounded-xl bg-amber-50 text-slate-900 font-mono text-[8.5px] border border-amber-300 shadow">
                   <div className="font-black text-center border-b border-dashed border-slate-400 pb-1">
-                    SUPERMERCADO ANDREAZZA • NFC-e
+                    SUPERMERCADO HORIZONTE • NFC-e
                   </div>
                   <div className="flex justify-between mt-1">
                     <span>Caixa: {ord.cashierName}</span>

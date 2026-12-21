@@ -65,7 +65,7 @@ export function formatBackupDate(isoString: string): string {
 }
 
 export function buildBackupHtml(payload: MapBackupPayload): string {
-  const safeName = escapeHtml(payload.mapName || 'Meu Mapa BlocoCraft');
+  const safeName = escapeHtml(payload.mapName || 'Meu Mapa REAL CRAFT');
   const safeDate = escapeHtml(formatBackupDate(payload.exportedAt));
   const safePreview = sanitizeImageDataUrl(payload.previewImage);
   const safeCoords = `${Math.floor(payload.playerPos.x)}, ${Math.floor(payload.playerPos.y)}, ${Math.floor(payload.playerPos.z)}`;
@@ -80,7 +80,7 @@ export function buildBackupHtml(payload: MapBackupPayload): string {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Backup BlocoCraft 3D — ${safeName}</title>
+  <title>Backup REAL CRAFT — ${safeName}</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -173,7 +173,7 @@ export function buildBackupHtml(payload: MapBackupPayload): string {
   <main class="card">
     <div class="hero-wrap">
       ${previewSection}
-      <span class="badge">Backup BlocoCraft 3D</span>
+      <span class="badge">Backup REAL CRAFT</span>
     </div>
     <div class="content">
       <h1>${safeName}</h1>
@@ -197,7 +197,7 @@ export function buildBackupHtml(payload: MapBackupPayload): string {
         </div>
       </div>
       <div class="howto">
-        <strong>Como usar este mapa:</strong> abra o <strong>BlocoCraft 3D</strong>, vá em <strong>Configurações</strong>, toque em <strong>Carregar Backup (.html)</strong> e selecione este arquivo. Os dados completos do mapa (blocos, pintura, reboco, cerâmicas, móveis e baús) estão guardados aqui dentro!
+        <strong>Como usar este mapa:</strong> abra o <strong>REAL CRAFT</strong>, vá em <strong>Configurações</strong>, toque em <strong>Carregar Backup (.html)</strong> e selecione este arquivo. Os dados completos do mapa (blocos, pintura, reboco, cerâmicas, móveis e baús) estão guardados aqui dentro!
       </div>
       <p class="footer">Não edite o código interno deste arquivo para manter o mapa intacto.</p>
     </div>
@@ -228,7 +228,7 @@ export function parseBackupHtml(htmlText: string): MapBackupPayload {
 
   const obj = raw as Partial<MapBackupPayload>;
   if (obj.format !== 'blococraft-map-backup' || !obj.world || typeof obj.world !== 'object') {
-    throw new Error('Este arquivo não é um backup válido do BlocoCraft 3D.');
+    throw new Error('Este arquivo não é um backup válido do REAL CRAFT.');
   }
 
   const rawFurniture = obj.furniture && typeof obj.furniture === 'object' ? obj.furniture : { placed: [], removedDefaults: [] };
@@ -265,7 +265,7 @@ export function parseBackupHtml(htmlText: string): MapBackupPayload {
 export function downloadBackupHtml(html: string, date: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(date.getHours())}-${pad(date.getMinutes())}`;
-  const fileName = `blococraft-backup-${stamp}.html`;
+  const fileName = `realcraft-backup-${stamp}.html`;
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

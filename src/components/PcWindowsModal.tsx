@@ -119,7 +119,7 @@ export function PcWindowsModal({
   // CMD state
   const [cmdLog, setCmdLog] = useState<string[]>([
     'Microsoft Windows [Versão 11.0.22631]',
-    '(c) Setup Gamer BlocoCraft • NVIDIA GeForce GT 710 2GB',
+    '(c) Setup Gamer REAL CRAFT • NVIDIA GeForce GT 710 2GB',
     'Digite "help" para ver os comandos.',
     '',
   ]);
@@ -240,7 +240,7 @@ export function PcWindowsModal({
     setCmdInput('');
     if (!line) return;
     const lower = line.toLowerCase();
-    const out: string[] = [`C:\\Users\\BlocoCraft> ${line}`];
+    const out: string[] = [`C:\\Users\\REALCRAFT> ${line}`];
     if (lower === 'help') {
       out.push('Comandos: help, specs, kalidade, youtube, browser, date, whoami, clear');
     } else if (lower === 'specs') {
@@ -257,7 +257,7 @@ export function PcWindowsModal({
     } else if (lower === 'date') {
       out.push(now.toLocaleString('pt-BR'));
     } else if (lower === 'whoami') {
-      out.push('blococraft\\player (PC Gamer GT 710)');
+      out.push('realcraft\\player (PC Gamer GT 710)');
     } else if (lower === 'clear' || lower === 'cls') {
       setCmdLog([]);
       return;
@@ -694,7 +694,7 @@ export function PcWindowsModal({
                               <Cpu className="w-6 h-6 text-white" />
                             </div>
                             <div>
-                              <h3 className="text-base font-bold">PC Gamer BlocoCraft</h3>
+                              <h3 className="text-base font-bold">PC Gamer REAL CRAFT</h3>
                               <p className="text-xs text-slate-400">Setup idêntico ao da sua foto</p>
                             </div>
                           </div>
@@ -732,7 +732,7 @@ export function PcWindowsModal({
                             }}
                             className="shrink-0 pt-2 border-t border-emerald-900 flex items-center gap-1"
                           >
-                            <span>C:\Users\BlocoCraft&gt;</span>
+                            <span>C:\Users\REALCRAFT&gt;</span>
                             <input
                               type="text"
                               value={cmdInput}
@@ -767,7 +767,7 @@ export function PcWindowsModal({
                       ))}
                     </div>
                     <div className="pt-2 border-t border-white/10 flex items-center justify-between">
-                      <span className="text-[11px] text-slate-300 font-medium">BlocoCraft PC</span>
+                      <span className="text-[11px] text-slate-300 font-medium">REAL CRAFT PC</span>
                       <button
                         type="button"
                         onClick={onShutdown}

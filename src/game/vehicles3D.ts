@@ -118,7 +118,7 @@ export const INITIAL_VEHICLES: Array<{
     style: 'hatch',
     x: -6.0,
     z: 14.5,
-    yaw: 0, // facing North on Rua Manoel Francisco right outside user's house!
+    yaw: 0, // facing North on Rua das Acácias right outside the main house!
   },
   {
     id: 'car-mercado-prata',
@@ -127,7 +127,7 @@ export const INITIAL_VEHICLES: Array<{
     style: 'sedan',
     x: 52.0,
     z: -2.0,
-    yaw: 0, // in front of Supermercado Andreazza
+    yaw: 0, // in front of Supermercado Horizonte
   },
   {
     id: 'car-av-vermelho',
@@ -136,7 +136,7 @@ export const INITIAL_VEHICLES: Array<{
     style: 'suv',
     x: 37.8,
     z: 22.0,
-    yaw: Math.PI, // facing South on Av. Mário Andreazza
+    yaw: Math.PI, // facing South on Av. Horizonte Central
   },
   {
     id: 'car-praca-azul',
@@ -145,7 +145,7 @@ export const INITIAL_VEHICLES: Array<{
     style: 'hatch',
     x: 14.0,
     z: -48.6,
-    yaw: -Math.PI / 2, // facing West on Av. Genival Guedes
+    yaw: -Math.PI / 2, // facing West on Av. do Sol Poente
   },
 ];
 
@@ -189,7 +189,7 @@ export class Vehicles3D {
     pctx.fillStyle = '#ffffff';
     pctx.font = 'bold 14px Arial';
     pctx.textAlign = 'center';
-    pctx.fillText('BRASIL • BAYEUX-PB', 128, 16);
+    pctx.fillText('REAL CRAFT • NOVA SERRA', 128, 16);
     pctx.fillStyle = '#0f172a';
     pctx.font = 'bold 42px monospace';
     pctx.fillText('BRC5E83', 128, 66);

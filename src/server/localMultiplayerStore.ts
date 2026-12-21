@@ -69,7 +69,7 @@ function createSeedWorld(): LocalWorldRow {
     code: 'VILA01',
     ownerAccountId: 0,
     ownerUsername: 'oficial',
-    name: 'Vila Oficial BlocoCraft',
+    name: 'Vila Oficial REAL CRAFT',
     description: 'Sala pública principal — entre, construa, dirija e converse por voz!',
     isPublic: true,
     timeOfDay: 'day',
@@ -96,12 +96,19 @@ class LocalMultiplayerStore {
       if (fs.existsSync(STORE_FILE)) {
         const raw = fs.readFileSync(STORE_FILE, 'utf8');
         const parsed = JSON.parse(raw) as Partial<StoreData>;
+        const loadedWorlds = Array.isArray(parsed.worlds)
+          ? parsed.worlds.map((w) =>
+              w.id === DEFAULT_PUBLIC_WORLD_ID && w.name === 'Vila Oficial BlocoCraft'
+                ? { ...w, name: 'Vila Oficial REAL CRAFT' }
+                : w
+            )
+          : [];
         return {
           nextAccountId: typeof parsed.nextAccountId === 'number' ? parsed.nextAccountId : 1,
           nextMessageId: typeof parsed.nextMessageId === 'number' ? parsed.nextMessageId : 1,
           accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
           sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
-          worlds: Array.isArray(parsed.worlds) ? parsed.worlds : [],
+          worlds: loadedWorlds,
           messages: Array.isArray(parsed.messages) ? parsed.messages : [],
         };
       }

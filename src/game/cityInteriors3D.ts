@@ -14,7 +14,7 @@ import { CityCommerce3D, type CommerceAnchor } from './cityCommerce3D';
 
 /**
  * Ultra-detailed 3D Babylon.js commercial, institutional, and neighborhood interiors
- * for Mário Andreazza (Bayeux-PB): Supermarket w/ full shelves/products/coolers/checkouts,
+ * for Vila Horizonte (Nova Serra): Supermarket w/ full shelves/products/coolers/checkouts,
  * Pizzeria w/ domed brick oven/pizzas/boxes/menu/tables, Bar & Espetinho w/ bottle wall/taps/pool table/grill,
  * Pharmacy, Salon, Barber Shop, Açaí Shop, Hardware Store, Bakery, Beverage Depot, Clothing Store,
  * Bodega, School classrooms w/ desks & chalkboards, Church altar & pews, Daycare, Mechanic w/ lift & tires,
@@ -304,10 +304,10 @@ export class CityInteriors3D {
       ctx.strokeRect(7, 7, w - 14, h - 14);
       ctx.fillStyle = '#f0fdf4';
       ctx.font = '28px Arial, sans-serif';
-      ctx.fillText('EMEF Joana Fortunato - Bayeux/PB', 34, 58);
+      ctx.fillText('EMEF Vale Verde - Nova Serra', 34, 58);
       ctx.font = '26px monospace';
       ctx.fillText('2x + 6 = 14  =>  x = 4', 44, 114);
-      ctx.fillText('História: Paraíba e Nordeste', 44, 160);
+      ctx.fillText('História: Vale das Colinas', 44, 160);
       ctx.fillText('Tarefa: página 42 e 43!', 44, 206);
     });
     const boardMat = new StandardMaterial('ci-board-mat', this.scene);
@@ -518,14 +518,14 @@ export class CityInteriors3D {
   }
 
   // =========================================================================
-  // 1. SUPERMERCADO & PADARIA MÁRIO ANDREAZZA (x: 56..76, z: -16..16)
+  // 1. SUPERMERCADO & PADARIA HORIZONTE (x: 56..76, z: -16..16)
   // =========================================================================
   private buildSupermarket(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
     // Crisp bright porcelain tile floor replacing dull blocks!
     this.floorOverlay('mkt-floor', 57, 76, -15, 16, baseY, this.makeTileFloorMat('mkt', '#f8fafc', '#e2e8f0', '#cbd5e1', 8, 5, 8));
 
-    // Giant illuminated exterior facade sign facing Av. Mário Andreazza (-X)
-    this.addSign('supermercado', 55.85, baseY + 5.2, 0.5, 18.0, 2.2, Math.PI / 2, '#1e3a8a', '#facc15', 'SUPERMERCADO ANDREAZZA', 'PADARIA • HORTIFRÚTI • AÇOUGUE • BEBIDAS');
+    // Giant illuminated exterior facade sign facing Av. Horizonte Central (-X)
+    this.addSign('supermercado', 55.85, baseY + 5.2, 0.5, 18.0, 2.2, Math.PI / 2, '#1e3a8a', '#facc15', 'SUPERMERCADO HORIZONTE', 'PADARIA • HORTIFRÚTI • AÇOUGUE • BEBIDAS');
 
     // 4 double-sided metal gondola shelving aisles PACKED with real colorful product graphics!
     const aisleXs = [64.6, 67.6, 70.6];
@@ -703,11 +703,11 @@ export class CityInteriors3D {
   }
 
   // =========================================================================
-  // 3. BAR & ESPETINHO DO ANDREAZZA (x: 56..76, z: -40..-23)
+  // 3. BAR & ESPETINHO DO MIRANTE (x: 56..76, z: -40..-23)
   // =========================================================================
   private buildBarEspetinho(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
     this.floorOverlay('bar-floor', 57, 76, -39, -23, baseY, this.makeTileFloorMat('bar', '#3f2e21', '#2f2117', '#1c1917', 6, 4, 4));
-    this.addSign('bar', 55.85, baseY + 4.4, -31.5, 15.0, 1.9, Math.PI / 2, '#0f172a', '#facc15', 'BAR & ESPETINHO DO ANDREAZZA', 'CERVEJA GELADA • SINUCA • CHURRASCO');
+    this.addSign('bar', 55.85, baseY + 4.4, -31.5, 15.0, 1.9, Math.PI / 2, '#0f172a', '#facc15', 'BAR & ESPETINHO DO MIRANTE', 'CERVEJA GELADA • SINUCA • CHURRASCO');
 
     // Long wooden bar counter w/ brass footrail, beer tap tower & 6 tall red stools!
     this.box('bar-counter', 1.25, 1.08, 9.6, 69.5, baseY + 0.54, -31.5, m.darkWood);
@@ -763,7 +763,7 @@ export class CityInteriors3D {
   }
 
   // =========================================================================
-  // 4. CORREDOR DE LOJAS NA AV. MÁRIO ANDREAZZA (x: 20..32, facing +X)
+  // 4. CORREDOR DE LOJAS NA AV. HORIZONTE CENTRAL (x: 20..32, facing +X)
   // =========================================================================
   private buildAvenueShops(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
     // 4A. Farmácia Popular (z: -13..-4)
@@ -817,7 +817,7 @@ export class CityInteriors3D {
       this.cyl(`mat-pvc-${i}`, 4.5, 0.16, 0.16, 26.5, baseY + 0.16 + (i % 2) * 0.16, 39.2 + Math.floor(i / 2) * 0.22, m.white, 8).rotation.z = Math.PI / 2;
     }
 
-    // 4F. Av. Genival Guedes Corner Shops (x: 20..32, z: -86..-54)
+    // 4F. Av. do Sol Poente Corner Shops (x: 20..32, z: -86..-54)
     this.addSign('padaria-sul', 32.15, baseY + 3.9, -81.5, 8.2, 1.3, -Math.PI / 2, '#0369a1', '#fef08a', 'PADARIA & CONFEITARIA', 'PÃO QUENTINHO TODO DIA');
     this.box('pad-counter', 1.1, 1.0, 5.2, 26.0, baseY + 0.5, -81.5, m.wood);
     this.box('pad-glass', 0.1, 0.6, 4.8, 26.5, baseY + 1.3, -81.5, m.glass);
@@ -841,10 +841,10 @@ export class CityInteriors3D {
   }
 
   // =========================================================================
-  // 5. ESCOLA MUNICIPAL EMEF JOANA FORTUNATO (x: -87..-60, z: -41..-6)
+  // 5. ESCOLA MUNICIPAL EMEF VALE VERDE (x: -87..-60, z: -41..-6)
   // =========================================================================
   private buildSchoolClassrooms(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
-    this.addSign('escola', -59.6, baseY + 3.2, -23.0, 8.5, 1.4, -Math.PI / 2, '#1d4ed8', '#facc15', 'EMEF JOANA FORTUNATO', 'ESCOLA MUNICIPAL • BAYEUX - PB');
+    this.addSign('escola', -59.6, baseY + 3.2, -23.0, 8.5, 1.4, -Math.PI / 2, '#1d4ed8', '#facc15', 'EMEF VALE VERDE', 'ESCOLA MUNICIPAL • NOVA SERRA');
 
     for (const bz of [-39, -18]) {
       const zMid = bz + 4.5;
@@ -868,11 +868,11 @@ export class CityInteriors3D {
   }
 
   // =========================================================================
-  // 6. IGREJA MATRIZ DE SANTA LUZIA (x: -44..-14, z: 54..84)
+  // 6. CAPELA DO HORIZONTE (x: -44..-14, z: 54..84)
   // =========================================================================
   private buildChurch(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
     this.floorOverlay('ch-floor', -39, -18, 60, 79, baseY, this.makeTileFloorMat('church', '#fefce8', '#f5f5f4', '#d6d3d1', 6, 4, 4));
-    this.addSign('igreja', -28.5, baseY + 5.65, 56.92, 6.8, 1.05, 0, '#1e3a8a', '#facc15', 'IGREJA MATRIZ SANTA LUZIA', 'MÁRIO ANDREAZZA • BAYEUX - PB');
+    this.addSign('igreja', -28.5, baseY + 5.65, 56.92, 6.8, 1.05, 0, '#1e3a8a', '#facc15', 'CAPELA DO HORIZONTE', 'VILA HORIZONTE • NOVA SERRA');
 
     // Ornate Stained-Glass Rose Window (Rosácea) centered above the portico!
     const roseX = -28.5;
@@ -979,11 +979,11 @@ export class CityInteriors3D {
   }
 
   // =========================================================================
-  // 7. CRECHE MÃE MANDA (x: -41..-17, z: -83..-68)
+  // 7. CRECHE PEQUENO SOL (x: -41..-17, z: -83..-68)
   // =========================================================================
   private buildDaycare(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
     this.floorOverlay('creche-eva', -40, -17, -82, -68, baseY, this.makeTileFloorMat('eva', '#fde047', '#60a5fa', '#22c55e', 4, 4, 3));
-    this.addSign('creche', -29.0, baseY + 3.6, -67.85, 9.2, 1.35, Math.PI, '#2563eb', '#facc15', 'CRECHE MÃE MANDA', 'EDUCAÇÃO INFANTIL • BAYEUX');
+    this.addSign('creche', -29.0, baseY + 3.6, -67.85, 9.2, 1.35, Math.PI, '#2563eb', '#facc15', 'CRECHE PEQUENO SOL', 'EDUCAÇÃO INFANTIL • NOVA SERRA');
 
     // Low kid-sized rainbow tables & chairs
     const tColors = [m.red, m.yellow, m.green, m.blue];
@@ -1029,7 +1029,7 @@ export class CityInteriors3D {
   // 9. PRAÇA (FEIRINHA CHEIA DE FRUTAS!) & CAMPO DE PELADA (REDES REAIS!)
   // =========================================================================
   private buildPlazaStallsAndField(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
-    this.addSign('praca', 16.0, baseY + 2.4, -40.5, 6.8, 1.1, 0, '#15803d', '#fde047', 'PRAÇA MÁRIO ANDREAZZA', 'FEIRINHA & LAZER');
+    this.addSign('praca', 16.0, baseY + 2.4, -40.5, 6.8, 1.1, 0, '#15803d', '#fde047', 'PRAÇA DO HORIZONTE', 'FEIRINHA & LAZER');
 
     // Fill the 6 plaza market stalls with heaped 3D fruits & goods!
     const stallGoods = [m.red, m.green, m.orange, m.yellow, m.white, m.pink];

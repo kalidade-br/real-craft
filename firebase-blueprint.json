@@ -80,7 +80,7 @@
     },
     "MarketOrder": {
       "title": "MarketOrder",
-      "description": "Completed Supermercado Andreazza checkout receipt (NFC-e).",
+      "description": "Completed Supermercado Horizonte checkout receipt (NFC-e).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },

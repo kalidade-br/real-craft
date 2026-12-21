@@ -359,7 +359,7 @@ function loadMsgs(): ChatMsg[] {
     // ignore
   }
   return [
-    { id: 1, text: 'Oi! Bem-vindo ao iPhone do BlocoCraft 😎📱', time: '12:00', fromMe: false },
+    { id: 1, text: 'Oi! Bem-vindo ao iPhone do REAL CRAFT 😎📱', time: '12:00', fromMe: false },
     { id: 2, text: 'Você pode escrever aqui usando emojis completos! 🔥🎉', time: '12:01', fromMe: false },
   ];
 }
@@ -408,7 +408,7 @@ export function IphoneMessagesApp({
           BC
         </div>
         <div className="leading-tight">
-          <div className="text-[11px] font-bold">BlocoCraft Chat</div>
+          <div className="text-[11px] font-bold">REAL CRAFT Chat</div>
           <div className="text-[8.5px] opacity-55">Anotações rápidas & emojis</div>
         </div>
       </div>

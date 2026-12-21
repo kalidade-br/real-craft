@@ -195,7 +195,7 @@ export function buildPixBrCode(opts: {
     .replace(/[^A-Za-z0-9 ]/g, '')
     .trim()
     .slice(0, 25) || 'REALCRAFT PIX';
-  const cleanCity = (opts.merchantCity || 'BAYEUX')
+  const cleanCity = (opts.merchantCity || 'NOVA SERRA')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
@@ -210,7 +210,7 @@ export function buildPixBrCode(opts: {
     field('58', 'BR') +
     field('59', cleanName) +
     field('60', cleanCity) +
-    field('62', field('05', (opts.txId || 'BLOCOCRAFT').replace(/[^A-Za-z0-9]/g, '').slice(0, 20) || '***')) +
+    field('62', field('05', (opts.txId || 'REALCRAFT').replace(/[^A-Za-z0-9]/g, '').slice(0, 20) || '***')) +
     '6304';
 
   // Standard CRC16-CCITT (0xFFFF)

@@ -607,7 +607,7 @@ async function startServer(): Promise<void> {
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`Received ${signal}, shutting down BlocoCraft server...`);
+    console.log(`Received ${signal}, shutting down REAL CRAFT server...`);
     const forceTimer = setTimeout(() => process.exit(0), 2500);
     forceTimer.unref();
     httpServer.closeAllConnections?.();
@@ -635,7 +635,7 @@ async function startServer(): Promise<void> {
   });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`BlocoCraft server running on http://0.0.0.0:${PORT}`);
+    console.log(`REAL CRAFT server running on http://0.0.0.0:${PORT}`);
   });
 }
 

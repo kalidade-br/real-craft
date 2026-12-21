@@ -559,7 +559,7 @@ export class VoxelWorld {
       }
     }
 
-    // 2.5. Stamp ready-made Mário Andreazza neighborhood blueprint (roads, square, houses, shops, POIs)
+    // 2.5. Stamp ready-made Vila Horizonte neighborhood blueprint (roads, square, houses, shops, POIs)
     if (
       isInTownArea(startX, startZ) ||
       isInTownArea(startX + CHUNK_SIZE - 1, startZ) ||

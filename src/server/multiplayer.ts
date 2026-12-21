@@ -242,6 +242,17 @@ function getRoomClockMinutes(room: LiveRoom, now = Date.now()): number {
   return room.gameClockMinutes + elapsedSec * ROOM_IN_GAME_MIN_PER_REAL_SEC;
 }
 
+function extractSavedClockMinutes(worldData: unknown): number | null {
+  if (!worldData || typeof worldData !== 'object') return null;
+  const obj = worldData as Record<string, unknown>;
+  const worldObj = obj.world && typeof obj.world === 'object' ? (obj.world as Record<string, unknown>) : null;
+  const raw = worldObj?.clockMinutes ?? obj.clockMinutes;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return raw;
+  }
+  return null;
+}
+
 function todFromMinutes(totalMinutes: number): 'day' | 'sunset' | 'night' {
   const hour = Math.floor((Math.floor(Math.max(0, totalMinutes)) % ROOM_MINUTES_PER_DAY) / 60);
   if (hour >= 6 && hour < 17) return 'day';
@@ -358,7 +369,12 @@ async function flushRoomToDb(room: LiveRoom): Promise<void> {
 
   const voxelBatch = Array.from(room.pendingVoxels.values());
   const furniturePatch = room.latestFurniture;
-  const timeOfDay = room.timeOfDay;
+  const flushNow = Date.now();
+  const clockMinutes =
+    room.clients.size > 0 ? getRoomClockMinutes(room, flushNow) : room.gameClockMinutes;
+  const timeOfDay = todFromMinutes(clockMinutes);
+  room.timeOfDay = timeOfDay;
+  savedRoomClocks.set(room.worldId, { gameClockMinutes: clockMinutes, anchorMs: flushNow });
   room.pendingVoxels.clear();
   room.latestFurniture = null;
   room.dirty = false;
@@ -366,12 +382,17 @@ async function flushRoomToDb(room: LiveRoom): Promise<void> {
   if (!isSqlConfigured()) {
     const existingLocal = localStore.findWorldById(room.worldId);
     if (!existingLocal) return;
-    if (voxelBatch.length === 0 && !furniturePatch) {
-      localStore.updateWorld(room.worldId, { timeOfDay });
-      return;
-    }
     const currentData = sanitizeWorldData(existingLocal.worldData);
     const wObj = { ...currentData.world };
+    wObj.clockMinutes = clockMinutes;
+    wObj.clockSavedAtMs = flushNow;
+    if (voxelBatch.length === 0 && !furniturePatch) {
+      localStore.updateWorld(room.worldId, {
+        timeOfDay,
+        worldData: { world: wObj, furniture: currentData.furniture },
+      });
+      return;
+    }
     const deltas: Record<string, number> = {
       ...((wObj.deltas && typeof wObj.deltas === 'object' ? wObj.deltas : {}) as Record<string, number>),
     };
@@ -429,10 +450,24 @@ async function flushRoomToDb(room: LiveRoom): Promise<void> {
 
   if (voxelBatch.length === 0 && !furniturePatch) {
     try {
-      await db
-        .update(worlds)
-        .set({ timeOfDay, updatedAt: new Date() })
-        .where(eq(worlds.id, room.worldId));
+      const existingClock = await db
+        .select({ worldData: worlds.worldData })
+        .from(worlds)
+        .where(eq(worlds.id, room.worldId))
+        .limit(1);
+      if (existingClock[0]) {
+        const currentData = sanitizeWorldData(existingClock[0].worldData);
+        const wObj = { ...currentData.world, clockMinutes, clockSavedAtMs: flushNow };
+        await db
+          .update(worlds)
+          .set({ timeOfDay, worldData: { world: wObj, furniture: currentData.furniture }, updatedAt: new Date() })
+          .where(eq(worlds.id, room.worldId));
+      } else {
+        await db
+          .update(worlds)
+          .set({ timeOfDay, updatedAt: new Date() })
+          .where(eq(worlds.id, room.worldId));
+      }
     } catch (err) {
       console.error('Failed to persist room timeOfDay:', err);
     }
@@ -506,6 +541,8 @@ async function flushRoomToDb(room: LiveRoom): Promise<void> {
     wObj.fillPieces = fillPieces;
     wObj.underCeramics = underCeramics;
     wObj.openPostigos = Array.from(openPostigos);
+    wObj.clockMinutes = clockMinutes;
+    wObj.clockSavedAtMs = flushNow;
 
     const nextFurniture = furniturePatch ?? currentData.furniture;
     const placedCount = Array.isArray((nextFurniture as { placed?: unknown }).placed)
@@ -1433,6 +1470,16 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
   }, 25000);
   wsHeartbeat.unref?.();
 
+  // Periodically snapshot active room clocks to disk/DB so abrupt restarts never lose exact hour/day
+  const clockPersistInterval = setInterval(() => {
+    for (const room of rooms.values()) {
+      if (room.clients.size > 0) {
+        scheduleRoomFlush(room);
+      }
+    }
+  }, 30000);
+  clockPersistInterval.unref?.();
+
   wss.on('connection', (ws) => {
     let activeClient: LiveClient | null = null;
 
@@ -1449,19 +1496,23 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
         evaluateRoomSleep(room);
       } else {
         cancelRoomSleepTimer(room);
+        // Freeze exact clock minute & day the moment the last player leaves!
+        const frozenNow = Date.now();
+        const frozenMinutes = getRoomClockMinutes(room, frozenNow);
+        room.gameClockMinutes = frozenMinutes;
+        room.clockAnchorMs = frozenNow;
+        room.timeOfDay = todFromMinutes(frozenMinutes);
         savedRoomClocks.set(room.worldId, {
-          gameClockMinutes: getRoomClockMinutes(room),
-          anchorMs: Date.now(),
+          gameClockMinutes: frozenMinutes,
+          anchorMs: frozenNow,
         });
-        if (room.dirty) {
-          void flushRoomToDb(room).finally(() => {
-            if (rooms.get(room.worldId)?.clients.size === 0) {
-              rooms.delete(room.worldId);
-            }
-          });
-        } else {
-          rooms.delete(room.worldId);
-        }
+        room.dirty = true;
+        void flushRoomToDb(room).finally(() => {
+          if (rooms.get(room.worldId)?.clients.size === 0) {
+            rooms.delete(room.worldId);
+          }
+          if (!isSqlConfigured()) localStore.flushSync();
+        });
       }
     };
 
@@ -1499,6 +1550,7 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
             ownerAccountId: number;
             isPublic: boolean;
             timeOfDay: string;
+            worldData?: unknown;
           } | null = null;
 
           if (!isSqlConfigured()) {
@@ -1512,6 +1564,7 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
                 ownerAccountId: worlds.ownerAccountId,
                 isPublic: worlds.isPublic,
                 timeOfDay: worlds.timeOfDay,
+                worldData: worlds.worldData,
               })
               .from(worlds)
               .where(eq(worlds.id, worldId))
@@ -1537,19 +1590,18 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
           const skin = sanitizeSkinPayload(msg.skin);
 
           let room = rooms.get(worldRow.id);
+          const nowMs = Date.now();
           if (!room) {
             const savedClock = savedRoomClocks.get(worldRow.id);
-            const nowMs = Date.now();
-            const initialClock = savedClock
-              ? savedClock.gameClockMinutes +
-                Math.min(120, Math.max(0, (nowMs - savedClock.anchorMs) / 1000)) *
-                  ROOM_IN_GAME_MIN_PER_REAL_SEC
-              : ROOM_DEFAULT_CLOCK_MINUTES;
+            const persistedMinutes = extractSavedClockMinutes(worldRow.worldData);
+            // Resume at the EXACT hour & day saved when the last player left (no offline drift!)
+            const initialClock =
+              savedClock?.gameClockMinutes ?? persistedMinutes ?? ROOM_DEFAULT_CLOCK_MINUTES;
             room = {
               worldId: worldRow.id,
               worldCode: worldRow.code,
               worldName: worldRow.name,
-              timeOfDay: sanitizeTimeOfDay(worldRow.timeOfDay),
+              timeOfDay: todFromMinutes(initialClock),
               gameClockMinutes: initialClock,
               clockAnchorMs: nowMs,
               sleepingIds: new Set(),
@@ -1562,6 +1614,9 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
               dirty: false,
             };
             rooms.set(worldRow.id, room);
+          } else if (room.clients.size === 0) {
+            // Room was flushing while empty — keep its frozen timestamp intact and resume ticking from now
+            room.clockAnchorMs = nowMs;
           }
 
           const motion = msg.motion ?? { x: 0, y: 6, z: 0, yaw: 0, pitch: 0, flying: false, heldBlockId: 0, swingSeq: 0 };
@@ -1950,15 +2005,16 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
 
   return async () => {
     clearInterval(wsHeartbeat);
+    clearInterval(clockPersistInterval);
     const flushJobs: Promise<void>[] = [];
     for (const room of rooms.values()) {
       if (room.saveTimer) {
         clearTimeout(room.saveTimer);
         room.saveTimer = null;
       }
-      if (room.dirty) {
-        flushJobs.push(flushRoomToDb(room));
-      }
+      // Snapshot & persist every room's exact frozen clock minute before shutdown
+      room.dirty = true;
+      flushJobs.push(flushRoomToDb(room));
     }
     await Promise.allSettled(flushJobs);
     if (!isSqlConfigured()) localStore.flushSync();

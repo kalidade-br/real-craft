@@ -353,7 +353,7 @@ export default function App() {
   const [started, setStarted] = useState(false);
   const [paused, setPaused] = useState(false);
   const [bootProgress, setBootProgress] = useState(0.05);
-  const [bootLabel, setBootLabel] = useState('Iniciando BlocoCraft 3D...');
+  const [bootLabel, setBootLabel] = useState('Iniciando REAL CRAFT...');
   const [bootDone, setBootDone] = useState(false);
   const [worldEnteringMsg, setWorldEnteringMsg] = useState<string | null>(null);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
@@ -815,7 +815,7 @@ export default function App() {
         const prod = anchor.productId ? PRODUCT_BY_ID[anchor.productId] : undefined;
         setShelfModal({
           initialCategory: prod?.category || 'Todos',
-          title: prod ? `Prateleira • ${prod.category}` : 'Gôndola do Supermercado Andreazza',
+          title: prod ? `Prateleira • ${prod.category}` : 'Gôndola do Supermercado Horizonte',
         });
         soundManager.playRemoteClick();
       } else if (anchor.kind === 'market_cart') {
@@ -927,7 +927,7 @@ export default function App() {
       const acc = { ...bankAccountRef.current, bankId };
       const res = await performPixTransfer({
         account: acc,
-        toNick: pendingPixPayment.toNick || 'supermercado.andreazza',
+        toNick: pendingPixPayment.toNick || 'supermercado.horizonte',
         toBank: pendingPixPayment.toBank,
         amount: payAmt,
         description: `Compra Supermercado (${cashierName})`,
@@ -2050,6 +2050,11 @@ export default function App() {
   // Automatically syncs sky lighting and pays R$ 1.742,00 on Day 30 of each month!
   useEffect(() => {
     if (!started || lobbyOpen) return;
+    // Reset anchor so staying paused in the menu/lobby never jumps world time forward
+    gameClockRef.current = {
+      ...gameClockRef.current,
+      lastRealMs: Date.now(),
+    };
     let tickCount = 0;
     const timer = window.setInterval(() => {
       const now = Date.now();
@@ -2107,9 +2112,22 @@ export default function App() {
       }
     }, 1000);
 
+    const persistNow = () => {
+      saveGameClock(gameClockRef.current);
+    };
+    const onVisibility = () => {
+      if (document.hidden) persistNow();
+    };
+    window.addEventListener('beforeunload', persistNow);
+    window.addEventListener('pagehide', persistNow);
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
       window.clearInterval(timer);
-      saveGameClock(gameClockRef.current);
+      window.removeEventListener('beforeunload', persistNow);
+      window.removeEventListener('pagehide', persistNow);
+      document.removeEventListener('visibilitychange', onVisibility);
+      persistNow();
     };
   }, [started, lobbyOpen, showPhoneBanner]);
 
@@ -2276,7 +2294,7 @@ export default function App() {
       const payload: MapBackupPayload = {
         format: 'blococraft-map-backup',
         version: 1,
-        mapName: 'Meu Mapa BlocoCraft',
+        mapName: 'Meu Mapa REAL CRAFT',
         exportedAt: now.toISOString(),
         modifiedCount: snapshot.modifiedCount,
         furnitureCount: snapshot.furnitureCount,
@@ -2928,7 +2946,7 @@ export default function App() {
                         engineRef.current?.setModalOpen(true);
                         setShelfModal({
                           initialCategory: 'Todos',
-                          title: 'Gôndola do Supermercado Andreazza',
+                          title: 'Gôndola do Supermercado Horizonte',
                         });
                         soundManager.playSelect();
                       }}
@@ -3104,7 +3122,7 @@ export default function App() {
               onDismissPendingPix={() => setPendingPixPayment(null)}
               onOpenAtmHint={() => {
                 setPhoneOpen(false);
-                showActionToast('Vá até o Banco 24h na Praça ou na frente do Andreazza para depositar!');
+                showActionToast('Vá até o Banco 24h na Praça ou na frente do Supermercado Horizonte para depositar!');
               }}
               onSendWhatsApp={handleSendWhatsApp}
               onStartDirectCall={(pid, name) => void handleStartDirectCall(pid, name)}
@@ -3814,7 +3832,7 @@ export default function App() {
           <div className="w-full max-w-lg bg-slate-900/95 border border-white/15 rounded-2xl p-5 sm:p-7 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between gap-4 mb-2">
               <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                BlocoCraft 3D
+                REAL CRAFT
               </h1>
               <span className="text-xs font-medium text-emerald-400 whitespace-nowrap">
                 Mundo Infinito · Babylon.js
@@ -4326,7 +4344,7 @@ export default function App() {
         />
       )}
 
-      {/* Supermercado Andreazza Cart & PIX QR Checkout Modal */}
+      {/* Supermercado Horizonte Cart & PIX QR Checkout Modal */}
       {marketModal && (
         <MarketCheckoutModal
           mode={marketModal.mode}
@@ -4347,16 +4365,16 @@ export default function App() {
             setMarketModal(null);
             setShelfModal({
               initialCategory: 'Todos',
-              title: 'Gôndola do Supermercado Andreazza',
+              title: 'Gôndola do Supermercado Horizonte',
             });
           }}
           onStartPixQrScan={({ cashierName, amount, brCode }) => {
             setMarketModal(null);
             setPendingPixPayment({
               source: 'market',
-              merchantName: 'Supermercado Andreazza',
+              merchantName: 'Supermercado Horizonte',
               cashierName,
-              toNick: 'supermercado.andreazza',
+              toNick: 'supermercado.horizonte',
               toBank: 'itau',
               amount,
               description: `Compra no caixa ${cashierName}`,

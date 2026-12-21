@@ -515,7 +515,7 @@ function drawNewsChannel(ctx: CanvasRenderingContext2D, w: number, h: number): v
   ctx.fillRect(0, h - 68, w, 34);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 15px system-ui, sans-serif';
-  ctx.fillText('ÚLTIMA HORA: Novos painéis e Smart TVs 4K chegam ao BlocoCraft!', 18, h - 46);
+  ctx.fillText('ÚLTIMA HORA: Novos painéis e Smart TVs 4K chegam ao REAL CRAFT!', 18, h - 46);
   ctx.fillStyle = '#0f172a';
   ctx.fillRect(0, h - 34, w, 34);
   ctx.fillStyle = '#fde047';
