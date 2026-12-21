@@ -53,7 +53,7 @@ export function VoiceHudBar({
       <button
         type="button"
         onClick={enabled ? onToggleMute : onToggleEnable}
-        className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 relative ${
+        className={`h-7 sm:h-8 px-1.5 sm:px-2 rounded-md text-[10px] sm:text-xs font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0 relative ${
           !enabled
             ? 'text-slate-200 hover:bg-white/10'
             : muted
@@ -73,8 +73,8 @@ export function VoiceHudBar({
           enabled ? (muted ? 'Ativar microfone' : 'Silenciar microfone') : 'Ativar voz'
         }
       >
-        {!enabled || muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-        <span className="hidden lg:inline">
+        {!enabled || muted ? <MicOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Mic className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
+        <span className="hidden xl:inline">
           {!enabled ? 'Voz' : muted ? 'Mudo' : localSpeaking ? 'Falando' : 'Voz ON'}
         </span>
         {enabled && !muted && (
@@ -90,7 +90,7 @@ export function VoiceHudBar({
         <button
           type="button"
           onClick={() => setOpen(!expanded)}
-          className={`h-8 sm:h-9 px-1.5 rounded-md text-[11px] font-bold flex items-center gap-1 transition-colors shrink-0 ${
+          className={`h-7 sm:h-8 px-1.5 rounded-md text-[10px] sm:text-[11px] font-bold flex items-center gap-0.5 transition-colors shrink-0 ${
             expanded
               ? 'bg-white/15 text-white'
               : directPeer
@@ -112,7 +112,7 @@ export function VoiceHudBar({
       {expanded && enabled && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute right-0 top-full mt-2 w-60 rounded-xl bg-slate-950/92 border border-white/15 backdrop-blur-md p-2.5 text-white shadow-2xl z-40"
+          className="absolute right-0 top-full mt-1.5 w-60 max-h-[calc(100vh-52px)] overflow-y-auto rounded-xl bg-slate-950/95 border border-white/15 p-2.5 text-white shadow-2xl z-40"
         >
           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
             <span>Voz por Proximidade</span>

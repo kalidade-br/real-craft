@@ -90,9 +90,9 @@ export function MobileHudControls({
   };
 
   const btnBase =
-    'pointer-events-auto touch-none select-none flex items-center justify-center border-2 transition-transform duration-75 active:scale-95';
+    'pointer-events-auto touch-none select-none flex items-center justify-center border transition-transform duration-75 active:scale-95';
   const classicCell =
-    'bg-slate-950/65 border-white/30 text-white/95 shadow-md';
+    'bg-slate-950/60 border-white/30 text-white/95 shadow-sm';
   const classicActive = 'bg-white/35 border-white/80 text-white';
 
   return (
@@ -104,54 +104,54 @@ export function MobileHudControls({
         onPointerMove={handlePadPointerMove}
         onPointerUp={handlePadPointerUp}
         onPointerCancel={handlePadPointerUp}
-        className="pointer-events-auto touch-none select-none fixed left-3 bottom-16 sm:left-5 sm:bottom-4 z-20 grid grid-cols-3 grid-rows-3 w-[124px] h-[124px] sm:w-[138px] sm:h-[138px] gap-1"
+        className="pointer-events-auto touch-none select-none fixed left-2 bottom-2 sm:left-3 sm:bottom-2.5 md:left-4 md:bottom-3 ml-[env(safe-area-inset-left)] mb-[env(safe-area-inset-bottom)] z-20 grid grid-cols-3 grid-rows-3 w-[94px] h-[94px] md:w-[116px] md:h-[116px] gap-0.5"
         aria-label="Direcional clássico mobile"
       >
         {/* Top-Left diagonal */}
         <div
-          className={`rounded-md flex items-center justify-center transition-opacity duration-100 ${
+          className={`rounded flex items-center justify-center transition-opacity duration-100 ${
             activeDir === 'up' || activeDir === 'up-left' || activeDir === 'up-right'
               ? 'opacity-100 bg-slate-900/40 border border-white/20 text-white/70'
               : 'opacity-0 pointer-events-none'
           } ${activeDir === 'up-left' ? 'bg-white/30 border-white/70 text-white' : ''}`}
         >
-          <span className="text-[11px] font-bold">↖</span>
+          <span className="text-[9px] font-bold">↖</span>
         </div>
 
         {/* Forward */}
         <div
-          className={`rounded-md border-2 flex items-center justify-center ${
+          className={`rounded border flex items-center justify-center ${
             activeDir === 'up' || activeDir === 'up-left' || activeDir === 'up-right'
               ? classicActive
               : classicCell
           }`}
         >
-          <ChevronUp className="w-6 h-6 stroke-[2.5]" />
+          <ChevronUp className="w-4 h-4 md:w-5 md:h-5 stroke-[2.5]" />
         </div>
 
         {/* Top-Right diagonal */}
         <div
-          className={`rounded-md flex items-center justify-center transition-opacity duration-100 ${
+          className={`rounded flex items-center justify-center transition-opacity duration-100 ${
             activeDir === 'up' || activeDir === 'up-left' || activeDir === 'up-right'
               ? 'opacity-100 bg-slate-900/40 border border-white/20 text-white/70'
               : 'opacity-0 pointer-events-none'
           } ${activeDir === 'up-right' ? 'bg-white/30 border-white/70 text-white' : ''}`}
         >
-          <span className="text-[11px] font-bold">↗</span>
+          <span className="text-[9px] font-bold">↗</span>
         </div>
 
         {/* Left */}
         <div
-          className={`rounded-md border-2 flex items-center justify-center ${
+          className={`rounded border flex items-center justify-center ${
             activeDir === 'left' || activeDir === 'up-left' ? classicActive : classicCell
           }`}
         >
-          <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
+          <ChevronLeft className="w-4 h-4 md:w-5 md:h-5 stroke-[2.5]" />
         </div>
 
         {/* Center (Sprint Toggle) */}
         <div
-          className={`rounded-md border-2 flex items-center justify-center ${
+          className={`rounded border flex items-center justify-center ${
             sprintLocked
               ? 'bg-emerald-500/45 border-emerald-300 text-white'
               : activeDir === 'center'
@@ -160,7 +160,7 @@ export function MobileHudControls({
           }`}
         >
           <div
-            className={`w-3 h-3 rounded-sm ${
+            className={`w-2.5 h-2.5 rounded-sm ${
               sprintLocked ? 'bg-emerald-200' : 'bg-white/60'
             }`}
           />
@@ -168,11 +168,11 @@ export function MobileHudControls({
 
         {/* Right */}
         <div
-          className={`rounded-md border-2 flex items-center justify-center ${
+          className={`rounded border flex items-center justify-center ${
             activeDir === 'right' || activeDir === 'up-right' ? classicActive : classicCell
           }`}
         >
-          <ChevronRight className="w-6 h-6 stroke-[2.5]" />
+          <ChevronRight className="w-4 h-4 md:w-5 md:h-5 stroke-[2.5]" />
         </div>
 
         {/* Empty bottom-left */}
@@ -180,19 +180,19 @@ export function MobileHudControls({
 
         {/* Backward */}
         <div
-          className={`rounded-md border-2 flex items-center justify-center ${
+          className={`rounded border flex items-center justify-center ${
             activeDir === 'down' ? classicActive : classicCell
           }`}
         >
-          <ChevronDown className="w-6 h-6 stroke-[2.5]" />
+          <ChevronDown className="w-4 h-4 md:w-5 md:h-5 stroke-[2.5]" />
         </div>
 
         {/* Empty bottom-right */}
         <div />
       </div>
 
-      {/* Bottom-Right: Classic Jump / Fly Ascend & Descend Only */}
-      <div className="pointer-events-none fixed right-3 bottom-16 sm:right-5 sm:bottom-4 z-20 flex flex-col gap-2.5 items-end">
+      {/* Bottom-Right: Compact Horizontal Jump / Fly Ascend & Descend */}
+      <div className="pointer-events-none fixed right-2 bottom-2 sm:right-3 sm:bottom-2.5 md:right-4 md:bottom-3 mr-[env(safe-area-inset-right)] mb-[env(safe-area-inset-bottom)] z-20 flex flex-row gap-1.5 items-end">
         {flyMode && (
           <button
             type="button"
@@ -215,12 +215,12 @@ export function MobileHudControls({
               setDescendActive(false);
               onDescendChange(false);
             }}
-            className={`${btnBase} w-[56px] h-[56px] sm:w-[60px] sm:h-[60px] rounded-xl ${
+            className={`${btnBase} w-[42px] h-[42px] md:w-[50px] md:h-[50px] rounded-lg ${
               descendActive ? classicActive : classicCell
             }`}
             aria-label="Descer no modo voo"
           >
-            <ArrowDown className="w-7 h-7 stroke-[2.5]" />
+            <ArrowDown className="w-5 h-5 md:w-6 md:h-6 stroke-[2.5]" />
           </button>
         )}
 
@@ -245,12 +245,12 @@ export function MobileHudControls({
             setJumpActive(false);
             onJumpChange(false);
           }}
-          className={`${btnBase} w-[60px] h-[60px] sm:w-[66px] sm:h-[66px] rounded-xl ${
+          className={`${btnBase} w-[44px] h-[44px] md:w-[52px] md:h-[52px] rounded-lg ${
             jumpActive ? classicActive : classicCell
           }`}
           aria-label={flyMode ? 'Subir no modo voo' : 'Pular'}
         >
-          <ArrowUp className="w-7 h-7 stroke-[2.5]" />
+          <ArrowUp className="w-5 h-5 md:w-6 md:h-6 stroke-[2.5]" />
         </button>
       </div>
     </>

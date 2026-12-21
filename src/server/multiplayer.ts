@@ -229,7 +229,7 @@ interface LiveRoom {
   dirty: boolean;
 }
 
-const ROOM_IN_GAME_MIN_PER_REAL_SEC = (12 * 60) / 300; // 5 real min = 12 in-game hours
+const ROOM_IN_GAME_MIN_PER_REAL_SEC = (12 * 60) / 900; // 15 real min = 12 in-game hours
 const ROOM_MINUTES_PER_DAY = 24 * 60;
 const ROOM_DEFAULT_CLOCK_MINUTES = 8 * 60; // Day 1, 08:00 AM
 const SLEEP_CONFIRM_DELAY_MS = 2800; // Cozy dark veil + Zzz duration before wake

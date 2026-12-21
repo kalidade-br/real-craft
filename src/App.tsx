@@ -2046,7 +2046,7 @@ export default function App() {
     }
   };
 
-  // Accelerated real-time clock: every 5 real minutes = 12 in-game hours.
+  // Accelerated real-time clock: every 15 real minutes = 12 in-game hours.
   // Automatically syncs sky lighting and pays R$ 1.742,00 on Day 30 of each month!
   useEffect(() => {
     if (!started || lobbyOpen) return;
@@ -2597,24 +2597,24 @@ export default function App() {
 
       {/* Active Gameplay HUD */}
       {started && !contextLost && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-4">
-          {/* Top HUD Strip (Clean, compact, zero overlap) */}
-          <div className="flex items-start justify-between gap-2">
-            {/* Top-left: Single compact row combining Coords + Undo/Redo */}
-            <div className="flex items-center gap-1.5 min-w-0">
+        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-1.5 sm:p-2.5 md:p-3">
+          {/* Top HUD Strip (Compact, single non-wrapping row, zero overlap) */}
+          <div className="flex items-center justify-between gap-1 flex-nowrap min-w-0">
+            {/* Top-left: Compact Coords + Calendar + Undo/Redo */}
+            <div className="flex items-center gap-1 min-w-0">
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
-                className="pointer-events-auto h-8 sm:h-9 bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-200 shadow min-w-0"
+                className="pointer-events-auto h-7 sm:h-8 bg-slate-950/75 border border-white/15 rounded-lg px-1.5 sm:px-2 flex items-center gap-1 text-[10px] sm:text-xs text-slate-200 shadow min-w-0 shrink"
               >
-                <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <Compass className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-400 shrink-0" />
                 <span className="font-mono-tabular tracking-tight text-white whitespace-nowrap">
-                  {coords.x}, {coords.y}, {coords.z}
+                  {coords.x},{coords.y},{coords.z}
                 </span>
                 {targetBlockName && (
                   <>
-                    <span className="text-slate-500 hidden md:inline" aria-hidden="true">·</span>
-                    <span className="text-emerald-300 font-medium hidden md:inline truncate max-w-[130px]">
+                    <span className="text-slate-500 hidden xl:inline" aria-hidden="true">·</span>
+                    <span className="text-emerald-300 font-medium hidden xl:inline truncate max-w-[130px]">
                       {targetBlockName}
                     </span>
                   </>
@@ -2636,10 +2636,10 @@ export default function App() {
               {paydayBanner && (
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="fixed top-14 left-1/2 -translate-x-1/2 z-[125] pointer-events-auto flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 to-emerald-500 text-slate-950 font-black text-xs sm:text-sm shadow-2xl border border-yellow-200 animate-bounce"
+                  className="fixed top-11 sm:top-12 left-1/2 -translate-x-1/2 z-[125] pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-emerald-500 text-slate-950 font-black text-[11px] sm:text-xs shadow-2xl border border-yellow-200 max-w-[92vw]"
                 >
-                  <Banknote className="w-5 h-5 shrink-0" />
-                  <span>{paydayBanner}</span>
+                  <Banknote className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{paydayBanner}</span>
                 </div>
               )}
 
@@ -2647,7 +2647,7 @@ export default function App() {
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
                   onPointerUp={(e) => e.stopPropagation()}
-                  className="pointer-events-auto h-8 sm:h-9 flex items-center bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg p-0.5 shadow shrink-0"
+                  className="pointer-events-auto h-7 sm:h-8 flex items-center bg-slate-950/75 border border-white/15 rounded-lg p-0.5 shadow shrink-0"
                 >
                   <button
                     type="button"
@@ -2655,43 +2655,43 @@ export default function App() {
                     disabled={!canUndo}
                     aria-label="Desfazer última ação"
                     title="Desfazer (Ctrl+Z)"
-                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-md flex items-center justify-center transition-colors ${
+                    className={`w-6 h-6 sm:w-7 sm:h-7 rounded flex items-center justify-center transition-colors ${
                       canUndo
                         ? 'text-white hover:bg-white/15 active:bg-white/25'
                         : 'text-slate-500 opacity-45 cursor-not-allowed'
                     }`}
                   >
-                    <Undo2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <Undo2 className="w-3.5 h-3.5" />
                   </button>
-                  <div className="w-px h-4 bg-white/15" aria-hidden="true" />
+                  <div className="w-px h-3.5 bg-white/15" aria-hidden="true" />
                   <button
                     type="button"
                     onClick={() => engineRef.current?.redo()}
                     disabled={!canRedo}
                     aria-label="Refazer ação"
                     title="Refazer (Ctrl+Y)"
-                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-md flex items-center justify-center transition-colors ${
+                    className={`w-6 h-6 sm:w-7 sm:h-7 rounded flex items-center justify-center transition-colors ${
                       canRedo
                         ? 'text-white hover:bg-white/15 active:bg-white/25'
                         : 'text-slate-500 opacity-45 cursor-not-allowed'
                     }`}
                   >
-                    <Redo2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <Redo2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Top-right: Simplified quick bar (Fly, Voice, iPhone, More Tools, Menu) */}
+            {/* Top-right: Compact quick bar (Fly, Voice, iPhone, More Tools, Menu) */}
             <div
               onPointerDown={(e) => e.stopPropagation()}
               onPointerUp={(e) => e.stopPropagation()}
-              className="pointer-events-auto relative flex items-center gap-0.5 sm:gap-1 bg-slate-950/65 backdrop-blur-sm border border-white/15 rounded-lg p-0.5 sm:p-1 shadow shrink-0"
+              className="pointer-events-auto relative flex items-center gap-0.5 bg-slate-950/75 border border-white/15 rounded-lg p-0.5 shadow shrink-0"
             >
               <button
                 type="button"
                 onClick={handleToggleFly}
-                className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-7 sm:h-8 px-1.5 sm:px-2 rounded-md flex items-center justify-center gap-1 text-[10px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   flyMode
                     ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
                     : 'text-slate-200 hover:bg-white/10'
@@ -2699,8 +2699,8 @@ export default function App() {
                 title="Alternar Modo Voo (V)"
                 aria-label={flyMode ? 'Desativar voo' : 'Ativar voo'}
               >
-                <Feather className="w-4 h-4" />
-                <span className="hidden lg:inline">{flyMode ? 'Voando' : 'Voar'}</span>
+                <Feather className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="hidden xl:inline">{flyMode ? 'Voando' : 'Voar'}</span>
               </button>
 
               {started && !lobbyOpen && (
@@ -2772,16 +2772,16 @@ export default function App() {
                 }}
                 aria-label={phoneOpen ? 'Fechar iPhone' : 'Abrir iPhone'}
                 title={phoneOpen ? 'Fechar iPhone' : 'Abrir iPhone'}
-                className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-md flex items-center justify-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 relative ${
+                className={`h-7 sm:h-8 px-1.5 sm:px-2 rounded-md flex items-center justify-center gap-1 text-[10px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 relative ${
                   phoneOpen
                     ? 'bg-sky-500 text-slate-950 font-semibold border border-sky-300 shadow-inner'
                     : 'text-slate-200 hover:bg-white/10'
                 }`}
               >
-                <Smartphone className="w-4 h-4" />
-                <span className="hidden lg:inline">iPhone</span>
+                <Smartphone className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="hidden xl:inline">iPhone</span>
                 {pendingPixPayment && !phoneOpen && (
-                  <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border border-slate-950 animate-pulse" />
+                  <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400 border border-slate-950 animate-pulse" />
                 )}
               </button>
 
@@ -2793,16 +2793,16 @@ export default function App() {
                 }}
                 aria-label="Mais ferramentas"
                 title="Mais opções (Clima, Som, Tela, Carteira, Controle)"
-                className={`h-8 sm:h-9 px-2 rounded-md flex items-center justify-center relative transition-colors shrink-0 ${
+                className={`h-7 sm:h-8 px-1.5 rounded-md flex items-center justify-center relative transition-colors shrink-0 ${
                   toolsMenuOpen
                     ? 'bg-white/20 text-white'
                     : 'text-slate-200 hover:bg-white/10'
                 }`}
               >
-                <MoreHorizontal className="w-4 h-4" />
+                <MoreHorizontal className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 {(cart.length > 0 || gamepadConnected) && !toolsMenuOpen && (
                   <span
-                    className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                    className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
                       cart.length > 0 ? 'bg-amber-400' : 'bg-lime-400'
                     }`}
                   />
@@ -2814,9 +2814,9 @@ export default function App() {
                 onClick={handleOpenPause}
                 aria-label="Pausar e Menu"
                 title="Menu e Configurações (ESC)"
-                className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-md flex items-center justify-center gap-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors shrink-0"
+                className="h-7 sm:h-8 px-1.5 sm:px-2 rounded-md flex items-center justify-center gap-1 bg-white/10 hover:bg-white/20 text-white text-[10px] sm:text-xs font-medium transition-colors shrink-0"
               >
-                <Pause className="w-4 h-4" />
+                <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 <span className="hidden lg:inline">Menu</span>
               </button>
 
@@ -2832,7 +2832,7 @@ export default function App() {
                   />
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute right-0 top-full mt-2 w-60 rounded-xl bg-slate-950/92 border border-white/15 backdrop-blur-md p-1.5 text-slate-100 shadow-2xl z-40 flex flex-col gap-0.5"
+                    className="absolute right-0 top-full mt-1.5 w-56 max-h-[calc(100vh-52px)] overflow-y-auto rounded-xl bg-slate-950/95 border border-white/15 p-1.5 text-slate-100 shadow-2xl z-40 flex flex-col gap-0.5"
                   >
                     <button
                       type="button"
@@ -3002,9 +3002,9 @@ export default function App() {
             </div>
           )}
 
-          {/* Action Feedback Toast (Note Block / TNT / Lamp / HUD) */}
+          {/* Action Feedback Toast */}
           {actionToast && (
-            <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-30 bg-slate-950/80 backdrop-blur-sm border border-white/20 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white shadow-xl">
+            <div className="pointer-events-none fixed top-10 sm:top-12 left-1/2 -translate-x-1/2 z-30 bg-slate-950/85 border border-white/20 rounded-lg px-2.5 py-1 text-[10px] sm:text-xs font-medium text-white shadow-xl max-w-[90vw] truncate">
               {actionToast}
             </div>
           )}
@@ -3130,14 +3130,20 @@ export default function App() {
             />
           )}
 
-          {/* Bottom-Center: Vehicle Bar / Seated Bar / Furniture Bar / Block Shape Selector + Hotbar */}
-          <div className="flex flex-col items-center gap-1.5 pb-0.5">
+          {/* Bottom-Center: Compact non-overlapping stack kept clear of mobile D-Pad & Jump buttons */}
+          <div
+            className={`flex flex-col items-center gap-1 mx-auto ${
+              controlMode === 'mobile'
+                ? 'max-w-[calc(100vw-216px)] md:max-w-[calc(100vw-268px)] mb-[env(safe-area-inset-bottom)]'
+                : 'max-w-[96vw]'
+            }`}
+          >
 
             {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && vehicleHud && (
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
-                className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl bg-slate-950/90 backdrop-blur-md border border-sky-400/35 px-3 py-2 shadow-2xl"
+                className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-lg bg-slate-950/90 border border-sky-400/35 px-2 py-1 shadow-xl text-[10px] sm:text-xs"
               >
                 <div className="flex items-center gap-1.5 pr-1 border-r border-white/15">
                   <Car className="w-4 h-4 text-sky-400" />
@@ -3184,11 +3190,11 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => engineRef.current?.enterNearestCar()}
-                  className="flex items-center gap-2 rounded-xl bg-sky-500/95 hover:bg-sky-400 active:scale-95 border border-sky-200/50 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-2xl transition-all cursor-pointer"
+                  className="flex items-center gap-1.5 rounded-lg bg-sky-500/95 hover:bg-sky-400 active:scale-95 border border-sky-200/50 px-2.5 py-1 text-[11px] font-bold text-slate-950 shadow-xl transition-all cursor-pointer"
                 >
-                  <Car className="w-4 h-4" />
+                  <Car className="w-3.5 h-3.5" />
                   <span>
-                    Entrar: {nearbyVehicle.carName} ({nearbyVehicle.occupiedCount}/3)
+                    {nearbyVehicle.carName} ({nearbyVehicle.occupiedCount}/3)
                   </span>
                 </button>
               </div>
@@ -3203,7 +3209,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => handleCommerceInteract(nearbyCommerce)}
-                  className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold shadow-2xl active:scale-95 transition-all cursor-pointer ${
+                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold shadow-xl active:scale-95 transition-all cursor-pointer ${
                     nearbyCommerce.kind === 'bank_atm'
                       ? 'bg-[#820ad1]/95 hover:bg-[#9924e8] border-purple-300/60 text-white'
                       : nearbyCommerce.kind === 'market_checkout'
@@ -3211,13 +3217,10 @@ export default function App() {
                       : 'bg-amber-400/95 hover:bg-amber-300 border-amber-100/70 text-slate-950'
                   }`}
                 >
-                  <span className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-[10px] font-black">
+                  <span className="px-1 py-0.5 rounded bg-black/25 font-mono text-[9px] font-black">
                     E
                   </span>
-                  <div className="flex flex-col text-left leading-tight">
-                    <span>{nearbyCommerce.label}</span>
-                    <span className="text-[10px] font-semibold opacity-85">{nearbyCommerce.sublabel}</span>
-                  </div>
+                  <span className="truncate max-w-[190px] sm:max-w-[260px]">{nearbyCommerce.label}</span>
                 </button>
               </div>
             )}
@@ -3226,37 +3229,37 @@ export default function App() {
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
-                className="pointer-events-auto flex items-center gap-2 rounded-xl bg-slate-950/88 backdrop-blur-md border border-white/20 px-3 py-2 shadow-2xl"
+                className="pointer-events-auto flex items-center gap-1.5 rounded-lg bg-slate-950/90 border border-white/20 px-2 py-1 shadow-xl text-[11px]"
               >
-                <span className="text-xs font-semibold text-white whitespace-nowrap">
+                <span className="font-semibold text-white whitespace-nowrap hidden sm:inline">
                   {seatedInfo.label}
                 </span>
                 {(seatedInfo.kind === 'toilet' || seatedInfo.kind === 'bath') && (
                   <button
                     type="button"
                     onClick={() => engineRef.current?.triggerSeatedAction()}
-                    className="flex items-center gap-1.5 rounded-lg bg-sky-500/90 hover:bg-sky-400 active:scale-95 px-2.5 py-1.5 text-xs font-semibold text-white transition-all cursor-pointer"
+                    className="flex items-center gap-1 rounded bg-sky-500/90 hover:bg-sky-400 active:scale-95 px-2 py-1 text-[10px] sm:text-xs font-semibold text-white transition-all cursor-pointer"
                   >
-                    <Droplets className="w-3.5 h-3.5" />
-                    <span>{seatedInfo.kind === 'toilet' ? 'Dar Descarga' : 'Água'}</span>
+                    <Droplets className="w-3 h-3" />
+                    <span>{seatedInfo.kind === 'toilet' ? 'Descarga' : 'Água'}</span>
                   </button>
                 )}
                 {seatedInfo.kind === 'lie' && (
                   <button
                     type="button"
                     onClick={handleStartSleeping}
-                    className="flex items-center gap-1.5 rounded-lg bg-indigo-500/95 hover:bg-indigo-400 active:scale-95 px-2.5 py-1.5 text-xs font-bold text-white transition-all cursor-pointer shadow"
+                    className="flex items-center gap-1 rounded bg-indigo-500/95 hover:bg-indigo-400 active:scale-95 px-2 py-1 text-[10px] sm:text-xs font-bold text-white transition-all cursor-pointer shadow"
                   >
-                    <Moon className="w-3.5 h-3.5" />
-                    <span>Dormir (7–8h)</span>
+                    <Moon className="w-3 h-3" />
+                    <span>Dormir</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => handleStopSleeping(true)}
-                  className="flex items-center gap-1.5 rounded-lg bg-emerald-500/90 hover:bg-emerald-400 active:scale-95 px-2.5 py-1.5 text-xs font-semibold text-slate-950 transition-all cursor-pointer"
+                  className="flex items-center gap-1 rounded bg-emerald-500/90 hover:bg-emerald-400 active:scale-95 px-2 py-1 text-[10px] sm:text-xs font-semibold text-slate-950 transition-all cursor-pointer"
                 >
-                  <ArrowUpFromLine className="w-3.5 h-3.5" />
+                  <ArrowUpFromLine className="w-3 h-3" />
                   <span>Levantar</span>
                 </button>
               </div>
@@ -3329,8 +3332,8 @@ export default function App() {
               </div>
             )}
 
-              {/* Active Item Name Toast */}
-              <div className="bg-slate-950/70 backdrop-blur-sm border border-white/15 rounded px-2.5 py-0.5 text-[11px] font-medium text-white shadow">
+              {/* Active Item Name Toast (compact so center view stays clean) */}
+              <div className="bg-slate-950/65 border border-white/15 rounded px-2 py-0.5 text-[10px] font-medium text-white shadow truncate max-w-full [@media(max-height:420px)]:hidden">
                 {heldFurnitureDef
                   ? `${heldFurnitureDef.name} · Móvel 3D`
                   : activeBlockDef?.sculptable
@@ -3367,12 +3370,11 @@ export default function App() {
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
-                className="pointer-events-auto flex items-center bg-slate-900/85 backdrop-blur-sm border-2 border-slate-400/60 rounded-lg p-1 shadow-2xl gap-1"
+                className="pointer-events-auto flex items-center bg-slate-900/85 border border-slate-400/60 rounded-lg p-0.5 sm:p-1 shadow-2xl gap-0.5 sm:gap-1 max-w-full overflow-x-auto"
               >
                 {hotbar.map((blockId, idx) => {
                   const isSelected = heldFurnitureId === null && idx === activeSlot;
                   const def = BLOCKS[blockId];
-                  // On compact portrait mobile (<640px), show 6 slots + [...] + Móveis to fit cleanly
                   const hideOnSmall = idx >= 6 ? 'hidden sm:flex' : 'flex';
                   return (
                     <button
@@ -3383,19 +3385,19 @@ export default function App() {
                         selectHotbarSlot(idx);
                       }}
                       title={`${idx + 1}. ${def.name}`}
-                      className={`${hideOnSmall} relative w-10 h-10 sm:w-11 sm:h-11 rounded items-center justify-center transition-transform duration-100 ${
+                      className={`${hideOnSmall} relative w-8 h-8 md:w-10 md:h-10 rounded items-center justify-center transition-transform duration-100 shrink-0 ${
                         isSelected
-                          ? 'bg-slate-600/80 border-2 border-white shadow-inner scale-[1.04]'
+                          ? 'bg-slate-600/85 border-2 border-white shadow-inner scale-[1.03]'
                           : 'bg-slate-800/75 border border-slate-600/70 hover:bg-slate-700/80'
                       }`}
                     >
                       <img
                         src={blockPreviews[blockId]}
                         alt={def.name}
-                        className="w-7 h-7 sm:w-8 sm:h-8 object-contain pixelated pointer-events-none"
+                        className="w-6 h-6 md:w-7 md:h-7 object-contain pixelated pointer-events-none"
                       />
                       {controlMode === 'pc' && (
-                        <span className="absolute top-0.5 left-1 font-mono-tabular text-[9px] text-slate-300/85">
+                        <span className="absolute top-0 left-0.5 font-mono-tabular text-[8px] text-slate-300/85">
                           {idx + 1}
                         </span>
                       )}
@@ -3414,9 +3416,9 @@ export default function App() {
                   }}
                   aria-label="Abrir catálogo de blocos"
                   title="Mais blocos (B)"
-                  className="flex w-10 h-10 sm:w-11 sm:h-11 rounded items-center justify-center bg-slate-800/90 border border-slate-500/80 hover:bg-slate-700 text-white transition-colors"
+                  className="flex w-8 h-8 md:w-10 md:h-10 rounded items-center justify-center bg-slate-800/90 border border-slate-500/80 hover:bg-slate-700 text-white transition-colors shrink-0"
                 >
-                  <MoreHorizontal className="w-5 h-5" />
+                  <MoreHorizontal className="w-4 h-4 md:w-5 md:h-5" />
                 </button>
 
                 {/* Separate 3D Furniture & Decor Catalog Button */}
@@ -3431,19 +3433,19 @@ export default function App() {
                   }}
                   aria-label="Abrir catálogo de móveis e decoração"
                   title="Móveis e Decoração 3D (M)"
-                  className={`flex h-10 sm:h-11 px-2.5 sm:px-3 rounded items-center justify-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex h-8 md:h-10 px-2 lg:px-2.5 rounded items-center justify-center gap-1 border transition-colors whitespace-nowrap shrink-0 ${
                     heldFurnitureId !== null || furnitureCatalogOpen
                       ? 'bg-amber-400 text-slate-950 border-amber-300 font-semibold shadow-inner'
                       : 'bg-amber-500/20 border-amber-400/50 hover:bg-amber-500/30 text-amber-200 font-medium'
                   }`}
                 >
-                  <Armchair className="w-4 h-4 shrink-0" />
-                  <span className="text-[11px] sm:text-xs">Móveis</span>
+                  <Armchair className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
+                  <span className="hidden lg:inline text-xs">Móveis</span>
                 </button>
               </div>
 
               {controlMode === 'pc' && (
-                <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-200/85 bg-slate-950/50 backdrop-blur-sm px-3 py-1 rounded-md border border-white/10">
+                <div className="hidden lg:flex [@media(max-height:520px)]:hidden items-center gap-2 text-[10px] text-slate-200/80 bg-slate-950/50 px-2.5 py-0.5 rounded border border-white/10">
                   <span>WASD Mover</span>
                   <span aria-hidden="true">·</span>
                   <span>Esq Quebrar</span>

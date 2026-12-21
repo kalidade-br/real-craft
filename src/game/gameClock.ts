@@ -2,13 +2,13 @@ import type { TimeOfDay } from './VoxelEngine';
 
 /**
  * Accelerated Game Clock & Monthly Calendar:
- * - Every 5 real minutes (300 s), 12 in-game hours (720 min) pass.
- * - Therefore 1 real second = 2.4 in-game minutes (144 in-game seconds).
- * - 1 full in-game day (24h) = 10 real minutes (600 s).
+ * - Every 15 real minutes (900 s), 12 in-game hours (720 min) pass.
+ * - Therefore 1 real second = 0.8 in-game minutes (48 in-game seconds).
+ * - 1 full in-game day (24h) = 30 real minutes (1800 s).
  * - Every month has 30 days. On Day 30, every player receives R$ 1.742,00.
  */
-export const REAL_SECONDS_PER_12_HOURS = 300;
-export const IN_GAME_MINUTES_PER_REAL_SECOND = (12 * 60) / REAL_SECONDS_PER_12_HOURS; // 2.4
+export const REAL_SECONDS_PER_12_HOURS = 900;
+export const IN_GAME_MINUTES_PER_REAL_SECOND = (12 * 60) / REAL_SECONDS_PER_12_HOURS; // 0.8
 export const MINUTES_PER_DAY = 24 * 60; // 1440
 export const DAYS_PER_MONTH = 30;
 export const MONTHS_PER_YEAR = 12;

@@ -1,4 +1,5 @@
-import { AlignCenterHorizontal, RotateCw, SquarePlus, Wrench } from 'lucide-react';
+import { useState } from 'react';
+import { AlignCenterHorizontal, ChevronDown, ChevronUp, RotateCw, SquarePlus, Wrench } from 'lucide-react';
 import {
   BlockRotation,
   BlockShape,
@@ -175,6 +176,7 @@ export function ShapeBar({
   onSelectNibSize,
   orientationOnly = false,
 }: ShapeBarProps) {
+  const [expanded, setExpanded] = useState(false);
   const activeDef = SHAPE_MAP[selectedShape];
   const rotLabel = rotationMode === 'auto' ? 'Auto' : `${rotationMode * 90}°`;
   const isWallMode =
@@ -183,71 +185,50 @@ export function ShapeBar({
     selectedShape === BlockShape.SLAB_BOTTOM || selectedShape === BlockShape.SLAB_TOP;
   const isPillarMode = selectedShape === BlockShape.PILLAR;
   const isNormalMode = selectedShape === BlockShape.FULL;
+  const hasSubOptions =
+    !orientationOnly &&
+    (isWallMode || isSlabMode || isPillarMode || selectedShape === BlockShape.BONECA);
 
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
-      className="pointer-events-auto fixed top-14 left-1/2 -translate-x-1/2 z-20 sm:static sm:translate-x-0 flex flex-col items-center gap-1 max-w-[95vw]"
+      className="pointer-events-auto relative flex flex-col items-center max-w-full"
     >
-      {/* Top Info & Quick Normal / Parede / Deitada / Orientation / Adjust / Fill Controls */}
-      <div className="flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/85 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow max-w-[95vw]">
-        {!orientationOnly && (
-          <div
-            role="group"
-            aria-label="Formato do bloco"
-            className="inline-flex items-center p-0.5 rounded-md bg-slate-900 border border-white/15 shrink-0"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                soundManager.playSelect();
-                onSelectShape(BlockShape.FULL);
-              }}
-              title="Colocar bloco inteiro normal (1×1×1)"
-              className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] transition-colors whitespace-nowrap ${
-                isNormalMode
-                  ? 'bg-emerald-400 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              Normal
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                soundManager.playSelect();
-                onSelectShape(isWallMode ? selectedShape : BlockShape.WALL_CENTER);
-              }}
-              title="Colocar bloco fino em pé (formato parede)"
-              className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] transition-colors whitespace-nowrap ${
-                isWallMode
-                  ? 'bg-amber-400 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              Parede
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                soundManager.playSelect();
-                onSelectSlabThin(true);
-                if (!isSlabMode) {
-                  onSelectShape(BlockShape.SLAB_BOTTOM);
-                }
-              }}
-              title="Colocar bloco fino deitado (laje na espessura da parede: 24cm)"
-              className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] transition-colors whitespace-nowrap ${
-                isSlabMode
-                  ? 'bg-sky-400 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              Deitada
-            </button>
-          </div>
-        )}
+      {/* Expandable Formatos + sub-options drawer anchored directly above the compact pill */}
+      {expanded && (
+        <div className="absolute bottom-full mb-1.5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 max-w-[min(92vw,680px)] z-30">
+          {/* Format Strip when holding any sculptable block */}
+          {!orientationOnly && (
+            <div className="flex items-center gap-0.5 bg-slate-950/92 border border-white/20 rounded-xl p-1 shadow-2xl overflow-x-auto max-w-[min(92vw,680px)]">
+              {SHAPE_LIST.map((item) => {
+                const isSelected = item.id === selectedShape;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      soundManager.playSelect();
+                      onSelectShape(item.id);
+                    }}
+                    title={`${item.name}: ${item.description}`}
+                    className={`min-h-[36px] px-1.5 py-0.5 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors shrink-0 ${
+                      isSelected
+                        ? 'bg-emerald-400 text-slate-950 font-semibold'
+                        : 'text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <ShapeSilhouette shape={item.id} active={isSelected} />
+                    <span className="text-[8.5px] leading-none whitespace-nowrap">{item.shortName}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Contextual sub-options row */}
+          {(hasSubOptions || fillSpaceMode) && (
+            <div className="flex flex-wrap items-center justify-center gap-1 bg-slate-950/92 border border-white/15 rounded-lg px-2 py-1 text-[10px] text-slate-200 shadow-xl max-w-[min(92vw,640px)]">
 
         {!orientationOnly && isWallMode && (
           <div
@@ -457,16 +438,127 @@ export function ShapeBar({
           </div>
         )}
 
-        {!orientationOnly && !isNormalMode && !isWallMode && !isSlabMode && !isPillarMode && (
-          <span className="text-emerald-300 font-semibold truncate max-w-[110px] sm:max-w-none">
-            {activeDef.name}
-          </span>
-        )}
-        {orientationOnly && (
-          <span className="text-emerald-300 font-semibold">Encaixe / Posição</span>
-        )}
+        {!orientationOnly && selectedShape === BlockShape.BONECA && (
+          <div className="flex flex-wrap items-center justify-center gap-1.5 text-[10px] text-slate-200">
+            <div className="flex items-center gap-1">
+              <span className="text-slate-400 font-medium">Lado:</span>
+              {(
+                [
+                  { id: 'auto', label: 'Auto' },
+                  { id: 'left', label: 'Esq' },
+                  { id: 'right', label: 'Dir' },
+                  { id: 'both', label: 'Ambos' },
+                ] as { id: NibSideMode; label: string }[]
+              ).map((opt) => {
+                const isSelected = nibSideMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      soundManager.playSelect();
+                      onSelectNibSideMode(opt.id);
+                    }}
+                    className={`px-1.5 py-0.5 rounded border transition-colors whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-semibold'
+                        : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
 
-        <span className="text-slate-600 hidden sm:inline" aria-hidden="true">|</span>
+            <div className="flex items-center gap-1">
+              <span className="text-slate-400 font-medium">Tam:</span>
+              {NIB_SIZE_OPTIONS.map((opt) => {
+                const isSelected = nibSize === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      soundManager.playSelect();
+                      onSelectNibSize(opt.id);
+                    }}
+                    className={`px-1.5 py-0.5 rounded border transition-colors whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-sky-400 text-slate-950 border-sky-300 font-semibold'
+                        : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Always-visible slim single-row quick strip above the hotbar */}
+      <div className="flex items-center gap-1 bg-slate-950/80 border border-white/15 rounded-lg px-1.5 py-0.5 text-[10px] text-slate-200 shadow overflow-x-auto max-w-full">
+        {!orientationOnly && (
+          <div
+            role="group"
+            aria-label="Formato do bloco"
+            className="inline-flex items-center p-0.5 rounded bg-slate-900 border border-white/15 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playSelect();
+                onSelectShape(BlockShape.FULL);
+              }}
+              title="Bloco inteiro normal"
+              className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                isNormalMode
+                  ? 'bg-emerald-400 text-slate-950 font-semibold'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Normal
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playSelect();
+                onSelectShape(isWallMode ? selectedShape : BlockShape.WALL_CENTER);
+              }}
+              title="Parede fina em pé"
+              className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                isWallMode
+                  ? 'bg-amber-400 text-slate-950 font-semibold'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Parede
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playSelect();
+                onSelectSlabThin(true);
+                if (!isSlabMode) {
+                  onSelectShape(BlockShape.SLAB_BOTTOM);
+                }
+              }}
+              title="Laje fina deitada (24cm)"
+              className={`px-1.5 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap ${
+                isSlabMode
+                  ? 'bg-sky-400 text-slate-950 font-semibold'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Deitada
+            </button>
+          </div>
+        )}
 
         <button
           type="button"
@@ -474,15 +566,15 @@ export function ShapeBar({
             soundManager.playSelect();
             onCycleRotation();
           }}
-          title="Escolher direção/ângulo fixo ou automático ao colocar"
-          className={`flex items-center gap-1 px-2 py-0.5 rounded border transition-colors whitespace-nowrap ${
+          title="Direção/ângulo"
+          className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded border transition-colors whitespace-nowrap shrink-0 ${
             rotationMode === 'auto'
               ? 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
               : 'bg-sky-500/25 border-sky-400/50 text-sky-200 font-semibold'
           }`}
         >
           <RotateCw className="w-3 h-3" />
-          <span>Dir: {rotLabel}</span>
+          <span>{rotLabel}</span>
         </button>
 
         <button
@@ -491,15 +583,15 @@ export function ShapeBar({
             soundManager.playSelect();
             onToggleAdjustMode();
           }}
-          title="Ativar modo Ajustar para girar ou remodelar blocos já colocados"
-          className={`flex items-center gap-1 px-2 py-0.5 rounded border transition-colors whitespace-nowrap ${
+          title="Girar ou remodelar blocos já colocados"
+          className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded border transition-colors whitespace-nowrap shrink-0 ${
             adjustMode
               ? 'bg-amber-400 text-slate-950 border-amber-300 font-semibold'
               : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
           }`}
         >
           <Wrench className="w-3 h-3" />
-          <span>{adjustMode ? 'Girando Blocos' : 'Girar Bloco'}</span>
+          <span className="hidden md:inline">{adjustMode ? 'Girando' : 'Girar'}</span>
         </button>
 
         {!orientationOnly && (
@@ -509,15 +601,15 @@ export function ShapeBar({
               soundManager.playSelect();
               onToggleFillSpaceMode();
             }}
-            title="Ativar modo Preencher Espaço para encaixar blocos nos vãos pequenos de outro bloco"
-            className={`flex items-center gap-1 px-2 py-0.5 rounded border transition-colors whitespace-nowrap ${
+            title="Preencher vãos pequenos de outro bloco"
+            className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded border transition-colors whitespace-nowrap shrink-0 ${
               fillSpaceMode
                 ? 'bg-teal-400 text-slate-950 border-teal-300 font-semibold'
                 : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
             }`}
           >
             <SquarePlus className="w-3 h-3" />
-            <span>{fillSpaceMode ? 'Preenchendo Espaço' : 'Preencher Espaço'}</span>
+            <span className="hidden md:inline">{fillSpaceMode ? 'Preenchendo' : 'Preencher'}</span>
           </button>
         )}
 
@@ -528,104 +620,32 @@ export function ShapeBar({
               soundManager.playChisel();
               onAlignFillPieces();
             }}
-            title="Alinhar e organizar todos os preenchimentos com as paredes e a grade do bloco"
-            className="flex items-center gap-1 px-2 py-0.5 rounded border bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30 transition-colors whitespace-nowrap"
+            title="Alinhar preenchimentos"
+            className="flex items-center gap-0.5 px-1.5 py-0.5 rounded border bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30 transition-colors whitespace-nowrap shrink-0"
           >
             <AlignCenterHorizontal className="w-3 h-3" />
-            <span>Organizar</span>
+          </button>
+        )}
+
+        {!orientationOnly && (
+          <button
+            type="button"
+            onClick={() => {
+              soundManager.playSelect();
+              setExpanded((v) => !v);
+            }}
+            aria-expanded={expanded}
+            className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded border font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              expanded
+                ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                : 'bg-white/10 text-emerald-200 border-white/20 hover:bg-white/20'
+            }`}
+          >
+            <span>{!isNormalMode && !isWallMode && !isSlabMode ? activeDef.shortName : 'Formatos'}</span>
+            {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
           </button>
         )}
       </div>
-
-      {/* Format Strip when holding any sculptable block */}
-      {!orientationOnly && (
-        <div className="flex items-center gap-1 bg-slate-900/90 backdrop-blur-sm border border-white/15 rounded-xl p-1 shadow-xl overflow-x-auto max-w-[95vw]">
-          {SHAPE_LIST.map((item) => {
-            const isSelected = item.id === selectedShape;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  soundManager.playSelect();
-                  onSelectShape(item.id);
-                }}
-                title={`${item.name}: ${item.description}`}
-                className={`min-h-[40px] px-2 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors shrink-0 ${
-                  isSelected
-                    ? 'bg-emerald-400 text-slate-950 font-semibold'
-                    : 'text-slate-200 hover:bg-white/10'
-                }`}
-              >
-                <ShapeSilhouette shape={item.id} active={isSelected} />
-                <span className="text-[9px] leading-none whitespace-nowrap">{item.shortName}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Boneca de Alvenaria options: Side (Lado) & Width Size (Tam) */}
-      {!orientationOnly && selectedShape === BlockShape.BONECA && (
-        <div className="flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/85 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1 text-[10px] sm:text-[11px] text-slate-200 shadow max-w-[95vw]">
-          <div className="flex items-center gap-1">
-            <span className="text-slate-400 font-medium">Lado:</span>
-            {(
-              [
-                { id: 'auto', label: 'Auto' },
-                { id: 'left', label: 'Esq' },
-                { id: 'right', label: 'Dir' },
-                { id: 'both', label: 'Ambos' },
-              ] as { id: NibSideMode; label: string }[]
-            ).map((opt) => {
-              const isSelected = nibSideMode === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    soundManager.playSelect();
-                    onSelectNibSideMode(opt.id);
-                  }}
-                  className={`px-1.5 py-0.5 rounded border transition-colors whitespace-nowrap ${
-                    isSelected
-                      ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-semibold'
-                      : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <span className="text-slate-600 hidden sm:inline" aria-hidden="true">|</span>
-
-          <div className="flex items-center gap-1">
-            <span className="text-slate-400 font-medium">Tam:</span>
-            {NIB_SIZE_OPTIONS.map((opt) => {
-              const isSelected = nibSize === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    soundManager.playSelect();
-                    onSelectNibSize(opt.id);
-                  }}
-                  className={`px-1.5 py-0.5 rounded border transition-colors whitespace-nowrap ${
-                    isSelected
-                      ? 'bg-sky-400 text-slate-950 border-sky-300 font-semibold'
-                      : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

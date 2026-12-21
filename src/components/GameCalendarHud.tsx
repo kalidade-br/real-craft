@@ -32,18 +32,18 @@ export function GameCalendarHud({
         type="button"
         onClick={() => setOpen((v) => !v)}
         title="Abrir calendário e próximo pagamento (Dia 30)"
-        className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border backdrop-blur-sm flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold shadow transition-colors cursor-pointer whitespace-nowrap ${
+        className={`h-7 sm:h-8 px-1.5 sm:px-2 rounded-lg border flex items-center gap-1 text-[10px] sm:text-xs font-semibold shadow transition-colors cursor-pointer whitespace-nowrap ${
           calendar.isPayday
             ? 'bg-amber-500/25 border-amber-300/60 text-amber-100 hover:bg-amber-500/35'
-            : 'bg-slate-950/65 border-white/15 text-slate-100 hover:bg-slate-900/85'
+            : 'bg-slate-950/75 border-white/15 text-slate-100 hover:bg-slate-900/90'
         }`}
       >
-        {calendar.timeOfDay === 'day' && <Sun className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
-        {calendar.timeOfDay === 'sunset' && <Sunset className="w-3.5 h-3.5 text-orange-300 shrink-0" />}
-        {calendar.timeOfDay === 'night' && <Moon className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+        {calendar.timeOfDay === 'day' && <Sun className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-300 shrink-0" />}
+        {calendar.timeOfDay === 'sunset' && <Sunset className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-orange-300 shrink-0" />}
+        {calendar.timeOfDay === 'night' && <Moon className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-sky-300 shrink-0" />}
         <span className="font-mono-tabular">{calendar.timeStr}</span>
-        <span className="text-slate-400 hidden sm:inline">·</span>
-        <span className="hidden sm:inline text-emerald-300">Dia {calendar.day}</span>
+        <span className="text-slate-400 hidden md:inline">·</span>
+        <span className="hidden md:inline text-emerald-300">D{calendar.day}</span>
         {calendar.isPayday && (
           <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse shrink-0" />
         )}
@@ -58,7 +58,7 @@ export function GameCalendarHud({
               setOpen(false);
             }}
           />
-          <div className="fixed sm:absolute left-2 right-2 sm:left-0 sm:right-auto top-12 sm:top-full sm:mt-2 sm:w-80 rounded-2xl bg-slate-950/95 border border-white/15 backdrop-blur-md p-3.5 text-white shadow-2xl z-40 flex flex-col gap-3">
+          <div className="fixed left-1/2 -translate-x-1/2 top-10 sm:absolute sm:left-0 sm:translate-x-0 sm:top-full sm:mt-1.5 w-[min(94vw,304px)] max-h-[calc(100vh-52px)] overflow-y-auto rounded-2xl bg-slate-950/95 border border-white/15 p-3 text-white shadow-2xl z-40 flex flex-col gap-2.5">
             {/* Header */}
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -91,7 +91,7 @@ export function GameCalendarHud({
             <div>
               <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
                 <span className="flex items-center gap-1">
-                  <Clock className="w-3 h-3" /> 5 min reais = 12h no jogo
+                  <Clock className="w-3 h-3" /> 15 min reais = 12h no jogo
                 </span>
                 <span>{Math.round(calendar.dayProgress * 100)}% do dia</span>
               </div>
