@@ -48,6 +48,7 @@ export class CityInteriors3D {
     this.buildMechanicShop(mats, baseY);
     this.buildPlazaStallsAndField(mats, baseY);
     this.buildGatedCondos(mats, baseY);
+    this.buildPoliceStation(mats, baseY);
     this.buildHouseExteriorDecor(mats, baseY);
     this.commerce = new CityCommerce3D(this.scene, this.root, baseY);
   }
@@ -1304,6 +1305,122 @@ export class CityInteriors3D {
         merged.parent = this.root;
       }
     });
+  }
+
+  private buildPoliceStation(
+    m: ReturnType<CityInteriors3D['createSharedMaterials']>,
+    baseY: number
+  ): void {
+    // 1. Main West rooftop sign facing Rua das Acácias (right across from player's house!)
+    const mainSignMat = this.makeSignMat(
+      'dp-main-sign',
+      '#b91c1c',
+      '#111827',
+      'POLÍCIA MILITAR',
+      'DELEGACIA • 7º BPM • NOVA SERRA • 190',
+      '#ffffff',
+      '#fef08a',
+      0.34
+    );
+    this.box('dp-sign-frame', 0.25, 1.85, 8.8, 5.78, baseY + 6.35, -2.5, m.black);
+    const signW = MeshBuilder.CreatePlane('dp-sign-w', { width: 8.5, height: 1.65 }, this.scene);
+    signW.position.set(5.63, baseY + 6.35, -2.5);
+    signW.rotation.y = Math.PI / 2;
+    signW.material = mainSignMat;
+    signW.isPickable = false;
+    signW.parent = this.root;
+
+    // 2. Side South sign facing Travessa da Brisa
+    const sideSignMat = this.makeSignMat(
+      'dp-side-sign',
+      '#111827',
+      '#dc2626',
+      'DELEGACIA • 190',
+      '7º BPM • NOVA SERRA',
+      '#ffffff',
+      '#f87171',
+      0.3
+    );
+    const signS = MeshBuilder.CreatePlane('dp-sign-s', { width: 5.4, height: 1.25 }, this.scene);
+    signS.position.set(10.5, baseY + 6.2, 7.14);
+    signS.rotation.y = Math.PI;
+    signS.material = sideSignMat;
+    signS.isPickable = false;
+    signS.parent = this.root;
+
+    // 3. Checkered black/white PM stripe accent panel over the wide entrance
+    const checkTex = this.makeTex('dp-check-stripe', 256, 32, (ctx, w, h) => {
+      ctx.fillStyle = '#b91c1c';
+      ctx.fillRect(0, 0, w, h);
+      for (let x = 0; x < w; x += 16) {
+        ctx.fillStyle = (x / 16) % 2 === 0 ? '#111827' : '#f8fafc';
+        ctx.fillRect(x, 0, 16, 6);
+        ctx.fillRect(x, h - 6, 16, 6);
+      }
+    });
+    const checkMat = new StandardMaterial('dp-check-mat', this.scene);
+    checkMat.diffuseTexture = checkTex;
+    checkMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
+    const strip = MeshBuilder.CreatePlane('dp-door-strip', { width: 6.2, height: 0.45 }, this.scene);
+    strip.position.set(5.96, baseY + 3.45, -2.5);
+    strip.rotation.y = Math.PI / 2;
+    strip.material = checkMat;
+    strip.isPickable = false;
+    strip.parent = this.root;
+
+    // 4. Parking bay lines painted on the front asphalt patio (for parked PM pickup!)
+    const yellowMat = new StandardMaterial('dp-bay-yellow', this.scene);
+    yellowMat.diffuseColor = Color3.FromHexString('#facc15');
+    yellowMat.emissiveColor = new Color3(0.12, 0.1, 0.02);
+    for (const lz of [6.6, 10.6]) {
+      this.box(`dp-bay-${lz}`, 5.2, 0.025, 0.14, 2.5, baseY + 0.085, lz, yellowMat);
+    }
+    this.box('dp-bay-end', 0.14, 0.025, 4.14, 5.1, baseY + 0.085, 8.6, yellowMat);
+
+    // 5. Walk-in Reception Desk (Balcão de Atendimento)
+    this.box('dp-desk-base', 1.1, 1.05, 4.6, 10.0, baseY + 0.525, -2.2, m.darkMetal);
+    this.box('dp-desk-top', 1.32, 0.12, 4.8, 10.0, baseY + 1.08, -2.2, m.white);
+    this.box('dp-desk-stripe', 0.08, 0.22, 4.62, 9.44, baseY + 0.72, -2.2, mainSignMat);
+
+    // Dual police computer monitors on reception desk
+    const screenMat = new StandardMaterial('dp-pc-scr', this.scene);
+    screenMat.diffuseColor = Color3.FromHexString('#0ea5e9');
+    screenMat.emissiveColor = new Color3(0.12, 0.45, 0.75);
+    for (const sz of [-3.1, -1.3]) {
+      this.box(`dp-mon-st-${sz}`, 0.18, 0.22, 0.18, 10.05, baseY + 1.24, sz, m.black);
+      this.box(`dp-mon-sc-${sz}`, 0.08, 0.48, 0.72, 10.02, baseY + 1.48, sz, m.black);
+      this.box(`dp-mon-gl-${sz}`, 0.03, 0.38, 0.62, 10.06, baseY + 1.48, sz, screenMat);
+      this.box(`dp-kb-${sz}`, 0.24, 0.04, 0.44, 10.35, baseY + 1.16, sz, m.darkMetal);
+    }
+
+    // Reception crest board on back wall
+    const crestMat = this.makeSignMat(
+      'dp-crest-back',
+      '#111827',
+      '#dc2626',
+      '7º BPM • NOVA SERRA',
+      'SERVIR E PROTEGER • 190',
+      '#ffffff',
+      '#facc15',
+      0.22
+    );
+    const crestPlane = MeshBuilder.CreatePlane('dp-crest-p', { width: 4.4, height: 1.5 }, this.scene);
+    crestPlane.position.set(14.92, baseY + 2.6, -2.2);
+    crestPlane.rotation.y = Math.PI / 2;
+    crestPlane.material = crestMat;
+    crestPlane.isPickable = false;
+    crestPlane.parent = this.root;
+
+    // 6. Waiting benches inside lobby + bench inside holding cell (xadrez)
+    this.box('dp-bench-lobby', 0.62, 0.48, 3.2, 8.2, baseY + 0.24, 3.4, m.darkWood);
+    this.box('dp-bench-back', 0.12, 0.45, 3.2, 7.95, baseY + 0.66, 3.4, m.darkMetal);
+    this.box('dp-cell-bench', 0.68, 0.45, 2.4, 13.9, baseY + 0.225, -9.2, m.darkMetal);
+
+    // 7. Decorative glowing red/white beacon globe right above front entrance (zero-lag emissive!)
+    const entBeaconMat = new StandardMaterial('dp-ent-beacon', this.scene);
+    entBeaconMat.diffuseColor = Color3.FromHexString('#dc2626');
+    entBeaconMat.emissiveColor = new Color3(1.0, 0.08, 0.08);
+    this.box('dp-ent-lamp', 0.28, 0.22, 0.64, 5.82, baseY + 3.85, -2.5, entBeaconMat);
   }
 
   public update(dt: number): void {

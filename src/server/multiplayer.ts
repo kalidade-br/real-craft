@@ -29,6 +29,7 @@ import type {
   RoomSleepState,
   ServerWsMessage,
 } from '../game/multiplayerTypes.ts';
+import type { VehicleNetState } from '../game/vehicles3D.ts';
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 14; // 14 days
 const INVITE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -223,6 +224,7 @@ interface LiveRoom {
   sleepTimer: NodeJS.Timeout | null;
   sleepResolveAtMs: number | null;
   clients: Map<string, LiveClient>;
+  vehicles: Map<string, VehicleNetState>;
   pendingVoxels: Map<string, Record<string, unknown>>;
   latestFurniture: Record<string, unknown> | null;
   saveTimer: NodeJS.Timeout | null;
@@ -1491,6 +1493,34 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
       if (!room) return;
       room.clients.delete(client.id);
       room.sleepingIds.delete(client.id);
+      for (const car of room.vehicles.values()) {
+        let changed = false;
+        const nextSeats: [string | null, string | null, string | null] = [
+          car.seats[0],
+          car.seats[1],
+          car.seats[2],
+        ];
+        for (let i = 0; i < 3; i++) {
+          if (nextSeats[i] === client.id) {
+            nextSeats[i] = null;
+            changed = true;
+          }
+        }
+        if (changed) {
+          const updatedCar: VehicleNetState = {
+            ...car,
+            speed: car.seats[0] === client.id ? car.speed * 0.2 : car.speed,
+            seats: nextSeats,
+            t: Date.now(),
+          };
+          room.vehicles.set(car.id, updatedCar);
+          broadcastRoom(room, {
+            type: 'vehicle:update',
+            fromId: client.id,
+            vehicle: updatedCar,
+          });
+        }
+      }
       broadcastRoom(room, { type: 'player:leave', playerId: client.id });
       if (room.clients.size > 0) {
         evaluateRoomSleep(room);
@@ -1608,6 +1638,7 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
               sleepTimer: null,
               sleepResolveAtMs: null,
               clients: new Map(),
+              vehicles: new Map(),
               pendingVoxels: new Map(),
               latestFurniture: null,
               saveTimer: null,
@@ -1697,6 +1728,7 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
             clockMinutes: joinClockMinutes,
             clockServerMs: joinNowMs,
             sleepState,
+            vehicles: Array.from(room.vehicles.values()),
             players: existingPlayers,
             messages: roomMsgs,
           });
@@ -1833,27 +1865,100 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
 
       if (msg.type === 'vehicle:update' && msg.vehicle && typeof msg.vehicle.id === 'string') {
         const v = msg.vehicle;
-        const safeSeats: [string | null, string | null, string | null] = [
-          typeof v.seats?.[0] === 'string' ? (v.seats[0] === 'local' ? activeClient.id : v.seats[0]) : null,
-          typeof v.seats?.[1] === 'string' ? (v.seats[1] === 'local' ? activeClient.id : v.seats[1]) : null,
-          typeof v.seats?.[2] === 'string' ? (v.seats[2] === 'local' ? activeClient.id : v.seats[2]) : null,
+        const carId = String(v.id).slice(0, 48);
+        const senderId = activeClient.id;
+        const prev = room.vehicles.get(carId);
+        const sanitizeSeat = (raw: unknown): string | null => {
+          if (typeof raw !== 'string' || raw.length === 0) return null;
+          const resolved = raw === 'local' ? senderId : raw;
+          return room.clients.has(resolved) ? resolved : null;
+        };
+
+        const incomingSeats: [string | null, string | null, string | null] = [
+          sanitizeSeat(v.seats?.[0]),
+          sanitizeSeat(v.seats?.[1]),
+          sanitizeSeat(v.seats?.[2]),
         ];
+
+        const prevDriverId = prev?.seats[0] && room.clients.has(prev.seats[0]) ? prev.seats[0] : null;
+        const senderIsAuthoritativeDriver =
+          !prevDriverId || prevDriverId === activeClient.id;
+
+        const safeSeats: [string | null, string | null, string | null] = prev && !senderIsAuthoritativeDriver
+          ? [
+              prevDriverId,
+              prev.seats[1] && room.clients.has(prev.seats[1]) ? prev.seats[1] : null,
+              prev.seats[2] && room.clients.has(prev.seats[2]) ? prev.seats[2] : null,
+            ]
+          : incomingSeats;
+
+        if (prev && !senderIsAuthoritativeDriver) {
+          // Non-driver can update ONLY their own seat occupancy (join/switch/leave passenger seat)
+          for (let i = 0; i < 3; i++) {
+            if (safeSeats[i] === activeClient.id && incomingSeats[i] !== activeClient.id) {
+              safeSeats[i] = null;
+            } else if (i !== 0 && incomingSeats[i] === activeClient.id) {
+              safeSeats[i] = activeClient.id;
+            }
+          }
+        }
+
+        // Ensure no player sits in two seats of the same car (or two cars at once)
+        for (let i = 0; i < 3; i++) {
+          const occupant = safeSeats[i];
+          if (!occupant) continue;
+          for (let j = i + 1; j < 3; j++) {
+            if (safeSeats[j] === occupant) safeSeats[j] = null;
+          }
+          for (const [otherId, otherCar] of room.vehicles.entries()) {
+            if (otherId === carId) continue;
+            let otherChanged = false;
+            const otherSeats: [string | null, string | null, string | null] = [...otherCar.seats];
+            for (let k = 0; k < 3; k++) {
+              if (otherSeats[k] === occupant) {
+                otherSeats[k] = null;
+                otherChanged = true;
+              }
+            }
+            if (otherChanged) {
+              const updatedOther: VehicleNetState = { ...otherCar, seats: otherSeats, t: Date.now() };
+              room.vehicles.set(otherId, updatedOther);
+              broadcastRoom(room, {
+                type: 'vehicle:update',
+                fromId: activeClient.id,
+                vehicle: updatedOther,
+              });
+            }
+          }
+        }
+
+        const finiteOr = (val: unknown, fallback: number): number =>
+          typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+        const clamp = (val: number, min: number, max: number): number =>
+          Math.max(min, Math.min(max, val));
+
+        const nextState: VehicleNetState = {
+          id: carId,
+          x: senderIsAuthoritativeDriver ? finiteOr(v.x, prev?.x ?? 0) : (prev?.x ?? finiteOr(v.x, 0)),
+          y: senderIsAuthoritativeDriver ? finiteOr(v.y, prev?.y ?? 6) : (prev?.y ?? finiteOr(v.y, 6)),
+          z: senderIsAuthoritativeDriver ? finiteOr(v.z, prev?.z ?? 0) : (prev?.z ?? finiteOr(v.z, 0)),
+          yaw: senderIsAuthoritativeDriver ? finiteOr(v.yaw, prev?.yaw ?? 0) : (prev?.yaw ?? finiteOr(v.yaw, 0)),
+          speed: senderIsAuthoritativeDriver
+            ? clamp(finiteOr(v.speed, prev?.speed ?? 0), -12, 24)
+            : (prev?.speed ?? 0),
+          steer: senderIsAuthoritativeDriver
+            ? clamp(finiteOr(v.steer, prev?.steer ?? 0), -1, 1)
+            : (prev?.steer ?? 0),
+          seats: safeSeats,
+          t: Date.now(),
+        };
+        room.vehicles.set(carId, nextState);
         broadcastRoom(
           room,
           {
             type: 'vehicle:update',
             fromId: activeClient.id,
-            vehicle: {
-              id: String(v.id).slice(0, 48),
-              x: Number(v.x) || 0,
-              y: Number(v.y) || 6,
-              z: Number(v.z) || 0,
-              yaw: Number(v.yaw) || 0,
-              speed: Number(v.speed) || 0,
-              steer: Number(v.steer) || 0,
-              seats: safeSeats,
-              t: Date.now(),
-            },
+            vehicle: nextState,
           },
           activeClient.id
         );

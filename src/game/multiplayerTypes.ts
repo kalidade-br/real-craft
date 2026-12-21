@@ -93,6 +93,7 @@ export type ServerWsMessage =
       clockMinutes?: number;
       clockServerMs?: number;
       sleepState?: RoomSleepState;
+      vehicles?: VehicleNetState[];
       players: RemotePlayerState[];
       messages: ChatMessageItem[];
       worldData?: { world: WorldSaveData; furniture: FurnitureSaveData };

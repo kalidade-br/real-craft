@@ -345,6 +345,19 @@ class SoundManager {
     this.playTone(open ? 620 : 480, open ? 880 : 320, 0.045, 'square', 0.045);
   }
 
+  public playCarBump(intensity = 0.6, kind: 'wall' | 'car' = 'car'): void {
+    const k = Math.max(0.18, Math.min(1, intensity));
+    if (kind === 'car') {
+      // Metallic body thud + low bumper bass
+      this.playTone(135, 52, 0.16, 'triangle', 0.16 * k);
+      this.playFilteredNoise(0.14, 920, 260, 0.11 * k, 'bandpass');
+    } else {
+      // Solid concrete/brick thump
+      this.playTone(105, 42, 0.18, 'sine', 0.18 * k);
+      this.playFilteredNoise(0.11, 480, 140, 0.09 * k, 'lowpass');
+    }
+  }
+
   public playToolClink(): void {
     this.playTone(2150, 1480, 0.09, 'triangle', 0.06);
     window.setTimeout(() => {

@@ -1,0 +1,1888 @@
+import {
+  Color3,
+  DynamicTexture,
+  Engine,
+  Mesh,
+  MeshBuilder,
+  PointLight,
+  Scene,
+  StandardMaterial,
+  Texture,
+  TransformNode,
+  Vector3,
+} from '@babylonjs/core';
+import {
+  buildRepliesForContext,
+  generateNpcProfile,
+  getNpcActions,
+  getNpcGreeting,
+  NPC_PERSONALITIES,
+  NpcActionId,
+  NpcAgeGroup,
+  NpcDialogSnapshot,
+  NpcProfile,
+  NpcReactionType,
+  NpcReplyOption,
+  runNpcAction,
+} from './npcCatalog';
+import {
+  drawMinecraftFacePixels,
+  drawMinecraftTorsoPixels,
+  MINECRAFT_PEOPLE_SKINS,
+  MinecraftSkinSpec,
+} from './minecraftSkins';
+import { getTownSidewalkCells, SidewalkCell } from './town';
+
+export interface NearbyNpcInfo {
+  id: string;
+  name: string;
+  ageGroup: NpcAgeGroup;
+  personalityLabel: string;
+  badgeColor: string;
+  isPoliceCar: boolean;
+  dist: number;
+}
+
+type NpcBehavior = 'walk' | 'idle_look' | 'chat_npc' | 'react' | 'flee' | 'follow' | 'dialog';
+
+interface PedestrianEntity {
+  id: string;
+  profile: NpcProfile;
+  root: TransformNode;
+  headPivot: TransformNode;
+  armL: TransformNode;
+  armR: TransformNode;
+  legL: TransformNode;
+  legR: TransformNode;
+  bubbleMesh: Mesh;
+  bubbleTex: DynamicTexture;
+  bubbleMat: StandardMaterial;
+  ownMaterials: StandardMaterial[];
+  ownTextures: DynamicTexture[];
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  cellKey: string;
+  targetCellKey: string;
+  prevCellKey: string;
+  walkSpeed: number;
+  walkPhase: number;
+  behavior: NpcBehavior;
+  behaviorTimer: number;
+  reactionType: NpcReactionType;
+  thoughtTimer: number;
+  greetCooldown: number;
+  bubbleTimer: number;
+  bubbleText: string;
+  bubbleShown: boolean;
+  chatPartnerId: string | null;
+  followTimer: number;
+  heightScale: number;
+  lastReplies: NpcReplyOption[];
+  lastSpokenText: string;
+  lastReaction: NpcReactionType;
+  visible: boolean;
+  policeCarId?: string;
+  stationed?: boolean;
+  homeYaw?: number;
+}
+
+interface PatrolWaypoint {
+  x: number;
+  z: number;
+}
+
+type PoliceVehicleModel = 'pickup' | 'compact';
+
+interface PoliceCarEntity {
+  id: string;
+  model: PoliceVehicleModel;
+  unitNumber: string;
+  parked: boolean;
+  officerNpcId: string;
+  root: TransformNode;
+  wheels: TransformNode[];
+  driverHeadPivot: TransformNode | null;
+  steeringWheel: TransformNode | null;
+  beaconLeftMat: StandardMaterial;
+  beaconRightMat: StandardMaterial;
+  haloLeftMat: StandardMaterial;
+  haloRightMat: StandardMaterial;
+  wallWashLeftMat: StandardMaterial;
+  wallWashRightMat: StandardMaterial;
+  groundGlowMesh: Mesh;
+  groundGlowMat: StandardMaterial;
+  headLightMat: StandardMaterial;
+  tailLightMat: StandardMaterial;
+  waypoints: PatrolWaypoint[];
+  wpIdx: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  baseSpeed: number;
+  wheelRot: number;
+  flashPhase: number;
+  flashLeftOn: boolean;
+  flashRightOn: boolean;
+  flashIntensity: number;
+  active: boolean;
+  stoppingForPlayer: boolean;
+}
+
+const ROAD_SURFACE_Y = 6.082;
+const SIDEWALK_SURFACE_Y = 6.24;
+
+// Closed loops strictly along paved asphalt road centers from town.ts
+const PATROL_LOOP_1: PatrolWaypoint[] = [
+  { x: -6.0, z: 47.0 },
+  { x: -6.0, z: -47.5 },
+  { x: 40.5, z: -47.5 },
+  { x: 40.5, z: 47.0 },
+];
+
+const PATROL_LOOP_2: PatrolWaypoint[] = [
+  { x: 40.5, z: 47.0 },
+  { x: 40.5, z: -93.0 },
+  { x: 83.5, z: -93.0 },
+  { x: 83.5, z: 92.0 },
+  { x: 40.5, z: 92.0 },
+];
+
+const PATROL_LOOP_3: PatrolWaypoint[] = [
+  { x: -6.0, z: -93.0 },
+  { x: -54.5, z: -93.0 },
+  { x: -54.5, z: -47.5 },
+  { x: -6.0, z: -47.5 },
+];
+
+const PATROL_LOOP_4: PatrolWaypoint[] = [
+  { x: -6.0, z: 92.0 },
+  { x: 40.5, z: 92.0 },
+  { x: 40.5, z: 47.0 },
+  { x: -6.0, z: 47.0 },
+];
+
+const CELL_DIRS = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
+
+function wrapAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  return a + wrapAngle(b - a) * Math.min(1, t);
+}
+
+function createAngledGlassPanel(
+  name: string,
+  width: number,
+  yBot: number,
+  zBot: number,
+  yTop: number,
+  zTop: number,
+  thickness: number,
+  mat: StandardMaterial,
+  parent: TransformNode
+): Mesh {
+  const dy = yTop - yBot;
+  const dz = zTop - zBot;
+  const height = Math.sqrt(dy * dy + dz * dz);
+  const mesh = MeshBuilder.CreateBox(name, { width, height, depth: thickness }, parent.getScene());
+  mesh.position.set(0, (yBot + yTop) * 0.5, (zBot + zTop) * 0.5);
+  mesh.rotation.x = Math.atan2(dz, dy);
+  mesh.material = mat;
+  mesh.parent = parent;
+  return mesh;
+}
+
+function createRadialRedGlowTexture(scene: Scene, name: string): DynamicTexture {
+  const tex = new DynamicTexture(name, { width: 128, height: 128 }, scene, false);
+  const ctx = tex.getContext() as CanvasRenderingContext2D;
+  ctx.clearRect(0, 0, 128, 128);
+  const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(255, 40, 40, 0.95)');
+  grad.addColorStop(0.35, 'rgba(255, 16, 16, 0.55)');
+  grad.addColorStop(0.7, 'rgba(220, 0, 0, 0.18)');
+  grad.addColorStop(1, 'rgba(200, 0, 0, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  tex.hasAlpha = true;
+  tex.update();
+  return tex;
+}
+
+export class NpcCity3D {
+  private scene: Scene;
+  private root: TransformNode;
+  private sidewalkMap = new Map<string, SidewalkCell>();
+  private sidewalkKeys: string[] = [];
+  private faceMatCache = new Map<string, StandardMaterial>();
+  private faceTexCache = new Map<string, Texture>();
+  private pedestrians: PedestrianEntity[] = [];
+  private policeCars: PoliceCarEntity[] = [];
+  private giroPoolLights: PointLight[] = [];
+  private usedFaceIds = new Set<string>();
+  private usedCombos = new Set<string>();
+  private usedNames = new Set<string>();
+  private currentHour = 10;
+  private isNight = false;
+  private isSunset = false;
+  private activeDialogNpcId: string | null = null;
+  private disposed = false;
+
+  constructor(scene: Scene) {
+    this.scene = scene;
+    this.root = new TransformNode('npc_city_root', scene);
+
+    // Create 2 shared ZERO-LAG crimson PointLights pooled across the 2 closest PM patrol cars!
+    // Pinned right after sun/sky lights in scene.lights so EVERY house wall, roof & road block
+    // gets vivid flashing red giroflex illumination with ZERO shader recompiles!
+    for (let i = 0; i < 2; i++) {
+      const pl = new PointLight(`pm_giro_pool_${i}`, new Vector3(0, -100, 0), scene);
+      pl.diffuse = new Color3(1.0, 0.04, 0.04);
+      pl.specular = new Color3(1.0, 0.14, 0.14);
+      pl.range = 38;
+      pl.intensity = 0;
+      this.giroPoolLights.push(pl);
+    }
+    this.pinGiroLightsToFront();
+
+    // Index real sidewalk cells from town.ts (within playable town core)
+    const cells = getTownSidewalkCells();
+    for (const c of cells) {
+      if (c.isInner) continue;
+      if (Math.abs(c.x) > 96 || Math.abs(c.z) > 96) continue;
+      const k = `${c.x},${c.z}`;
+      this.sidewalkMap.set(k, c);
+      this.sidewalkKeys.push(k);
+    }
+
+    // Create 13 diverse civilian slots (8 adults, 2 elders, 3 children)
+    // Visibility & count dynamically match the time of day!
+    const roster: NpcAgeGroup[] = [
+      'adult',
+      'adult',
+      'adult',
+      'child',
+      'adult',
+      'elder',
+      'adult',
+      'child',
+      'adult',
+      'elder',
+      'adult',
+      'child',
+      'adult',
+    ];
+    roster.forEach((kind, i) => {
+      const id = `ped_${i + 1}`;
+      const entity = this.createPedestrian(id, kind);
+      this.pedestrians.push(entity);
+    });
+
+    // Build PM fleet: 2 White Double-Cab Pickups (like reference photo!) + 2 White Compact Patrol Cars
+    // PLUS 1 parked White PM Pickup right inside the Delegacia parking patio!
+    this.policeCars.push(this.createPoliceCar('pm_car_1', 'pm_off_1', PATROL_LOOP_1, 0, 'pickup', '0942', false));
+    this.policeCars.push(this.createPoliceCar('pm_car_2', 'pm_off_2', PATROL_LOOP_2, 2, 'compact', '0724', false));
+    this.policeCars.push(this.createPoliceCar('pm_car_3', 'pm_off_3', PATROL_LOOP_3, 1, 'pickup', '1015', false));
+    this.policeCars.push(this.createPoliceCar('pm_car_4', 'pm_off_4', PATROL_LOOP_4, 0, 'compact', '1128', false));
+    this.policeCars.push(
+      this.createPoliceCar(
+        'pm_dp_parked',
+        'pm_off_dp_parked',
+        [{ x: 2.5, z: 8.6 }],
+        0,
+        'pickup',
+        '0831',
+        true,
+        -Math.PI / 2
+      )
+    );
+
+    // Build 3 stationed interactive Minecraft PM officers right at the Delegacia (7º BPM - Nova Serra)!
+    this.spawnStationedOfficer('dp_recep', 11.2, 6.0, -2.2, -Math.PI / 2, 'Atendendo no balcão da Delegacia');
+    this.spawnStationedOfficer('dp_guard', 4.6, 6.082, -4.6, -Math.PI / 2, 'Fazendo guarda na entrada');
+    this.spawnStationedOfficer('dp_patio', 2.8, 6.082, 4.6, -Math.PI / 2, 'Vistoriando a viatura no pátio');
+
+    this.setGameHour(10);
+  }
+
+  private pinGiroLightsToFront(): void {
+    // Move the 2 pooled crimson giroflex lights right after hemi/dir lights (index 2 & 3)
+    // so Babylon StandardMaterial ALWAYS includes them on every house wall & street mesh!
+    const lights = this.scene.lights;
+    for (let i = this.giroPoolLights.length - 1; i >= 0; i--) {
+      const target = this.giroPoolLights[i];
+      const idx = lights.indexOf(target);
+      if (idx > 2) {
+        lights.splice(idx, 1);
+        lights.splice(Math.min(2, lights.length), 0, target);
+      }
+    }
+  }
+
+  private spawnStationedOfficer(
+    id: string,
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    thought: string
+  ): void {
+    const ent = this.createPedestrian(id, 'police');
+    ent.x = x;
+    ent.y = y;
+    ent.z = z;
+    ent.yaw = yaw;
+    ent.homeYaw = yaw;
+    ent.stationed = true;
+    ent.behavior = 'idle_look';
+    ent.profile.thought = thought;
+    ent.visible = true;
+    ent.root.position.set(x, y, z);
+    ent.root.rotation.y = yaw;
+    ent.root.setEnabled(true);
+    this.pedestrians.push(ent);
+  }
+
+  private getOrCreateFaceMat(skin: MinecraftSkinSpec): StandardMaterial {
+    const existing = this.faceMatCache.get(skin.id);
+    if (existing) return existing;
+    const tex = new DynamicTexture(`mc_face_tex_${skin.id}`, { width: 64, height: 64 }, this.scene, false, Texture.NEAREST_SAMPLINGMODE);
+    const ctx = tex.getContext() as CanvasRenderingContext2D;
+    ctx.imageSmoothingEnabled = false;
+    drawMinecraftFacePixels(ctx, skin, 64);
+    tex.update(true);
+    const mat = new StandardMaterial(`npc_face_mat_${skin.id}`, this.scene);
+    mat.diffuseTexture = tex;
+    mat.specularColor = new Color3(0.03, 0.03, 0.03);
+    mat.emissiveColor = new Color3(0.1, 0.1, 0.1);
+    mat.backFaceCulling = true;
+    this.faceTexCache.set(skin.id, tex);
+    this.faceMatCache.set(skin.id, mat);
+    return mat;
+  }
+
+  private buildCarOfficer(
+    name: string,
+    skin: MinecraftSkinSpec,
+    parent: TransformNode,
+    seatX: number,
+    seatZ: number,
+    isDriver: boolean
+  ): { headPivot: TransformNode } {
+    const root = new TransformNode(name, this.scene);
+    root.position.set(seatX, 0.62, seatZ);
+    root.parent = parent;
+
+    const skinMat = new StandardMaterial(`${name}_sk`, this.scene);
+    skinMat.diffuseColor = Color3.FromHexString(skin.skinHex);
+    skinMat.specularColor = new Color3(0.04, 0.04, 0.04);
+
+    const hairMat = new StandardMaterial(`${name}_hr`, this.scene);
+    hairMat.diffuseColor = Color3.FromHexString(skin.hairHex);
+
+    const uniformTex = new DynamicTexture(`${name}_ut`, { width: 64, height: 96 }, this.scene, false, Texture.NEAREST_SAMPLINGMODE);
+    const uctx = uniformTex.getContext() as CanvasRenderingContext2D;
+    uctx.imageSmoothingEnabled = false;
+    drawMinecraftTorsoPixels(uctx, skin, 64);
+    uniformTex.update(true);
+
+    const uniformMat = new StandardMaterial(`${name}_um`, this.scene);
+    uniformMat.diffuseTexture = uniformTex;
+    uniformMat.emissiveColor = new Color3(0.06, 0.07, 0.1);
+    uniformMat.specularColor = new Color3(0.06, 0.06, 0.06);
+
+    // Seated torso
+    const torso = MeshBuilder.CreateBox(`${name}_torso`, { width: 0.38, height: 0.44, depth: 0.22 }, this.scene);
+    torso.position.set(0, 0.22, 0);
+    torso.material = uniformMat;
+    torso.parent = root;
+
+    // Seated head with crisp Minecraft PM officer face & police cap!
+    const headPivot = new TransformNode(`${name}_hp`, this.scene);
+    headPivot.position.set(0, 0.46, 0);
+    headPivot.parent = root;
+
+    const headSize = 0.32;
+    const head = MeshBuilder.CreateBox(`${name}_head`, { width: headSize, height: headSize, depth: headSize }, this.scene);
+    head.position.y = headSize * 0.5;
+    head.material = skinMat;
+    head.parent = headPivot;
+
+    const facePlane = MeshBuilder.CreatePlane(`${name}_face`, { width: headSize * 0.98, height: headSize * 0.98 }, this.scene);
+    facePlane.position.set(0, headSize * 0.5, headSize * 0.5 + 0.005);
+    facePlane.rotation.y = Math.PI;
+    facePlane.material = this.getOrCreateFaceMat(skin);
+    facePlane.parent = headPivot;
+
+    const hairBack = MeshBuilder.CreateBox(`${name}_hb`, { width: headSize + 0.01, height: headSize * 0.85, depth: 0.06 }, this.scene);
+    hairBack.position.set(0, headSize * 0.48, -headSize * 0.48);
+    hairBack.material = hairMat;
+    hairBack.parent = headPivot;
+
+    // Crisp dark police cap + visor brim
+    const capMat = new StandardMaterial(`${name}_cap`, this.scene);
+    capMat.diffuseColor = Color3.FromHexString('#0f172a');
+    const capCrown = MeshBuilder.CreateBox(`${name}_cc`, { width: headSize + 0.04, height: 0.1, depth: headSize + 0.04 }, this.scene);
+    capCrown.position.set(0, headSize + 0.02, 0);
+    capCrown.material = capMat;
+    capCrown.parent = headPivot;
+    const capBrim = MeshBuilder.CreateBox(`${name}_cb`, { width: headSize + 0.02, height: 0.03, depth: 0.15 }, this.scene);
+    capBrim.position.set(0, headSize - 0.02, headSize * 0.5 + 0.055);
+    capBrim.material = capMat;
+    capBrim.parent = headPivot;
+
+    // Arms reaching steering wheel (for driver) or resting on lap/radio (for partner)
+    for (const side of [-1, 1]) {
+      const arm = MeshBuilder.CreateBox(`${name}_arm_${side}`, { width: 0.12, height: 0.34, depth: 0.12 }, this.scene);
+      if (isDriver) {
+        arm.position.set(side * 0.22, 0.34, 0.18);
+        arm.rotation.x = -1.18;
+      } else {
+        arm.position.set(side * 0.23, 0.26, 0.06);
+        arm.rotation.x = -0.35;
+      }
+      arm.material = uniformMat;
+      arm.parent = root;
+    }
+
+    return { headPivot };
+  }
+
+  private makeColorMat(name: string, hex: string, ownMats: StandardMaterial[], spec = 0.08): StandardMaterial {
+    const mat = new StandardMaterial(name, this.scene);
+    mat.diffuseColor = Color3.FromHexString(hex);
+    mat.specularColor = new Color3(spec, spec, spec);
+    ownMats.push(mat);
+    return mat;
+  }
+
+  private pickSpawnCellKey(preferNearPlayer = false, px = 0, pz = 0): string {
+    if (this.sidewalkKeys.length === 0) return '0,0';
+    if (preferNearPlayer) {
+      const near = this.sidewalkKeys.filter((k) => {
+        const c = this.sidewalkMap.get(k)!;
+        const d = Math.hypot(c.x + 0.5 - px, c.z + 0.5 - pz);
+        return d >= 10 && d <= 42;
+      });
+      if (near.length > 0) return near[Math.floor(Math.random() * near.length)];
+    }
+    // Prefer central streets near house/school/supermarket so city feels immediately alive
+    const central = this.sidewalkKeys.filter((k) => {
+      const c = this.sidewalkMap.get(k)!;
+      return c.x >= -24 && c.x <= 60 && c.z >= -60 && c.z <= 56;
+    });
+    const pool = central.length > 0 ? central : this.sidewalkKeys;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  private getNextCellKey(currentKey: string, prevKey: string): string {
+    const cur = this.sidewalkMap.get(currentKey);
+    if (!cur) return this.pickSpawnCellKey();
+    const candidates: string[] = [];
+    for (const [dx, dz] of CELL_DIRS) {
+      const nk = `${cur.x + dx},${cur.z + dz}`;
+      if (this.sidewalkMap.has(nk)) candidates.push(nk);
+    }
+    if (candidates.length === 0) return currentKey;
+    const forward = candidates.filter((k) => k !== prevKey);
+    const pool = forward.length > 0 ? forward : candidates;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  private createPedestrian(
+    id: string,
+    kind: NpcAgeGroup,
+    policeCarId?: string
+  ): PedestrianEntity {
+    const profile = generateNpcProfile(id, kind, this.usedFaceIds, this.usedCombos, this.usedNames);
+    const ownMats: StandardMaterial[] = [];
+    const ownTex: DynamicTexture[] = [];
+
+    const pedRoot = new TransformNode(`npc_${id}`, this.scene);
+    pedRoot.parent = this.root;
+
+    const baseScale = kind === 'child' ? 0.66 : kind === 'elder' ? 0.94 : 0.96 + Math.random() * 0.08;
+    pedRoot.scaling.setAll(baseScale);
+
+    const skinMat = this.makeColorMat(`npc_skin_${id}`, profile.skinHex, ownMats, 0.05);
+    const hairMat = this.makeColorMat(`npc_hair_${id}`, profile.hairHex, ownMats, 0.06);
+    const pantsMat = this.makeColorMat(`npc_pants_${id}`, profile.outfit.pantsHex, ownMats, 0.04);
+    const shoeMat = this.makeColorMat(`npc_shoe_${id}`, profile.outfit.shoeHex, ownMats, 0.14);
+
+    const shirtTex = new DynamicTexture(`npc_shirt_tex_${id}`, { width: 64, height: 96 }, this.scene, false, Texture.NEAREST_SAMPLINGMODE);
+    const sctx = shirtTex.getContext() as CanvasRenderingContext2D;
+    sctx.imageSmoothingEnabled = false;
+    drawMinecraftTorsoPixels(sctx, profile.skinSpec, 64);
+    shirtTex.update(true);
+    ownTex.push(shirtTex);
+    const shirtMat = new StandardMaterial(`npc_shirt_mat_${id}`, this.scene);
+    shirtMat.diffuseTexture = shirtTex;
+    shirtMat.specularColor = new Color3(0.04, 0.04, 0.04);
+    ownMats.push(shirtMat);
+
+    // Legs (pivoted at hip y = 0.72)
+    const legL = new TransformNode(`npc_legL_${id}`, this.scene);
+    legL.position.set(-0.11, 0.72, 0);
+    legL.parent = pedRoot;
+    const legLMesh = MeshBuilder.CreateBox(`npc_legL_m_${id}`, { width: 0.18, height: 0.62, depth: 0.18 }, this.scene);
+    legLMesh.position.y = -0.31;
+    legLMesh.material = pantsMat;
+    legLMesh.parent = legL;
+    const shoeL = MeshBuilder.CreateBox(`npc_shoeL_${id}`, { width: 0.19, height: 0.11, depth: 0.25 }, this.scene);
+    shoeL.position.set(0, -0.66, 0.03);
+    shoeL.material = shoeMat;
+    shoeL.parent = legL;
+
+    const legR = new TransformNode(`npc_legR_${id}`, this.scene);
+    legR.position.set(0.11, 0.72, 0);
+    legR.parent = pedRoot;
+    const legRMesh = MeshBuilder.CreateBox(`npc_legR_m_${id}`, { width: 0.18, height: 0.62, depth: 0.18 }, this.scene);
+    legRMesh.position.y = -0.31;
+    legRMesh.material = pantsMat;
+    legRMesh.parent = legR;
+    const shoeR = MeshBuilder.CreateBox(`npc_shoeR_${id}`, { width: 0.19, height: 0.11, depth: 0.25 }, this.scene);
+    shoeR.position.set(0, -0.66, 0.03);
+    shoeR.material = shoeMat;
+    shoeR.parent = legR;
+
+    // Torso
+    const torso = MeshBuilder.CreateBox(`npc_torso_${id}`, { width: 0.44, height: 0.56, depth: 0.24 }, this.scene);
+    torso.position.set(0, 1.0, 0);
+    torso.material = shirtMat;
+    torso.parent = pedRoot;
+
+    // Optional backpack (all kids + some adults)
+    if (profile.outfit.hasBackpack) {
+      const packColor = kind === 'child' ? profile.outfit.accentHex : '#334155';
+      const packMat = this.makeColorMat(`npc_pack_${id}`, packColor, ownMats, 0.06);
+      const pack = MeshBuilder.CreateBox(`npc_pack_m_${id}`, { width: 0.34, height: 0.42, depth: 0.16 }, this.scene);
+      pack.position.set(0, 0.99, -0.19);
+      pack.material = packMat;
+      pack.parent = pedRoot;
+    }
+
+    // Arms (pivoted at shoulder y = 1.24) — full sleeves for hoodies/jackets, short sleeves for tees/jerseys!
+    const isShort = Boolean(profile.skinSpec.shortSleeves);
+    const sleeveH = isShort ? 0.22 : 0.44;
+    const sleeveY = -sleeveH * 0.5 + 0.01;
+    const handH = isShort ? 0.34 : 0.14;
+    const handY = -(sleeveH + handH * 0.5) + 0.01;
+
+    const armL = new TransformNode(`npc_armL_${id}`, this.scene);
+    armL.position.set(-0.31, 1.24, 0);
+    armL.parent = pedRoot;
+    const sleeveL = MeshBuilder.CreateBox(`npc_slvL_${id}`, { width: 0.15, height: sleeveH, depth: 0.16 }, this.scene);
+    sleeveL.position.y = sleeveY;
+    sleeveL.material = shirtMat;
+    sleeveL.parent = armL;
+    const skinArmL = MeshBuilder.CreateBox(`npc_skArmL_${id}`, { width: 0.13, height: handH, depth: 0.13 }, this.scene);
+    skinArmL.position.y = handY;
+    skinArmL.material = skinMat;
+    skinArmL.parent = armL;
+
+    const armR = new TransformNode(`npc_armR_${id}`, this.scene);
+    armR.position.set(0.31, 1.24, 0);
+    armR.parent = pedRoot;
+    const sleeveR = MeshBuilder.CreateBox(`npc_slvR_${id}`, { width: 0.15, height: sleeveH, depth: 0.16 }, this.scene);
+    sleeveR.position.y = sleeveY;
+    sleeveR.material = shirtMat;
+    sleeveR.parent = armR;
+    const skinArmR = MeshBuilder.CreateBox(`npc_skArmR_${id}`, { width: 0.13, height: handH, depth: 0.13 }, this.scene);
+    skinArmR.position.y = handY;
+    skinArmR.material = skinMat;
+    skinArmR.parent = armR;
+
+    // Head with photorealistic face portrait!
+    const headPivot = new TransformNode(`npc_headP_${id}`, this.scene);
+    headPivot.position.set(0, 1.29, 0);
+    headPivot.parent = pedRoot;
+
+    const headSize = kind === 'child' ? 0.39 : 0.36;
+    const headBox = MeshBuilder.CreateBox(`npc_head_${id}`, { width: headSize, height: headSize, depth: headSize }, this.scene);
+    headBox.position.y = headSize * 0.52;
+    headBox.material = skinMat;
+    headBox.parent = headPivot;
+
+    // Front crisp Minecraft pixel-art face facing +Z (NPC forward direction)
+    const facePlane = MeshBuilder.CreatePlane(`npc_face_${id}`, { width: headSize * 0.99, height: headSize * 0.99 }, this.scene);
+    facePlane.position.set(0, headSize * 0.52, headSize * 0.5 + 0.005);
+    facePlane.rotation.y = Math.PI;
+    facePlane.material = this.getOrCreateFaceMat(profile.skinSpec);
+    facePlane.parent = headPivot;
+
+    // Distinct Minecraft hair shapes (ponytail, pigtails, afro volume, elder bun!)
+    if (profile.skinSpec.hairStyle === 'ponytail') {
+      const tail = MeshBuilder.CreateBox(`npc_pt_${id}`, { width: 0.14, height: 0.24, depth: 0.1 }, this.scene);
+      tail.position.set(0, headSize * 0.44, -headSize * 0.6);
+      tail.rotation.x = 0.2;
+      tail.material = hairMat;
+      tail.parent = headPivot;
+    } else if (profile.skinSpec.hairStyle === 'pigtails') {
+      for (const sx of [-1, 1]) {
+        const pg = MeshBuilder.CreateBox(`npc_pg_${id}_${sx}`, { width: 0.1, height: 0.22, depth: 0.1 }, this.scene);
+        pg.position.set(sx * (headSize * 0.56), headSize * 0.44, -0.04);
+        pg.material = hairMat;
+        pg.parent = headPivot;
+      }
+    } else if (profile.skinSpec.hairStyle === 'elder_bun') {
+      const bun = MeshBuilder.CreateBox(`npc_bun_${id}`, { width: 0.16, height: 0.14, depth: 0.14 }, this.scene);
+      bun.position.set(0, headSize * 0.66, -headSize * 0.58);
+      bun.material = hairMat;
+      bun.parent = headPivot;
+    } else if (profile.skinSpec.hairStyle === 'curly_afro') {
+      const afro = MeshBuilder.CreateBox(`npc_afro_${id}`, { width: headSize + 0.11, height: headSize * 0.42, depth: headSize + 0.1 }, this.scene);
+      afro.position.set(0, headSize * 0.88, -0.02);
+      afro.material = hairMat;
+      afro.parent = headPivot;
+    }
+
+    // Hair cap + back hair
+    const hairTop = MeshBuilder.CreateBox(
+      `npc_hairT_${id}`,
+      { width: headSize + 0.02, height: 0.08, depth: headSize + 0.02 },
+      this.scene
+    );
+    hairTop.position.set(0, headSize * 0.52 + headSize * 0.49, -0.005);
+    hairTop.material = hairMat;
+    hairTop.parent = headPivot;
+
+    const hairBack = MeshBuilder.CreateBox(
+      `npc_hairB_${id}`,
+      { width: headSize + 0.02, height: headSize * 0.85, depth: 0.07 },
+      this.scene
+    );
+    hairBack.position.set(0, headSize * 0.5, -headSize * 0.5);
+    hairBack.material = hairMat;
+    hairBack.parent = headPivot;
+
+    if (profile.outfit.hasCap) {
+      const capMat = this.makeColorMat(`npc_cap_${id}`, profile.outfit.capHex || '#1e293b', ownMats, 0.08);
+      const capCrown = MeshBuilder.CreateBox(
+        `npc_capC_${id}`,
+        { width: headSize + 0.04, height: 0.11, depth: headSize + 0.04 },
+        this.scene
+      );
+      capCrown.position.set(0, headSize + 0.03, 0);
+      capCrown.material = capMat;
+      capCrown.parent = headPivot;
+      const capBrim = MeshBuilder.CreateBox(
+        `npc_capB_${id}`,
+        { width: headSize + 0.02, height: 0.03, depth: 0.16 },
+        this.scene
+      );
+      capBrim.position.set(0, headSize - 0.01, headSize * 0.5 + 0.06);
+      capBrim.material = capMat;
+      capBrim.parent = headPivot;
+    }
+
+    // Compact overhead speech/name bubble
+    const bubbleTex = new DynamicTexture(`npc_bub_tex_${id}`, { width: 320, height: 76 }, this.scene, false);
+    bubbleTex.hasAlpha = true;
+    const bubbleMat = new StandardMaterial(`npc_bub_mat_${id}`, this.scene);
+    bubbleMat.diffuseTexture = bubbleTex;
+    bubbleMat.emissiveTexture = bubbleTex;
+    bubbleMat.useAlphaFromDiffuseTexture = true;
+    bubbleMat.disableLighting = true;
+    bubbleMat.backFaceCulling = false;
+
+    const bubbleMesh = MeshBuilder.CreatePlane(`npc_bub_${id}`, { width: 2.15, height: 0.52 }, this.scene);
+    bubbleMesh.position.set(0, 2.15, 0);
+    bubbleMesh.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    bubbleMesh.material = bubbleMat;
+    bubbleMesh.isPickable = false;
+    bubbleMesh.setEnabled(false);
+    bubbleMesh.parent = pedRoot;
+
+    // Initial spawn on a real sidewalk
+    const spawnKey = this.pickSpawnCellKey();
+    const sc = this.sidewalkMap.get(spawnKey) ?? { x: 10, z: 42 };
+    const x = sc.x + 0.5;
+    const z = sc.z + 0.5;
+    pedRoot.position.set(x, SIDEWALK_SURFACE_Y, z);
+
+    const nextKey = this.getNextCellKey(spawnKey, '');
+    const greeting = getNpcGreeting(profile, this.currentHour);
+
+    // Police officers attached to patrol cars stay hidden on foot (we talk to them inside the car!)
+    if (policeCarId) {
+      pedRoot.setEnabled(false);
+    }
+
+    return {
+      id,
+      profile,
+      root: pedRoot,
+      headPivot,
+      armL,
+      armR,
+      legL,
+      legR,
+      bubbleMesh,
+      bubbleTex,
+      bubbleMat,
+      ownMaterials: ownMats,
+      ownTextures: ownTex,
+      x,
+      y: SIDEWALK_SURFACE_Y,
+      z,
+      yaw: 0,
+      cellKey: spawnKey,
+      targetCellKey: nextKey,
+      prevCellKey: spawnKey,
+      walkSpeed: kind === 'child' ? 1.95 : kind === 'elder' ? 1.05 : 1.45 + Math.random() * 0.45,
+      walkPhase: Math.random() * Math.PI * 2,
+      behavior: 'walk',
+      behaviorTimer: 4 + Math.random() * 7,
+      reactionType: 'none',
+      thoughtTimer: 6 + Math.random() * 8,
+      greetCooldown: 0,
+      bubbleTimer: 0,
+      bubbleText: '',
+      bubbleShown: false,
+      chatPartnerId: null,
+      followTimer: 0,
+      heightScale: baseScale,
+      lastReplies: buildRepliesForContext(profile, 'friendly'),
+      lastSpokenText: greeting,
+      lastReaction: 'none',
+      visible: !policeCarId,
+      policeCarId,
+    };
+  }
+
+  private createPoliceCar(
+    carId: string,
+    officerNpcId: string,
+    waypoints: PatrolWaypoint[],
+    startIdx: number,
+    model: PoliceVehicleModel,
+    unitNumber: string,
+    parked = false,
+    fixedYaw?: number
+  ): PoliceCarEntity {
+    const startWp = waypoints[startIdx % waypoints.length];
+    const nextWp = waypoints[(startIdx + 1) % waypoints.length];
+    const initYaw =
+      fixedYaw !== undefined
+        ? fixedYaw
+        : waypoints.length > 1
+        ? Math.atan2(nextWp.x - startWp.x, nextWp.z - startWp.z)
+        : 0;
+
+    const carRoot = new TransformNode(`pm_car_${carId}`, this.scene);
+    carRoot.position.set(startWp.x, ROAD_SURFACE_Y, startWp.z);
+    carRoot.rotation.y = initYaw;
+    carRoot.parent = this.root;
+
+    const mkMat = (name: string, hex: string, spec = 0.35, emissive?: string) => {
+      const m = new StandardMaterial(name, this.scene);
+      m.diffuseColor = Color3.FromHexString(hex);
+      m.specularColor = new Color3(spec, spec, spec);
+      if (emissive) m.emissiveColor = Color3.FromHexString(emissive);
+      return m;
+    };
+
+    const whiteMat = mkMat(`${carId}_wht`, '#f8fafc', 0.45);
+    const blackMat = mkMat(`${carId}_blk`, '#111827', 0.35);
+    const trimMat = mkMat(`${carId}_trm`, '#1f2937', 0.32);
+    const tireMat = mkMat(`${carId}_tir`, '#0b0d10', 0.12);
+    const rimMat = mkMat(`${carId}_rim`, '#cbd5e1', 0.72);
+    const glassMat = new StandardMaterial(`${carId}_gls`, this.scene);
+    glassMat.diffuseColor = new Color3(0.18, 0.28, 0.36);
+    glassMat.alpha = 0.28; // Clear enough to see both PM officers inside driving!
+    glassMat.specularColor = new Color3(0.85, 0.9, 1);
+
+    // Authentic White + Red Door Stripe + Black Rear Stripe + Checkered Borders livery (fictional 7º BPM - Nova Serra!)
+    const drawCheckeredEdge = (ctx: CanvasRenderingContext2D, y: number, w: number, h: number) => {
+      for (let x = 0; x < w; x += 12) {
+        ctx.fillStyle = (x / 12) % 2 === 0 ? '#0f172a' : '#f8fafc';
+        ctx.fillRect(x, y, 12, h);
+      }
+    };
+
+    const liveryTex = new DynamicTexture(`${carId}_liv_tex`, { width: 512, height: 128 }, this.scene, false);
+    const lctx = liveryTex.getContext() as CanvasRenderingContext2D;
+    // White base body
+    lctx.fillStyle = '#f8fafc';
+    lctx.fillRect(0, 0, 512, 128);
+    // Bold BLACK rear section stripe (caçamba / traseira!)
+    lctx.fillStyle = '#111827';
+    lctx.fillRect(0, 26, 204, 62);
+    // Bold RED diagonal-cut main stripe across doors
+    lctx.fillStyle = '#dc2626';
+    lctx.beginPath();
+    lctx.moveTo(192, 26);
+    lctx.lineTo(512, 26);
+    lctx.lineTo(512, 88);
+    lctx.lineTo(222, 88);
+    lctx.closePath();
+    lctx.fill();
+    // Crisp checkered black/white top & bottom trim borders (like the attached photo!)
+    drawCheckeredEdge(lctx, 22, 512, 6);
+    drawCheckeredEdge(lctx, 88, 512, 6);
+    // Lower black door rub molding
+    lctx.fillStyle = '#111827';
+    lctx.fillRect(210, 108, 225, 10);
+    // Unit number on rear black stripe (fictional!)
+    lctx.fillStyle = '#f8fafc';
+    lctx.font = 'bold 28px Arial, sans-serif';
+    lctx.textAlign = 'center';
+    lctx.fillText(unitNumber, 92, 66);
+    // Bold POLÍCIA MILITAR on red door stripe
+    lctx.fillStyle = '#ffffff';
+    lctx.font = 'bold 31px Arial, sans-serif';
+    lctx.fillText('POLÍCIA  MILITAR', 356, 68);
+    // Fictional battalion underneath
+    lctx.fillStyle = '#111827';
+    lctx.font = 'bold 17px Arial, sans-serif';
+    lctx.fillText('7º BPM', 392, 111);
+    liveryTex.update();
+
+    const sideMatR = new StandardMaterial(`${carId}_sideR`, this.scene);
+    sideMatR.diffuseTexture = liveryTex;
+    sideMatR.specularColor = new Color3(0.32, 0.32, 0.32);
+
+    const liveryTexMir = new DynamicTexture(`${carId}_livM_tex`, { width: 512, height: 128 }, this.scene, false);
+    const mctx = liveryTexMir.getContext() as CanvasRenderingContext2D;
+    // Left side mirrored so front (+Z) aligns with hood on left!
+    mctx.fillStyle = '#f8fafc';
+    mctx.fillRect(0, 0, 512, 128);
+    mctx.fillStyle = '#111827';
+    mctx.fillRect(308, 26, 204, 62);
+    mctx.fillStyle = '#dc2626';
+    mctx.beginPath();
+    mctx.moveTo(0, 26);
+    mctx.lineTo(320, 26);
+    mctx.lineTo(290, 88);
+    mctx.lineTo(0, 88);
+    mctx.closePath();
+    mctx.fill();
+    drawCheckeredEdge(mctx, 22, 512, 6);
+    drawCheckeredEdge(mctx, 88, 512, 6);
+    mctx.fillStyle = '#111827';
+    mctx.fillRect(77, 108, 225, 10);
+    mctx.fillStyle = '#f8fafc';
+    mctx.font = 'bold 28px Arial, sans-serif';
+    mctx.textAlign = 'center';
+    mctx.fillText(unitNumber, 420, 66);
+    mctx.fillStyle = '#ffffff';
+    mctx.font = 'bold 31px Arial, sans-serif';
+    mctx.fillText('POLÍCIA  MILITAR', 156, 68);
+    mctx.fillStyle = '#111827';
+    mctx.font = 'bold 17px Arial, sans-serif';
+    mctx.fillText('7º BPM', 120, 111);
+    liveryTexMir.update();
+
+    const sideMatL = new StandardMaterial(`${carId}_sideL`, this.scene);
+    sideMatL.diffuseTexture = liveryTexMir;
+    sideMatL.specularColor = new Color3(0.32, 0.32, 0.32);
+
+    const isPickup = model === 'pickup';
+    const bodyLen = isPickup ? 4.86 : 4.02;
+    const bodyW = isPickup ? 1.92 : 1.82;
+    const bodyH = isPickup ? 0.68 : 0.6;
+    const bodyY = isPickup ? 0.72 : 0.6;
+    const roofY = isPickup ? 1.66 : 1.44;
+    const barY = roofY + 0.08;
+
+    // Main lower body chassis (white!)
+    const lowerBody = MeshBuilder.CreateBox(`${carId}_body`, { width: bodyW, height: bodyH, depth: bodyLen }, this.scene);
+    lowerBody.position.set(0, bodyY, 0);
+    lowerBody.material = whiteMat;
+    lowerBody.parent = carRoot;
+
+    // Side decals matching EXACT white/red/black checkered livery from photo
+    const decLen = isPickup ? 4.56 : 3.74;
+    const decH = isPickup ? 0.62 : 0.54;
+    const decalR = MeshBuilder.CreatePlane(`${carId}_decR`, { width: decLen, height: decH }, this.scene);
+    decalR.position.set(bodyW * 0.5 + 0.008, bodyY, 0);
+    decalR.rotation.y = Math.PI / 2;
+    decalR.material = sideMatR;
+    decalR.parent = carRoot;
+
+    const decalL = MeshBuilder.CreatePlane(`${carId}_decL`, { width: decLen, height: decH }, this.scene);
+    decalL.position.set(-bodyW * 0.5 - 0.008, bodyY, 0);
+    decalL.rotation.y = -Math.PI / 2;
+    decalL.material = sideMatL;
+    decalL.parent = carRoot;
+
+    if (isPickup) {
+      // === WHITE DOUBLE-CAB PICKUP TRUCK (MATCHING ATTACHED PHOTO!) ===
+      // Raised white hood
+      const hood = MeshBuilder.CreateBox(`${carId}_hood`, { width: 1.84, height: 0.16, depth: 1.18 }, this.scene);
+      hood.position.set(0, 1.07, 1.76);
+      hood.rotation.x = 0.06;
+      hood.material = whiteMat;
+      hood.parent = carRoot;
+
+      // Double-cab roof (sits forward, leaving real open pickup cargo bed behind!)
+      const cabRoof = MeshBuilder.CreateBox(`${carId}_roof`, { width: 1.72, height: 0.09, depth: 1.82 }, this.scene);
+      cabRoof.position.set(0, roofY, 0.28);
+      cabRoof.material = whiteMat;
+      cabRoof.parent = carRoot;
+
+      // Rear open cargo bed dark floor liner (caçamba!)
+      const bedLiner = MeshBuilder.CreateBox(`${carId}_bed`, { width: 1.66, height: 0.08, depth: 1.62 }, this.scene);
+      bedLiner.position.set(0, 0.96, -1.52);
+      bedLiner.material = blackMat;
+      bedLiner.parent = carRoot;
+      // Bed side top black rail caps
+      for (const sx of [-0.9, 0.9]) {
+        const rail = MeshBuilder.CreateBox(`${carId}_rail_${sx}`, { width: 0.12, height: 0.06, depth: 1.74 }, this.scene);
+        rail.position.set(sx, 1.08, -1.52);
+        rail.material = blackMat;
+        rail.parent = carRoot;
+      }
+      // Red tailgate stripe on rear bed door
+      const tailStripe = MeshBuilder.CreateBox(`${carId}_tstr`, { width: 1.88, height: 0.24, depth: 0.04 }, this.scene);
+      tailStripe.position.set(0, 0.78, -2.42);
+      tailStripe.material = mkMat(`${carId}_red_s`, '#dc2626', 0.2);
+      tailStripe.parent = carRoot;
+
+      // Angled pickup windshield + flat rear cab window
+      createAngledGlassPanel(`${carId}_ws`, 1.6, 1.06, 1.24, roofY, 0.98, 0.04, glassMat, carRoot);
+      const rearCabGlass = MeshBuilder.CreateBox(`${carId}_rw`, { width: 1.56, height: 0.52, depth: 0.04 }, this.scene);
+      rearCabGlass.position.set(0, 1.36, -0.62);
+      rearCabGlass.material = glassMat;
+      rearCabGlass.parent = carRoot;
+
+      // Side double-cab windows + A/B/C pillars + black side mirrors
+      for (const sx of [-1, 1]) {
+        const sw = MeshBuilder.CreateBox(`${carId}_sw_${sx}`, { width: 0.03, height: 0.52, depth: 1.54 }, this.scene);
+        sw.position.set(sx * 0.84, 1.36, 0.18);
+        sw.material = glassMat;
+        sw.parent = carRoot;
+
+        const pilB = MeshBuilder.CreateBox(`${carId}_pB_${sx}`, { width: 0.06, height: 0.56, depth: 0.09 }, this.scene);
+        pilB.position.set(sx * 0.85, 1.36, 0.22);
+        pilB.material = trimMat;
+        pilB.parent = carRoot;
+
+        const pilC = MeshBuilder.CreateBox(`${carId}_pC_${sx}`, { width: 0.09, height: 0.58, depth: 0.14 }, this.scene);
+        pilC.position.set(sx * 0.84, 1.36, -0.58);
+        pilC.material = whiteMat;
+        pilC.parent = carRoot;
+
+        createAngledGlassPanel(`${carId}_pA_${sx}`, 0.08, 1.06, 1.24, roofY, 0.98, 0.07, whiteMat, carRoot).position.x = sx * 0.84;
+
+        // Black side wing mirror
+        const mir = MeshBuilder.CreateBox(`${carId}_mir_${sx}`, { width: 0.22, height: 0.14, depth: 0.14 }, this.scene);
+        mir.position.set(sx * 1.01, 1.15, 0.95);
+        mir.material = blackMat;
+        mir.parent = carRoot;
+      }
+
+      // Front chrome/black grille
+      const grille = MeshBuilder.CreateBox(`${carId}_grl`, { width: 1.08, height: 0.34, depth: 0.06 }, this.scene);
+      grille.position.set(0, 0.78, 2.43);
+      grille.material = trimMat;
+      grille.parent = carRoot;
+    } else {
+      // === WHITE COMPACT PM PATROL CAR (VIATURA PEQUENA) ===
+      const hood = MeshBuilder.CreateBox(`${carId}_hood`, { width: 1.74, height: 0.14, depth: 1.0 }, this.scene);
+      hood.position.set(0, 0.92, 1.44);
+      hood.rotation.x = 0.08;
+      hood.material = whiteMat;
+      hood.parent = carRoot;
+
+      const roof = MeshBuilder.CreateBox(`${carId}_roof`, { width: 1.62, height: 0.08, depth: 1.62 }, this.scene);
+      roof.position.set(0, roofY, -0.18);
+      roof.material = whiteMat;
+      roof.parent = carRoot;
+
+      createAngledGlassPanel(`${carId}_ws`, 1.52, 0.9, 0.98, roofY, 0.62, 0.04, glassMat, carRoot);
+      createAngledGlassPanel(`${carId}_rw`, 1.52, 0.9, -1.28, roofY, -0.96, 0.04, glassMat, carRoot);
+
+      for (const sx of [-1, 1]) {
+        const sw = MeshBuilder.CreateBox(`${carId}_sw_${sx}`, { width: 0.03, height: 0.48, depth: 1.58 }, this.scene);
+        sw.position.set(sx * 0.78, 1.18, -0.18);
+        sw.material = glassMat;
+        sw.parent = carRoot;
+
+        const pilB = MeshBuilder.CreateBox(`${carId}_pB_${sx}`, { width: 0.05, height: 0.5, depth: 0.08 }, this.scene);
+        pilB.position.set(sx * 0.79, 1.18, -0.12);
+        pilB.material = trimMat;
+        pilB.parent = carRoot;
+
+        createAngledGlassPanel(`${carId}_pA_${sx}`, 0.07, 0.9, 0.98, roofY, 0.62, 0.07, whiteMat, carRoot).position.x = sx * 0.78;
+        createAngledGlassPanel(`${carId}_pC_${sx}`, 0.08, 0.9, -1.28, roofY, -0.96, 0.07, whiteMat, carRoot).position.x = sx * 0.78;
+      }
+    }
+
+    // Bumpers
+    const halfLen = bodyLen * 0.5;
+    const fBumper = MeshBuilder.CreateBox(`${carId}_fb`, { width: bodyW + 0.04, height: 0.24, depth: 0.16 }, this.scene);
+    fBumper.position.set(0, 0.4, halfLen + 0.04);
+    fBumper.material = isPickup ? whiteMat : trimMat;
+    fBumper.parent = carRoot;
+
+    const rBumper = MeshBuilder.CreateBox(`${carId}_rb`, { width: bodyW + 0.04, height: 0.24, depth: 0.16 }, this.scene);
+    rBumper.position.set(0, 0.42, -halfLen - 0.04);
+    rBumper.material = trimMat;
+    rBumper.parent = carRoot;
+
+    // Headlights & crisp tall red Taillights (pickup style!)
+    const headLightMat = mkMat(`${carId}_hl`, '#fef9c3', 0.2, '#fde047');
+    const tailLightMat = mkMat(`${carId}_tl`, '#dc2626', 0.2, '#991b1b');
+    for (const sx of [-bodyW * 0.34, bodyW * 0.34]) {
+      const hl = MeshBuilder.CreateBox(`${carId}_hl_${sx}`, { width: 0.38, height: 0.16, depth: 0.06 }, this.scene);
+      hl.position.set(sx, bodyY + 0.08, halfLen + 0.02);
+      hl.material = headLightMat;
+      hl.parent = carRoot;
+
+      const tlH = isPickup ? 0.44 : 0.16;
+      const tl = MeshBuilder.CreateBox(`${carId}_tl_${sx}`, { width: isPickup ? 0.18 : 0.36, height: tlH, depth: 0.06 }, this.scene);
+      tl.position.set(isPickup ? sx * 1.32 : sx, bodyY + 0.08, -halfLen - 0.02);
+      tl.material = tailLightMat;
+      tl.parent = carRoot;
+    }
+
+    // === INTERIOR CABIN: STEERING WHEEL + VISIBLE PM DRIVER & PARTNER! ===
+    const officer = this.createPedestrian(officerNpcId, 'police', carId);
+    this.pedestrians.push(officer);
+
+    let driverHeadPivot: TransformNode | null = null;
+    let steeringWheel: TransformNode | null = null;
+    if (!parked) {
+      steeringWheel = new TransformNode(`${carId}_swheel`, this.scene);
+      steeringWheel.position.set(-0.38, isPickup ? 1.08 : 0.92, isPickup ? 0.72 : 0.5);
+      steeringWheel.rotation.x = 0.35;
+      steeringWheel.parent = carRoot;
+      const swRing = MeshBuilder.CreateTorus(`${carId}_swring`, { diameter: 0.26, thickness: 0.035, tessellation: 12 }, this.scene);
+      swRing.rotation.x = Math.PI / 2;
+      swRing.material = trimMat;
+      swRing.parent = steeringWheel;
+
+      const seatZ = isPickup ? 0.36 : 0.14;
+      const drv = this.buildCarOfficer(`${carId}_drv`, officer.profile.skinSpec, carRoot, -0.38, seatZ, true);
+      driverHeadPivot = drv.headPivot;
+      if (isPickup && drv.headPivot.parent instanceof TransformNode) {
+        drv.headPivot.parent.position.y = 0.76;
+      }
+      const partnerSkin =
+        MINECRAFT_PEOPLE_SKINS.find((s) => s.ageGroup === 'police' && s.id !== officer.profile.skinSpec.id) ??
+        officer.profile.skinSpec;
+      const prt = this.buildCarOfficer(`${carId}_prt`, partnerSkin, carRoot, 0.38, seatZ - 0.04, false);
+      if (isPickup && prt.headPivot.parent instanceof TransformNode) {
+        prt.headPivot.parent.position.y = 0.76;
+      }
+    }
+
+    // === REALISTIC SLIM RED LED GIROFLEX LIGHTBAR ===
+    const barZ = isPickup ? 0.48 : -0.05;
+    const barBase = MeshBuilder.CreateBox(`${carId}_gbar`, { width: 1.32, height: 0.06, depth: 0.26 }, this.scene);
+    barBase.position.set(0, barY, barZ);
+    barBase.material = trimMat;
+    barBase.parent = carRoot;
+
+    const beaconLeftMat = new StandardMaterial(`${carId}_bl`, this.scene);
+    beaconLeftMat.diffuseColor = new Color3(1.0, 0.06, 0.06);
+    beaconLeftMat.emissiveColor = new Color3(1.0, 0.03, 0.03);
+    beaconLeftMat.disableLighting = true;
+
+    const beaconRightMat = new StandardMaterial(`${carId}_br`, this.scene);
+    beaconRightMat.diffuseColor = new Color3(1.0, 0.06, 0.06);
+    beaconRightMat.emissiveColor = new Color3(0.22, 0.02, 0.02);
+    beaconRightMat.disableLighting = true;
+
+    const beaconL = MeshBuilder.CreateBox(`${carId}_bL`, { width: 0.48, height: 0.12, depth: 0.24 }, this.scene);
+    beaconL.position.set(-0.38, barY + 0.06, barZ);
+    beaconL.material = beaconLeftMat;
+    beaconL.parent = carRoot;
+
+    const beaconR = MeshBuilder.CreateBox(`${carId}_bR`, { width: 0.48, height: 0.12, depth: 0.24 }, this.scene);
+    beaconR.position.set(0.38, barY + 0.06, barZ);
+    beaconR.material = beaconRightMat;
+    beaconR.parent = carRoot;
+
+    const giroCenter = MeshBuilder.CreateBox(`${carId}_bC`, { width: 0.22, height: 0.1, depth: 0.2 }, this.scene);
+    giroCenter.position.set(0, barY + 0.055, barZ);
+    giroCenter.material = whiteMat;
+    giroCenter.parent = carRoot;
+
+    // Volumetric red LED halos around beacons (zero-lag additive billboard!)
+    const haloTex = createRadialRedGlowTexture(this.scene, `${carId}_halo_tex`);
+    const mkAddMat = (name: string) => {
+      const m = new StandardMaterial(name, this.scene);
+      m.diffuseTexture = haloTex;
+      m.emissiveTexture = haloTex;
+      m.useAlphaFromDiffuseTexture = true;
+      m.disableLighting = true;
+      m.alphaMode = Engine.ALPHA_ADD;
+      m.backFaceCulling = false;
+      return m;
+    };
+
+    const haloLeftMat = mkAddMat(`${carId}_hL_mat`);
+    const haloRightMat = mkAddMat(`${carId}_hR_mat`);
+    const haloL = MeshBuilder.CreatePlane(`${carId}_hL`, { size: 2.8 }, this.scene);
+    haloL.position.set(-0.4, barY + 0.08, barZ);
+    haloL.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    haloL.material = haloLeftMat;
+    haloL.isPickable = false;
+    haloL.parent = carRoot;
+
+    const haloR = MeshBuilder.CreatePlane(`${carId}_hR`, { size: 2.8 }, this.scene);
+    haloR.position.set(0.4, barY + 0.08, barZ);
+    haloR.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    haloR.material = haloRightMat;
+    haloR.isPickable = false;
+    haloR.parent = carRoot;
+
+    // Lateral soft red glow fans projecting outward toward house walls & sidewalks!
+    const wallWashLeftMat = mkAddMat(`${carId}_wwL_mat`);
+    const wallWashRightMat = mkAddMat(`${carId}_wwR_mat`);
+    const washL = MeshBuilder.CreatePlane(`${carId}_wwL`, { width: 8.5, height: 4.5 }, this.scene);
+    washL.position.set(-4.6, 1.85, barZ);
+    washL.rotation.y = Math.PI / 2;
+    washL.material = wallWashLeftMat;
+    washL.isPickable = false;
+    washL.parent = carRoot;
+
+    const washR = MeshBuilder.CreatePlane(`${carId}_wwR`, { width: 8.5, height: 4.5 }, this.scene);
+    washR.position.set(4.6, 1.85, barZ);
+    washR.rotation.y = -Math.PI / 2;
+    washR.material = wallWashRightMat;
+    washR.isPickable = false;
+    washR.parent = carRoot;
+
+    // Wide red street/ground reflection disc right onto asphalt & curbs!
+    const groundGlowMat = mkAddMat(`${carId}_gg_mat`);
+    groundGlowMat.zOffset = -2;
+    const groundGlowMesh = MeshBuilder.CreateDisc(`${carId}_gg`, { radius: 8.8, tessellation: 24 }, this.scene);
+    groundGlowMesh.position.set(0, 0.04, 0);
+    groundGlowMesh.rotation.x = Math.PI / 2;
+    groundGlowMesh.material = groundGlowMat;
+    groundGlowMesh.isPickable = false;
+    groundGlowMesh.parent = carRoot;
+
+    // Rugged spinning steel wheels (larger on pickup!)
+    const wheels: TransformNode[] = [];
+    const whR = isPickup ? 0.42 : 0.34;
+    const whZFront = isPickup ? 1.54 : 1.24;
+    const whZBack = isPickup ? -1.42 : -1.24;
+    const wheelCoords: [number, number][] = [
+      [-bodyW * 0.49, whZFront],
+      [bodyW * 0.49, whZFront],
+      [-bodyW * 0.49, whZBack],
+      [bodyW * 0.49, whZBack],
+    ];
+    for (let i = 0; i < wheelCoords.length; i++) {
+      const [wx, wz] = wheelCoords[i];
+      const wp = new TransformNode(`${carId}_wh_${i}`, this.scene);
+      wp.position.set(wx, whR, wz);
+      wp.parent = carRoot;
+      const tire = MeshBuilder.CreateCylinder(
+        `${carId}_tr_${i}`,
+        { diameter: whR * 2, height: 0.26, tessellation: 12 },
+        this.scene
+      );
+      tire.rotation.z = Math.PI / 2;
+      tire.material = tireMat;
+      tire.parent = wp;
+      const rim = MeshBuilder.CreateCylinder(
+        `${carId}_rm_${i}`,
+        { diameter: whR * 1.15, height: 0.28, tessellation: 8 },
+        this.scene
+      );
+      rim.rotation.z = Math.PI / 2;
+      rim.material = rimMat;
+      rim.parent = wp;
+      wheels.push(wp);
+    }
+
+    return {
+      id: carId,
+      model,
+      unitNumber,
+      parked,
+      officerNpcId,
+      root: carRoot,
+      wheels,
+      driverHeadPivot,
+      steeringWheel,
+      beaconLeftMat,
+      beaconRightMat,
+      haloLeftMat,
+      haloRightMat,
+      wallWashLeftMat,
+      wallWashRightMat,
+      groundGlowMesh,
+      groundGlowMat,
+      headLightMat,
+      tailLightMat,
+      waypoints,
+      wpIdx: startIdx % waypoints.length,
+      x: startWp.x,
+      y: ROAD_SURFACE_Y,
+      z: startWp.z,
+      yaw: initYaw,
+      speed: 0,
+      baseSpeed: parked ? 0 : 4.1,
+      wheelRot: 0,
+      flashPhase: Math.random() * Math.PI * 2,
+      flashLeftOn: false,
+      flashRightOn: false,
+      flashIntensity: 0,
+      active: true,
+      stoppingForPlayer: false,
+    };
+  }
+
+  private drawBubble(ent: PedestrianEntity, text: string, accentHex: string): void {
+    const ctx = ent.bubbleTex.getContext() as CanvasRenderingContext2D;
+    ctx.clearRect(0, 0, 320, 76);
+
+    // Dark Watch Dogs 2 translucent card
+    ctx.fillStyle = 'rgba(10, 15, 28, 0.88)';
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(6, 4, 308, 60, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    // Pointer triangle
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.moveTo(150, 64);
+    ctx.lineTo(170, 64);
+    ctx.lineTo(160, 74);
+    ctx.closePath();
+    ctx.fill();
+
+    // Name header
+    ctx.fillStyle = accentHex;
+    ctx.font = 'bold 14px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(ent.profile.name, 18, 12);
+
+    // Text line (clamped neatly)
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '15px sans-serif';
+    const trimmed = text.length > 34 ? `${text.slice(0, 33)}…` : text;
+    ctx.fillText(trimmed, 18, 34);
+
+    ent.bubbleTex.update();
+    ent.bubbleText = text;
+  }
+
+  private showBubble(ent: PedestrianEntity, text: string, duration = 4.2): void {
+    this.drawBubble(ent, text, ent.profile.badgeColor);
+    ent.bubbleTimer = duration;
+    ent.bubbleShown = true;
+    ent.bubbleMesh.setEnabled(true);
+  }
+
+  public setTimeOfDay(isNight: boolean, isSunset: boolean): void {
+    this.isNight = isNight;
+    this.isSunset = isSunset;
+    const headCol = isNight || isSunset ? '#fef08a' : '#e2e8f0';
+    for (const car of this.policeCars) {
+      car.headLightMat.emissiveColor = Color3.FromHexString(isNight || isSunset ? '#fef08a' : '#475569');
+      car.headLightMat.diffuseColor = Color3.FromHexString(headCol);
+      car.tailLightMat.emissiveColor = Color3.FromHexString(isNight || isSunset ? '#ef4444' : '#7f1d1d');
+    }
+  }
+
+  public setGameHour(hour: number): void {
+    const h = ((Math.floor(hour) % 24) + 24) % 24;
+    this.currentHour = h;
+
+    // Schedule by time of day:
+    // Madrugada (22:00 - 05:59): very few adults, NO children, BOTH PM patrol cars cruising!
+    // Evening (18:00 - 21:59): moderate adults, max 1 child, 2 PM patrol cars
+    // Day (06:00 - 17:59): lively city with adults, elders & children, 1 PM patrol car
+    const isMadrugada = h >= 22 || h < 6;
+    const isEvening = h >= 18 && h < 22;
+
+    const maxAdults = isMadrugada ? 3 : isEvening ? 5 : 8;
+    const maxElders = isMadrugada ? 0 : isEvening ? 1 : 2;
+    const maxChildren = isMadrugada ? 0 : isEvening ? 1 : 3;
+
+    let adults = 0;
+    let elders = 0;
+    let children = 0;
+
+    for (const ent of this.pedestrians) {
+      if (ent.policeCarId || ent.stationed) continue; // handled via policeCars or stationed at Delegacia
+      let show = false;
+      if (ent.profile.ageGroup === 'adult' && adults < maxAdults) {
+        adults++;
+        show = true;
+      } else if (ent.profile.ageGroup === 'elder' && elders < maxElders) {
+        elders++;
+        show = true;
+      } else if (ent.profile.ageGroup === 'child' && children < maxChildren) {
+        children++;
+        show = true;
+      }
+      ent.visible = show;
+      ent.root.setEnabled(show);
+      if (!show && this.activeDialogNpcId === ent.id) {
+        this.activeDialogNpcId = null;
+      }
+    }
+
+    // Schedule: 1 patrolling + parked by day, 2 patrolling + parked evening, ALL 4 patrolling + parked madrugada!
+    let movingIdx = 0;
+    this.policeCars.forEach((car) => {
+      if (car.parked) {
+        car.active = true;
+      } else {
+        car.active = isMadrugada ? true : isEvening ? movingIdx < 2 : movingIdx === 0;
+        car.baseSpeed = isMadrugada ? 3.5 : 4.2;
+        movingIdx++;
+      }
+      car.root.setEnabled(car.active);
+      car.groundGlowMesh.setEnabled(car.active);
+    });
+  }
+
+  public update(dt: number, playerPos: Vector3, carPositions: { x: number; z: number }[] = []): void {
+    if (this.disposed) return;
+
+    // 1. Update PM Police Fleet (realistic triple-burst LED giroflex + lateral wall wash + zero-lag light pool!)
+    const activeByDist: { car: PoliceCarEntity; dist: number }[] = [];
+
+    for (const car of this.policeCars) {
+      if (!car.active) continue;
+
+      const cycleSpeed = car.parked ? 3.8 : this.isNight ? 5.2 : 4.6;
+      car.flashPhase += dt * cycleSpeed;
+      // Realistic Brazilian PM triple-burst alternating LED flash pattern!
+      const cyc = ((car.flashPhase % 1.0) + 1.0) % 1.0;
+      const leftWindow = cyc < 0.44;
+      const rightWindow = cyc >= 0.5 && cyc < 0.94;
+      const subPulse = leftWindow
+        ? Math.sin((cyc / 0.44) * Math.PI * 5) > 0.08
+        : rightWindow
+        ? Math.sin(((cyc - 0.5) / 0.44) * Math.PI * 5) > 0.08
+        : false;
+
+      const lHot = leftWindow && subPulse;
+      const rHot = rightWindow && subPulse;
+      car.flashLeftOn = lHot;
+      car.flashRightOn = rHot;
+
+      const dim = car.parked ? 0.52 : 1.0;
+      car.beaconLeftMat.emissiveColor.set(lHot ? 1.0 : 0.14, 0.02, 0.02);
+      car.beaconRightMat.emissiveColor.set(rHot ? 1.0 : 0.14, 0.02, 0.02);
+      car.haloLeftMat.alpha = lHot ? (this.isNight ? 0.95 : 0.62) * dim : 0.03;
+      car.haloRightMat.alpha = rHot ? (this.isNight ? 0.95 : 0.62) * dim : 0.03;
+
+      // Soft crimson wall-wash fans projecting left & right toward nearby houses & walls!
+      const washBoost = this.isNight ? 0.56 : this.isSunset ? 0.34 : 0.12;
+      car.wallWashLeftMat.alpha = lHot ? washBoost * dim : 0.0;
+      car.wallWashRightMat.alpha = rHot ? washBoost * dim : 0.0;
+
+      // Asphalt ground reflection disc painted right under & around the vehicle
+      car.groundGlowMat.alpha =
+        (lHot || rHot ? (this.isNight ? 0.88 : this.isSunset ? 0.55 : 0.25) : 0.04) * dim;
+      car.groundGlowMesh.position.x = lHot ? -1.5 : rHot ? 1.5 : 0;
+
+      const baseLight = this.isNight ? 24.0 : this.isSunset ? 12.0 : 4.5;
+      car.flashIntensity = lHot || rHot ? baseLight * dim : 0.0;
+
+      const distPlayer = Math.hypot(playerPos.x - car.x, playerPos.z - car.z);
+      activeByDist.push({ car, dist: distPlayer });
+
+      // Animate driver looking slightly left/right on patrol
+      if (car.driverHeadPivot) {
+        car.driverHeadPivot.rotation.y = Math.sin(car.flashPhase * 0.9) * 0.22;
+      }
+
+      // Parked Delegacia pickup stays parked with standby giroflex!
+      if (car.parked) {
+        car.speed = 0;
+        const officer = this.pedestrians.find((p) => p.id === car.officerNpcId);
+        if (officer) {
+          officer.x = car.x;
+          officer.y = car.y + 0.4;
+          officer.z = car.z;
+        }
+        continue;
+      }
+
+      // Sync attached officer position for proximity/dialog
+      const officer = this.pedestrians.find((p) => p.id === car.officerNpcId);
+      if (officer) {
+        officer.x = car.x;
+        officer.y = car.y + 0.4;
+        officer.z = car.z;
+      }
+
+      // Check player proximity (slow down & stop politely so player can interact or never get run over!)
+      const inDialog = this.activeDialogNpcId === car.officerNpcId;
+      let shouldStop = inDialog;
+      if (distPlayer < 4.5) {
+        const toPlayerX = (playerPos.x - car.x) / Math.max(0.01, distPlayer);
+        const toPlayerZ = (playerPos.z - car.z) / Math.max(0.01, distPlayer);
+        const forwardDot = toPlayerX * Math.sin(car.yaw) + toPlayerZ * Math.cos(car.yaw);
+        if (forwardDot > 0.3 || distPlayer < 2.9) {
+          shouldStop = true;
+        }
+      }
+
+      // Also check parked/player cars ahead to pause politely instead of clipping
+      if (!shouldStop) {
+        for (const cp of carPositions) {
+          const dc = Math.hypot(cp.x - car.x, cp.z - car.z);
+          if (dc < 5.2 && dc > 0.5) {
+            const dot = ((cp.x - car.x) / dc) * Math.sin(car.yaw) + ((cp.z - car.z) / dc) * Math.cos(car.yaw);
+            if (dot > 0.65) {
+              shouldStop = true;
+              break;
+            }
+          }
+        }
+      }
+
+      car.stoppingForPlayer = shouldStop;
+      const targetSpeed = shouldStop ? 0 : car.baseSpeed;
+      car.speed += (targetSpeed - car.speed) * Math.min(1, dt * 3.5);
+
+      // Navigate along patrol loop waypoints
+      const wp = car.waypoints[car.wpIdx];
+      const dx = wp.x - car.x;
+      const dz = wp.z - car.z;
+      const distWp = Math.hypot(dx, dz);
+      if (distWp < 2.2) {
+        car.wpIdx = (car.wpIdx + 1) % car.waypoints.length;
+      } else {
+        const desiredYaw = Math.atan2(dx, dz);
+        const turnDelta = wrapAngle(desiredYaw - car.yaw);
+        car.yaw = lerpAngle(car.yaw, desiredYaw, dt * (1.8 + car.speed * 0.25));
+        if (car.steeringWheel) {
+          car.steeringWheel.rotation.z = Math.max(-0.85, Math.min(0.85, -turnDelta * 2.2));
+        }
+      }
+
+      car.x += Math.sin(car.yaw) * car.speed * dt;
+      car.z += Math.cos(car.yaw) * car.speed * dt;
+      car.root.position.set(car.x, car.y, car.z);
+      car.root.rotation.y = car.yaw;
+
+      car.wheelRot += car.speed * dt * 2.9;
+      for (const w of car.wheels) {
+        w.rotation.x = car.wheelRot;
+      }
+    }
+
+    // Bind the 2 ZERO-LAG shared crimson PointLights to the 2 closest active PM patrol cars!
+    activeByDist.sort((a, b) => a.dist - b.dist);
+    for (let i = 0; i < this.giroPoolLights.length; i++) {
+      const pl = this.giroPoolLights[i];
+      const pick = activeByDist[i];
+      if (!pick || pick.dist > 64 || pick.car.flashIntensity <= 0.05) {
+        pl.intensity = 0;
+        continue;
+      }
+      const c = pick.car;
+      const sideOff = c.flashLeftOn ? -1.35 : c.flashRightOn ? 1.35 : 0;
+      const rx = Math.cos(c.yaw) * sideOff;
+      const rz = -Math.sin(c.yaw) * sideOff;
+      pl.position.set(c.x + rx, c.y + 2.65, c.z + rz);
+      pl.intensity = c.flashIntensity;
+    }
+
+    // 2. Update living pedestrians (autonomous free-will AI)
+    for (const ent of this.pedestrians) {
+      if (!ent.visible) continue;
+
+      if (ent.greetCooldown > 0) ent.greetCooldown -= dt;
+      ent.thoughtTimer -= dt;
+      if (ent.thoughtTimer <= 0) {
+        ent.thoughtTimer = 9 + Math.random() * 11;
+        const thoughts = NPC_PERSONALITIES[ent.profile.personality].thoughts;
+        ent.profile.thought = thoughts[Math.floor(Math.random() * thoughts.length)];
+      }
+
+      const distPlayer = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
+
+      // Hide bubble cleanly when timed out or player is far away
+      if (ent.bubbleTimer > 0) {
+        ent.bubbleTimer -= dt;
+      }
+      const wantBubble = ent.bubbleTimer > 0 && distPlayer < 13.5;
+      if (wantBubble !== ent.bubbleShown) {
+        ent.bubbleShown = wantBubble;
+        ent.bubbleMesh.setEnabled(wantBubble);
+      }
+
+      // Spontaneous greeting when player walks near (unless busy in dialog/fleeing)
+      if (
+        distPlayer < 4.4 &&
+        ent.greetCooldown <= 0 &&
+        ent.behavior !== 'dialog' &&
+        ent.behavior !== 'flee' &&
+        ent.behavior !== 'chat_npc'
+      ) {
+        ent.greetCooldown = 28 + Math.random() * 14;
+        const greet = getNpcGreeting(ent.profile, this.currentHour);
+        ent.lastSpokenText = greet;
+        this.showBubble(ent, greet, 4.0);
+        if (ent.profile.personality !== 'malhumorado') {
+          ent.behavior = 'react';
+          ent.reactionType = 'wave';
+          ent.behaviorTimer = 1.8;
+          ent.yaw = lerpAngle(ent.yaw, Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z), 0.7);
+        }
+      }
+
+      // Follow timer expiration
+      if (ent.behavior === 'follow') {
+        ent.followTimer -= dt;
+        if (ent.followTimer <= 0 || distPlayer > 24) {
+          ent.behavior = 'walk';
+          ent.behaviorTimer = 5;
+        }
+      }
+
+      let moving = false;
+      let speedMult = 1;
+
+      if (ent.behavior === 'dialog') {
+        const faceYaw = Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z);
+        ent.yaw = lerpAngle(ent.yaw, faceYaw, dt * 6);
+      } else if (ent.stationed) {
+        // Delegacia officers hold their post smoothly, turning subtly to watch the street!
+        ent.yaw = lerpAngle(ent.yaw, (ent.homeYaw ?? ent.yaw) + Math.sin(performance.now() * 0.0008 + ent.x) * 0.25, dt * 2.5);
+      } else if (ent.behavior === 'flee') {
+        ent.behaviorTimer -= dt;
+        const awayYaw = Math.atan2(ent.x - playerPos.x, ent.z - playerPos.z);
+        ent.yaw = lerpAngle(ent.yaw, awayYaw, dt * 7);
+        const nx = ent.x + Math.sin(ent.yaw) * ent.walkSpeed * 1.9 * dt;
+        const nz = ent.z + Math.cos(ent.yaw) * ent.walkSpeed * 1.9 * dt;
+        if (Math.abs(nx) < 92 && Math.abs(nz) < 92) {
+          ent.x = nx;
+          ent.z = nz;
+        }
+        moving = true;
+        speedMult = 1.85;
+        if (ent.behaviorTimer <= 0) {
+          ent.behavior = 'walk';
+          ent.behaviorTimer = 5;
+        }
+      } else if (ent.behavior === 'follow') {
+        if (distPlayer > 2.6) {
+          const toYaw = Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z);
+          ent.yaw = lerpAngle(ent.yaw, toYaw, dt * 5.5);
+          ent.x += Math.sin(ent.yaw) * ent.walkSpeed * 1.2 * dt;
+          ent.z += Math.cos(ent.yaw) * ent.walkSpeed * 1.2 * dt;
+          moving = true;
+          speedMult = 1.2;
+        }
+      } else if (ent.behavior === 'react' || ent.behavior === 'idle_look' || ent.behavior === 'chat_npc') {
+        ent.behaviorTimer -= dt;
+        if (ent.behavior === 'chat_npc' && ent.chatPartnerId) {
+          const partner = this.pedestrians.find((p) => p.id === ent.chatPartnerId);
+          if (partner && partner.visible) {
+            ent.yaw = lerpAngle(ent.yaw, Math.atan2(partner.x - ent.x, partner.z - ent.z), dt * 4);
+          }
+        }
+        if (ent.behaviorTimer <= 0) {
+          ent.behavior = 'walk';
+          ent.reactionType = 'none';
+          ent.chatPartnerId = null;
+          ent.behaviorTimer = 4 + Math.random() * 8;
+        }
+      } else {
+        // Walk autonomously along real sidewalk graph!
+        ent.behaviorTimer -= dt;
+        const target = this.sidewalkMap.get(ent.targetCellKey);
+        if (!target) {
+          ent.targetCellKey = this.pickSpawnCellKey();
+        } else {
+          const tx = target.x + 0.5;
+          const tz = target.z + 0.5;
+          const dx = tx - ent.x;
+          const dz = tz - ent.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 0.22) {
+            ent.prevCellKey = ent.cellKey;
+            ent.cellKey = ent.targetCellKey;
+            ent.targetCellKey = this.getNextCellKey(ent.cellKey, ent.prevCellKey);
+            // Random idle pause or think moment
+            if (Math.random() < 0.14) {
+              ent.behavior = 'idle_look';
+              ent.behaviorTimer = 2.0 + Math.random() * 3.5;
+            }
+          } else {
+            const desiredYaw = Math.atan2(dx, dz);
+            ent.yaw = lerpAngle(ent.yaw, desiredYaw, dt * 6.5);
+            const step = Math.min(dist, ent.walkSpeed * dt);
+            ent.x += Math.sin(ent.yaw) * step;
+            ent.z += Math.cos(ent.yaw) * step;
+            moving = true;
+          }
+        }
+
+        // Occasional spontaneous NPC-to-NPC conversation when passing near another pedestrian!
+        if (ent.behaviorTimer <= 0) {
+          ent.behaviorTimer = 5 + Math.random() * 8;
+          for (const other of this.pedestrians) {
+            if (other.id === ent.id || !other.visible || other.behavior !== 'walk') continue;
+            if (Math.hypot(other.x - ent.x, other.z - ent.z) < 2.8) {
+              ent.behavior = 'chat_npc';
+              other.behavior = 'chat_npc';
+              ent.chatPartnerId = other.id;
+              other.chatPartnerId = ent.id;
+              ent.behaviorTimer = 4.2;
+              other.behaviorTimer = 4.2;
+              if (distPlayer < 12) {
+                const line = NPC_PERSONALITIES[ent.profile.personality].chatLines[0];
+                this.showBubble(ent, line, 3.6);
+              }
+              break;
+            }
+          }
+        }
+      }
+
+      // Apply transform + limb animations
+      let yOffset = 0;
+      if (moving) {
+        ent.walkPhase += dt * (ent.profile.ageGroup === 'child' ? 11.5 : 7.8) * speedMult;
+        const swing = Math.sin(ent.walkPhase) * 0.55;
+        ent.legL.rotation.x = swing;
+        ent.legR.rotation.x = -swing;
+        ent.armL.rotation.x = -swing * 0.72;
+        ent.armR.rotation.x = swing * 0.72;
+        ent.armR.rotation.z = 0;
+        ent.armL.rotation.z = 0;
+        if (ent.profile.ageGroup === 'child') {
+          yOffset = Math.abs(Math.sin(ent.walkPhase)) * 0.06;
+        }
+      } else {
+        // Return limbs smoothly to rest or expressive reaction pose
+        ent.legL.rotation.x *= 0.85;
+        ent.legR.rotation.x *= 0.85;
+        ent.armL.rotation.x *= 0.85;
+        ent.armR.rotation.x *= 0.85;
+        ent.armL.rotation.z *= 0.85;
+        ent.armR.rotation.z *= 0.85;
+
+        const rType = ent.behavior === 'dialog' ? ent.lastReaction : ent.reactionType;
+        const t = performance.now() * 0.006;
+        if (rType === 'wave') {
+          ent.armR.rotation.x = -2.4;
+          ent.armR.rotation.z = Math.sin(t * 2.2) * 0.35 + 0.2;
+        } else if (rType === 'happy_jump') {
+          yOffset = Math.abs(Math.sin(t * 1.9)) * 0.26;
+          ent.armL.rotation.x = -2.6;
+          ent.armR.rotation.x = -2.6;
+        } else if (rType === 'pose') {
+          ent.armR.rotation.x = -1.6;
+          ent.armR.rotation.z = 0.6;
+          ent.armL.rotation.z = -0.35;
+        } else if (rType === 'angry') {
+          ent.headPivot.rotation.y = Math.sin(t * 2.5) * 0.22;
+          ent.armL.rotation.x = -0.7;
+          ent.armR.rotation.x = -0.7;
+        } else if (ent.behavior === 'idle_look' || rType === 'think') {
+          ent.headPivot.rotation.y = Math.sin(t * 0.6) * 0.38;
+        } else {
+          ent.headPivot.rotation.y *= 0.88;
+        }
+      }
+
+      ent.root.position.set(ent.x, ent.y + yOffset, ent.z);
+      ent.root.rotation.y = ent.yaw;
+    }
+  }
+
+  public findNearestInteractable(
+    px: number,
+    py: number,
+    pz: number,
+    maxDist = 4.2
+  ): NearbyNpcInfo | null {
+    let best: NearbyNpcInfo | null = null;
+    let bestDist = maxDist;
+
+    for (const ent of this.pedestrians) {
+      if (ent.policeCarId) {
+        const car = this.policeCars.find((c) => c.id === ent.policeCarId);
+        if (!car || !car.active) continue;
+        const d = Math.hypot(car.x - px, car.z - pz);
+        if (d < Math.max(bestDist, 4.6) && Math.abs(car.y - py) < 4.0) {
+          if (d < bestDist + 0.5 && (!best || d < best.dist)) {
+            bestDist = d;
+            best = {
+              id: ent.id,
+              name: ent.profile.name,
+              ageGroup: ent.profile.ageGroup,
+              personalityLabel: ent.profile.personalityLabel,
+              badgeColor: ent.profile.badgeColor,
+              isPoliceCar: true,
+              dist: d,
+            };
+          }
+        }
+        continue;
+      }
+
+      if (!ent.visible) continue;
+      const d = Math.hypot(ent.x - px, ent.z - pz);
+      if (d < bestDist && Math.abs(ent.y - py) < 3.0) {
+        bestDist = d;
+        best = {
+          id: ent.id,
+          name: ent.profile.name,
+          ageGroup: ent.profile.ageGroup,
+          personalityLabel: ent.profile.personalityLabel,
+          badgeColor: ent.profile.badgeColor,
+          isPoliceCar: false,
+          dist: d,
+        };
+      }
+    }
+
+    return best;
+  }
+
+  private buildSnapshot(ent: PedestrianEntity): NpcDialogSnapshot {
+    return {
+      npcId: ent.id,
+      profile: { ...ent.profile },
+      spokenText: ent.lastSpokenText,
+      actionOptions: getNpcActions(ent.profile),
+      replyOptions: ent.lastReplies,
+      lastReaction: ent.lastReaction,
+    };
+  }
+
+  public openDialog(npcId: string): NpcDialogSnapshot | null {
+    const ent = this.pedestrians.find((p) => p.id === npcId);
+    if (!ent) return null;
+    this.activeDialogNpcId = npcId;
+    if (!ent.policeCarId) {
+      ent.behavior = 'dialog';
+    }
+    const greeting = getNpcGreeting(ent.profile, this.currentHour);
+    ent.lastSpokenText = greeting;
+    ent.lastReaction = ent.profile.personality === 'malhumorado' ? 'none' : 'wave';
+    ent.lastReplies = buildRepliesForContext(
+      ent.profile,
+      ent.profile.personality === 'malhumorado' ? 'tense' : 'friendly'
+    );
+    if (!ent.policeCarId) {
+      this.showBubble(ent, greeting, 5.5);
+    }
+    return this.buildSnapshot(ent);
+  }
+
+  public performAction(npcId: string, actionId: NpcActionId): NpcDialogSnapshot | null {
+    const ent = this.pedestrians.find((p) => p.id === npcId);
+    if (!ent) return null;
+    const res = runNpcAction(ent.profile, actionId);
+    ent.profile.mood = Math.max(0, Math.min(100, ent.profile.mood + res.moodDelta));
+    ent.lastSpokenText = res.text;
+    ent.lastReplies = res.replies;
+    ent.lastReaction = res.reaction;
+    ent.reactionType = res.reaction;
+    if (!ent.policeCarId) {
+      this.showBubble(ent, res.text, 5.0);
+      if (res.reaction === 'flee') {
+        ent.behavior = 'flee';
+        ent.behaviorTimer = 6.5;
+        this.activeDialogNpcId = null;
+      } else if (res.reaction === 'follow') {
+        ent.behavior = 'follow';
+        ent.followTimer = 20;
+      }
+    }
+    return this.buildSnapshot(ent);
+  }
+
+  public sendReply(npcId: string, replyId: string): NpcDialogSnapshot | null {
+    const ent = this.pedestrians.find((p) => p.id === npcId);
+    if (!ent) return null;
+    const chosen = ent.lastReplies.find((r) => r.id === replyId);
+    if (!chosen) return this.buildSnapshot(ent);
+    ent.profile.mood = Math.max(0, Math.min(100, ent.profile.mood + chosen.moodDelta));
+    ent.lastSpokenText = chosen.npcAnswer;
+    ent.lastReaction = chosen.reaction;
+    ent.reactionType = chosen.reaction;
+    if (!ent.policeCarId) {
+      this.showBubble(ent, chosen.npcAnswer, 5.0);
+      if (chosen.reaction === 'flee') {
+        ent.behavior = 'flee';
+        ent.behaviorTimer = 7.0;
+        this.activeDialogNpcId = null;
+      } else if (chosen.reaction === 'follow') {
+        ent.behavior = 'follow';
+        ent.followTimer = 22;
+      }
+    }
+    ent.lastReplies = buildRepliesForContext(
+      ent.profile,
+      chosen.moodDelta < 0 ? 'tense' : chosen.tone === 'funny' ? 'funny' : 'chat'
+    );
+    return this.buildSnapshot(ent);
+  }
+
+  public closeDialog(npcId: string): void {
+    if (this.activeDialogNpcId === npcId) {
+      this.activeDialogNpcId = null;
+    }
+    const ent = this.pedestrians.find((p) => p.id === npcId);
+    if (ent && ent.behavior === 'dialog') {
+      ent.behavior = 'walk';
+      ent.reactionType = 'none';
+      ent.behaviorTimer = 4;
+    }
+  }
+
+  public getDialogSnapshot(npcId: string): NpcDialogSnapshot | null {
+    const ent = this.pedestrians.find((p) => p.id === npcId);
+    if (!ent) return null;
+    return this.buildSnapshot(ent);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    for (const ent of this.pedestrians) {
+      ent.ownTextures.forEach((t) => t.dispose());
+      ent.ownMaterials.forEach((m) => m.dispose());
+      ent.bubbleTex.dispose();
+      ent.bubbleMat.dispose();
+      ent.root.dispose();
+    }
+    this.pedestrians = [];
+    this.giroPoolLights.forEach((l) => l.dispose());
+    this.giroPoolLights = [];
+    for (const car of this.policeCars) {
+      car.beaconLeftMat.dispose();
+      car.beaconRightMat.dispose();
+      car.haloLeftMat.dispose();
+      car.haloRightMat.dispose();
+      car.wallWashLeftMat.dispose();
+      car.wallWashRightMat.dispose();
+      car.groundGlowMat.dispose();
+      car.headLightMat.dispose();
+      car.tailLightMat.dispose();
+      car.root.dispose();
+    }
+    this.policeCars = [];
+    this.faceMatCache.forEach((m) => m.dispose());
+    this.faceTexCache.forEach((t) => t.dispose());
+    this.faceMatCache.clear();
+    this.faceTexCache.clear();
+    this.root.dispose();
+  }
+}

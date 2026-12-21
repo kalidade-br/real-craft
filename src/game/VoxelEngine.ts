@@ -107,6 +107,8 @@ import {
   VehicleSeatIndex,
 } from './vehicles3D';
 import type { LocalPlayerMotion, RemotePlayerState } from './multiplayerTypes';
+import { NearbyNpcInfo, NpcCity3D } from './npcCity3D';
+import type { NpcActionId, NpcDialogSnapshot } from './npcCatalog';
 
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type ControlMode = 'mobile' | 'pc';
@@ -176,6 +178,8 @@ export interface EngineCallbacks {
   onNearbyVehicleChange?: (nearby: NearbyVehicleInfo | null) => void;
   onVehicleStateEmit?: (state: VehicleNetState) => void;
   onNearbyCommerceChange?: (anchor: CommerceAnchor | null) => void;
+  onNearbyNpcChange?: (npc: NearbyNpcInfo | null) => void;
+  onNpcDialogChange?: (dialog: NpcDialogSnapshot | null) => void;
   onLoadProgress?: (progress: number, label: string) => void;
 }
 
@@ -313,6 +317,10 @@ export class VoxelEngine {
   private powerGrid3D: PowerGrid3D;
   private cityInteriors3D: CityInteriors3D;
   private vehicles3D: Vehicles3D;
+  private npcCity3D: NpcCity3D;
+  private npcNearbyThrottle = 0;
+  private lastNearbyNpcKey = '';
+  private activeNpcDialogId: string | null = null;
   private activeVehicle: { carId: string; seat: VehicleSeatIndex } | null = null;
   private vehicleSelfId = 'local';
   private vehicleNetThrottle = 0;
@@ -399,6 +407,7 @@ export class VoxelEngine {
   private onContextLostBound: (e: Event) => void;
   private onContextRestoredBound: () => void;
   private onBeforeUnloadBound: () => void;
+  private onBlurBound: () => void;
 
   private static createResilientEngine(canvas: HTMLCanvasElement): Engine {
     const attempts: Array<{ antialias: boolean; options: ConstructorParameters<typeof Engine>[2] }> = [
@@ -481,7 +490,7 @@ export class VoxelEngine {
     this.opaqueMat.diffuseTexture = atlasTex;
     this.opaqueMat.specularColor = new Color3(0.03, 0.03, 0.03);
     this.opaqueMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
-    const maxLights = this.isMobileGpu ? 5 : 7;
+    const maxLights = this.isMobileGpu ? 7 : 10;
     this.opaqueMat.ambientColor = new Color3(0.55, 0.55, 0.55);
     this.opaqueMat.maxSimultaneousLights = maxLights;
     this.opaqueMat.backFaceCulling = true;
@@ -722,6 +731,13 @@ export class VoxelEngine {
     this.vehicles3D.setWorldColliderQuery((bx, by, bz) =>
       this.world.getBlockColliders(bx, by, bz)
     );
+    this.vehicles3D.setBoxColliderQuery((minX, minY, minZ, maxX, maxY, maxZ) =>
+      this.furnitureManager.getCollidersInBox(minX, minY, minZ, maxX, maxY, maxZ)
+    );
+    this.vehicles3D.setOnImpactCallback((intensity, kind) => {
+      soundManager.playCarBump(intensity, kind);
+    });
+    this.npcCity3D = new NpcCity3D(this.scene);
 
     this.applyGraphicsSettings(this.graphicsSettings);
     this.setTimeOfDay('day');
@@ -749,6 +765,14 @@ export class VoxelEngine {
       this.persistPlayerNow();
       this.world.saveToStorage();
     };
+    this.onBlurBound = () => {
+      this.keys.clear();
+      this.virtualFwd = 0;
+      this.virtualStrafe = 0;
+      this.virtualJump = false;
+      this.virtualDescend = false;
+      this.resetTouchHold();
+    };
 
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('keydown', this.onKeyDownBound);
@@ -765,6 +789,7 @@ export class VoxelEngine {
     this.canvas.addEventListener('webglcontextlost', this.onContextLostBound);
     this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound);
     window.addEventListener('beforeunload', this.onBeforeUnloadBound);
+    window.addEventListener('blur', this.onBlurBound);
 
     this.engine.runRenderLoop(() => {
       if (this.disposed) return;
@@ -1043,13 +1068,13 @@ export class VoxelEngine {
         document.exitPointerLock();
       }
     }
-    this.handMesh.setEnabled(this.started && !open && this.heldFurnitureId === null);
+    this.handMesh.setEnabled(this.started && !open && !this.activeVehicle && this.heldFurnitureId === null);
   }
 
   public enterGame(): void {
     this.started = true;
     this.modalOpen = false;
-    this.handMesh.setEnabled(this.heldFurnitureId === null);
+    this.handMesh.setEnabled(!this.activeVehicle && this.heldFurnitureId === null);
     if (this.controlMode === 'pc') {
       this.requestLock();
     }
@@ -1060,6 +1085,7 @@ export class VoxelEngine {
     if (mode === 'mobile' && document.pointerLockElement === this.canvas) {
       document.exitPointerLock();
     }
+    this.keys.clear();
     this.virtualFwd = 0;
     this.virtualStrafe = 0;
     this.virtualJump = false;
@@ -1112,13 +1138,13 @@ export class VoxelEngine {
   }
 
   public triggerBreak(): void {
-    if (!this.started || this.modalOpen || this.lastTarget.kind === 'none') return;
+    if (!this.started || this.modalOpen || this.activeVehicle || this.lastTarget.kind === 'none') return;
     this.swingSeq++;
     this.breakTarget(this.lastTarget);
   }
 
   public triggerPlace(): void {
-    if (!this.started || this.modalOpen || this.lastTarget.kind === 'none') return;
+    if (!this.started || this.modalOpen || this.activeVehicle || this.lastTarget.kind === 'none') return;
     this.swingSeq++;
     this.handleContextUseOrPlace(this.lastTarget, false);
   }
@@ -1201,6 +1227,7 @@ export class VoxelEngine {
     this.furnitureManager?.setTimeOfDayLighting(tod);
     this.powerGrid3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.vehicles3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
+    this.npcCity3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.syncLampLights(false);
     this.updateSunPosition();
   }
@@ -1647,6 +1674,12 @@ export class VoxelEngine {
   public clearRemotePlayers(): void {
     this.remotePlayersTarget = [];
     this.remotePlayersManager.clear();
+    this.vehicles3D.clearRemoteSeats(this.vehicleSelfId);
+    if (this.activeVehicle) {
+      this.callbacks.onVehicleHudChange?.(
+        this.vehicles3D.getHudInfo(this.activeVehicle.carId, this.activeVehicle.seat)
+      );
+    }
   }
 
   public setSpeakingPlayers(ids: Set<string>): void {
@@ -1682,15 +1715,32 @@ export class VoxelEngine {
   }
 
   public setVehicleSelfPlayerId(id: string): void {
-    this.vehicleSelfId = id || 'local';
+    const nextId = id || 'local';
+    if (nextId !== this.vehicleSelfId) {
+      this.vehicles3D.rebindOccupantId(this.vehicleSelfId, nextId);
+      this.vehicleSelfId = nextId;
+    }
+  }
+
+  public removePlayerFromVehicles(playerId: string): void {
+    const affected = this.vehicles3D.removePlayerFromAllCars(playerId);
+    if (this.activeVehicle && affected.includes(this.activeVehicle.carId)) {
+      this.callbacks.onVehicleHudChange?.(
+        this.vehicles3D.getHudInfo(this.activeVehicle.carId, this.activeVehicle.seat)
+      );
+    }
+    this.lastNearbyVehicleKey = '';
+    this.vehicleNearbyThrottle = 0.2;
   }
 
   public applyRemoteVehicleState(state: VehicleNetState): void {
-    this.vehicles3D.applyRemoteState(state, this.vehicleSelfId);
+    this.vehicles3D.applyRemoteState(state, this.vehicleSelfId, this.activeVehicle);
     if (this.activeVehicle && this.activeVehicle.carId === state.id) {
       const hud = this.vehicles3D.getHudInfo(this.activeVehicle.carId, this.activeVehicle.seat);
       this.callbacks.onVehicleHudChange?.(hud);
     }
+    this.lastNearbyVehicleKey = '';
+    this.vehicleNearbyThrottle = 0.2;
   }
 
   public enterNearestCar(): boolean {
@@ -1703,7 +1753,7 @@ export class VoxelEngine {
     this.clearSeatState();
     this.closeTvRemote();
     const occupantId = this.vehicleSelfId || 'local';
-    const seat = this.vehicles3D.enterCar(nearby.carId, occupantId);
+    const seat = this.vehicles3D.enterCar(nearby.carId, occupantId, 0);
     if (seat === null) {
       this.callbacks.onToast?.('Esse carro já está lotado (3/3)');
       return false;
@@ -1717,6 +1767,11 @@ export class VoxelEngine {
     this.handMesh.setEnabled(false);
     this.targetBox.setEnabled(false);
     this.crackBox.setEnabled(false);
+    this.lastTarget = { kind: 'none' };
+    if (this.lastTargetName !== null) {
+      this.lastTargetName = null;
+      this.callbacks.onTargetChange?.(null);
+    }
     this.furnitureManager.hideGhost();
     this.lastNearbyVehicleKey = '';
     this.callbacks.onNearbyVehicleChange?.(null);
@@ -1751,8 +1806,9 @@ export class VoxelEngine {
     if (!this.activeVehicle) return;
     const { carId, seat } = this.activeVehicle;
     const occupantId = this.vehicleSelfId || 'local';
-    this.vehicles3D.leaveCar(occupantId);
+    this.vehicles3D.forceLeaveCar(carId, seat, occupantId);
     this.activeVehicle = null;
+    this.keys.delete('Space');
 
     // Pick a collision-free side next to the car door
     const exitPos = this.vehicles3D.getCarExitPosition(carId, seat);
@@ -1772,6 +1828,15 @@ export class VoxelEngine {
             }
           }
         }
+        const furnBoxes = this.furnitureManager.getCollidersInBox(
+          p.x - 0.22,
+          p.y + 0.42,
+          p.z - 0.22,
+          p.x + 0.22,
+          p.y + 1.65,
+          p.z + 0.22
+        );
+        if (furnBoxes.length > 0) return false;
         return true;
       };
       if (trySafe(exitPos)) {
@@ -1786,6 +1851,8 @@ export class VoxelEngine {
     this.onGround = true;
     this.camera.fov = BASE_FOV;
     this.handMesh.setEnabled(this.started && !this.modalOpen && this.heldFurnitureId === null);
+    this.lastNearbyVehicleKey = '';
+    this.vehicleNearbyThrottle = 0.2;
     this.callbacks.onVehicleHudChange?.(null);
     const net = this.vehicles3D.getVehicleNetState(carId);
     if (net) this.callbacks.onVehicleStateEmit?.(net);
@@ -1838,6 +1905,11 @@ export class VoxelEngine {
   }
 
   public importMapBackupSnapshot(worldData: WorldSaveData, furnitureData: FurnitureSaveData): void {
+    this.activeVehicle = null;
+    this.lastNearbyVehicleKey = '';
+    this.vehicles3D.resetAll();
+    this.callbacks.onVehicleHudChange?.(null);
+    this.callbacks.onNearbyVehicleChange?.(null);
     this.clearSeatState();
     this.closeTvRemote();
     this.clearActiveTnts();
@@ -1887,7 +1959,7 @@ export class VoxelEngine {
       this.callbacks.onHotbarSlotChange?.(slot);
     }
 
-    if (e.code === 'KeyV') {
+    if (e.code === 'KeyV' && !this.activeVehicle) {
       this.toggleFlyMode();
     }
 
@@ -1905,15 +1977,37 @@ export class VoxelEngine {
         this.cycleCarSeat();
         return;
       }
+      return;
     }
 
     // Trackpad-friendly break / interact-or-place / pick keys
     if (this.pointerLocked || this.controlMode === 'mobile') {
-      if (e.code === 'KeyE' || e.code === 'KeyF') {
+      if (e.code === 'KeyF') {
+        const nearCar = this.vehicles3D.findNearestCar(this.pos.x, this.pos.y, this.pos.z);
+        if (nearCar && nearCar.freeSeat !== null) {
+          this.enterNearestCar();
+          return;
+        }
         if (this.lastTarget.kind !== 'none') {
           this.handleContextUseOrPlace(this.lastTarget, e.shiftKey);
-        } else if (this.vehicles3D.findNearestCar(this.pos.x, this.pos.y, this.pos.z)?.freeSeat !== null) {
+        }
+      } else if (e.code === 'KeyE') {
+        const nearCar = this.vehicles3D.findNearestCar(this.pos.x, this.pos.y, this.pos.z);
+        const targetingInteractiveFurniture = this.lastTarget.kind === 'furniture';
+        const targetingDoor =
+          this.lastTarget.kind === 'voxel' &&
+          BLOCKS[this.lastTarget.voxel.blockId]?.interactive === 'door';
+        if (nearCar && nearCar.freeSeat !== null && !targetingInteractiveFurniture && !targetingDoor) {
           this.enterNearestCar();
+          return;
+        }
+        const nearNpc = this.npcCity3D.findNearestInteractable(this.pos.x, this.pos.y, this.pos.z);
+        if (nearNpc && !targetingInteractiveFurniture && !targetingDoor) {
+          this.interactNearestNpc();
+          return;
+        }
+        if (this.lastTarget.kind !== 'none') {
+          this.handleContextUseOrPlace(this.lastTarget, e.shiftKey);
         }
       } else if (e.code === 'KeyX' && this.lastTarget.kind !== 'none') {
         this.breakTarget(this.lastTarget);
@@ -1947,6 +2041,8 @@ export class VoxelEngine {
       }
       return;
     }
+
+    if (this.activeVehicle) return;
 
     if (e.button === 0 && this.lastTarget.kind !== 'none') {
       this.breakTarget(this.lastTarget);
@@ -2085,7 +2181,7 @@ export class VoxelEngine {
         elapsedMs < 260 &&
         movedPx <= 8;
 
-      if (isCleanQuickTap) {
+      if (isCleanQuickTap && !this.activeVehicle) {
         const hit = this.raycastFromScreen(e.clientX, e.clientY, 6.5);
         if (hit.kind !== 'none') {
           this.handleContextUseOrPlace(hit, false);
@@ -2097,7 +2193,7 @@ export class VoxelEngine {
   }
 
   private handleWheel(e: WheelEvent): void {
-    if (!this.started || this.modalOpen) return;
+    if (!this.started || this.modalOpen || this.activeVehicle) return;
     if (this.controlMode === 'pc' && !this.pointerLocked) return;
     const dir = e.deltaY > 0 ? 1 : -1;
     const nextSlot = (this.activeSlot + dir + 9) % 9;
@@ -5344,6 +5440,7 @@ export class VoxelEngine {
     const canAcceptInput =
       this.pointerLocked ||
       this.gpActive ||
+      (this.activeVehicle !== null && !this.modalOpen) ||
       (this.controlMode === 'mobile' && !this.modalOpen);
 
     // Movement input (Keyboard + Mobile Virtual D-Pad + USB Gamepad)
@@ -5437,6 +5534,18 @@ export class VoxelEngine {
       if (key !== this.lastNearbyVehicleKey) {
         this.lastNearbyVehicleKey = key;
         this.callbacks.onNearbyVehicleChange?.(nearby);
+      }
+    }
+
+    // On-foot nearby living pedestrian / PM patrol car detection
+    this.npcNearbyThrottle += dt;
+    if (this.npcNearbyThrottle >= 0.14) {
+      this.npcNearbyThrottle = 0;
+      const nearbyNpc = this.npcCity3D.findNearestInteractable(this.pos.x, this.pos.y, this.pos.z);
+      const nKey = nearbyNpc ? `${nearbyNpc.id}:${nearbyNpc.isPoliceCar ? 'pm' : 'ped'}` : '';
+      if (nKey !== this.lastNearbyNpcKey) {
+        this.lastNearbyNpcKey = nKey;
+        this.callbacks.onNearbyNpcChange?.(nearbyNpc);
       }
     }
 
@@ -5871,6 +5980,11 @@ export class VoxelEngine {
 
     this.updatePlayer(dt);
     this.vehicles3D.update(dt, this.activeVehicle?.seat === 0 ? this.activeVehicle.carId : null);
+    const bumpedCarIds = this.vehicles3D.consumeNetDirtyCarIds();
+    for (const bumpedId of bumpedCarIds) {
+      const bumpedNet = this.vehicles3D.getVehicleNetState(bumpedId);
+      if (bumpedNet) this.callbacks.onVehicleStateEmit?.(bumpedNet);
+    }
     if (this.pendingBassShakeAmp > 0.0002) {
       this.camera.position.x += (Math.random() - 0.5) * this.pendingBassShakeAmp;
       this.camera.position.y += (Math.random() - 0.5) * this.pendingBassShakeAmp;
@@ -5880,6 +5994,7 @@ export class VoxelEngine {
     this.grassMat.setVector3('cameraPos', this.camera.position);
 
     this.cityInteriors3D.update(dt);
+    this.npcCity3D.update(dt, this.pos, this.vehicles3D.getCarWorldPositions());
     const nearbyCommerce = this.cityInteriors3D.findNearestInteractive(
       this.pos.x,
       this.pos.y,
@@ -5915,6 +6030,7 @@ export class VoxelEngine {
     this.canvas.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
     window.removeEventListener('beforeunload', this.onBeforeUnloadBound);
+    window.removeEventListener('blur', this.onBlurBound);
 
     if (document.pointerLockElement === this.canvas) {
       document.exitPointerLock();
@@ -5932,8 +6048,68 @@ export class VoxelEngine {
     this.powerGrid3D.dispose();
     this.cityInteriors3D.dispose();
     this.vehicles3D.dispose();
+    this.npcCity3D.dispose();
     this.world.dispose();
     this.scene.dispose();
     this.engine.dispose();
+  }
+
+  public setGameHour(hour: number): void {
+    this.npcCity3D?.setGameHour(hour);
+  }
+
+  public interactNearestNpc(): boolean {
+    if (this.activeVehicle) return false;
+    const nearby = this.npcCity3D.findNearestInteractable(this.pos.x, this.pos.y, this.pos.z);
+    if (!nearby) return false;
+    const snap = this.npcCity3D.openDialog(nearby.id);
+    if (!snap) return false;
+    this.activeNpcDialogId = nearby.id;
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+    }
+    this.callbacks.onNpcDialogChange?.(snap);
+    return true;
+  }
+
+  public performNpcAction(npcId: string, actionId: NpcActionId): void {
+    const snap = this.npcCity3D.performAction(npcId, actionId);
+    if (!snap) {
+      this.closeNpcDialog();
+      return;
+    }
+    if (snap.lastReaction === 'flee') {
+      this.activeNpcDialogId = null;
+      this.callbacks.onToast?.(`${snap.profile.name} saiu correndo!`);
+      this.callbacks.onNpcDialogChange?.(null);
+      return;
+    }
+    this.callbacks.onNpcDialogChange?.(snap);
+  }
+
+  public sendNpcReply(npcId: string, replyId: string): void {
+    const snap = this.npcCity3D.sendReply(npcId, replyId);
+    if (!snap) {
+      this.closeNpcDialog();
+      return;
+    }
+    if (snap.lastReaction === 'flee') {
+      this.activeNpcDialogId = null;
+      this.callbacks.onToast?.(`${snap.profile.name} ficou bravo(a) e foi embora!`);
+      this.callbacks.onNpcDialogChange?.(null);
+      return;
+    }
+    if (snap.lastReaction === 'follow') {
+      this.callbacks.onToast?.(`${snap.profile.name} está te acompanhando!`);
+    }
+    this.callbacks.onNpcDialogChange?.(snap);
+  }
+
+  public closeNpcDialog(): void {
+    if (this.activeNpcDialogId) {
+      this.npcCity3D.closeDialog(this.activeNpcDialogId);
+      this.activeNpcDialogId = null;
+    }
+    this.callbacks.onNpcDialogChange?.(null);
   }
 }

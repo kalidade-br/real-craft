@@ -1467,8 +1467,77 @@ function buildTownBlueprint(): TownBlueprint {
   // =========================================================================
   // 4. TODAS AS DEMAIS QUADRAS RESIDENCIAIS (Casas 100% únicas, coloridas e c/ jardins!)
   // =========================================================================
-  // East side of Rua das Acácias (between Acácias & Av. Horizonte Central / Praça)
-  fillHouseRowZ(-1, 16, -13, 13, 'W');
+  // --- DELEGACIA DE POLÍCIA • 7º BPM — NOVA SERRA (x: -1..16, z: -13..13, frente p/ Rua das Acácias!) ---
+  fillFloorCarpet(-1, -13, 16, 13, BlockId.ASPHALT);
+  fill(6, 5, -12, 15, 5, 6, BlockId.WHITE_CERAMIC);
+  clearBox(6, 6, -12, 15, 10, 6);
+  // Crisp white plastered walls w/ dark-charcoal base & bold red PM stripe (matches white pickup livery!)
+  for (let x = 6; x <= 15; x++) {
+    for (let z = -12; z <= 6; z++) {
+      if (x !== 6 && x !== 15 && z !== -12 && z !== 6) continue;
+      const wm = rectWallMeta(x, z, 6, 15, -12, 6);
+      // Wide open front entrance doorway facing West onto Rua das Acácias
+      if (x === 6 && z >= -4 && z <= -1) continue;
+      // Front glass reception windows
+      if (x === 6 && ((z >= -10 && z <= -6) || (z >= 1 && z <= 4))) {
+        setBrickPainted(x, 6, z, '#111827', wm);
+        set(x, 7, z, BlockId.GLASS);
+        set(x, 8, z, BlockId.GLASS);
+        setBrickPainted(x, 9, z, '#b91c1c', wm);
+        setBrickPainted(x, 10, z, '#f8fafc', wm);
+        continue;
+      }
+      // Side South windows facing Travessa da Brisa
+      if (z === 6 && (x === 9 || x === 12)) {
+        setBrickPainted(x, 6, z, '#111827', wm);
+        set(x, 7, z, BlockId.GLASS);
+        set(x, 8, z, BlockId.GLASS);
+        setBrickPainted(x, 9, z, '#b91c1c', wm);
+        setBrickPainted(x, 10, z, '#f8fafc', wm);
+        continue;
+      }
+      for (let y = 6; y <= 10; y++) {
+        const col = y === 6 ? '#111827' : y === 9 ? '#b91c1c' : '#f8fafc';
+        setBrickPainted(x, y, z, col, wm);
+      }
+    }
+  }
+  // Thin flat roof slab + bold charcoal/red parapet roof trim
+  fill(5, 11, -13, 16, 11, 7, BlockId.STONE, THIN_SLAB);
+  for (let x = 5; x <= 16; x++) {
+    paintAllFaces(x, 11, -13, '#111827');
+    paintAllFaces(x, 11, 7, '#111827');
+  }
+  for (let z = -13; z <= 7; z++) {
+    paintAllFaces(5, 11, z, '#b91c1c');
+    paintAllFaces(16, 11, z, '#111827');
+  }
+  // Holding cell (Xadrez) inside back-north corner with real iron bars!
+  for (let x = 11; x <= 14; x++) {
+    set(x, 6, -6, BlockId.IRON_BARS);
+    set(x, 7, -6, BlockId.IRON_BARS);
+    set(x, 8, -6, BlockId.IRON_BARS);
+    set(x, 9, -6, BlockId.IRON_BARS);
+  }
+  for (let z = -11; z <= -7; z++) {
+    if (z === -8) continue; // cell doorway gap
+    set(11, 6, z, BlockId.IRON_BARS);
+    set(11, 7, z, BlockId.IRON_BARS);
+    set(11, 8, z, BlockId.IRON_BARS);
+    set(11, 9, z, BlockId.IRON_BARS);
+  }
+  // Low security perimeter wall on North & East edges of patio (parking open toward Rua das Acácias & south!)
+  for (let x = -1; x <= 5; x++) {
+    setBrickPainted(x, 6, -13, '#111827', packMeta(BlockShape.WALL_CENTER, 0));
+    set(x, 7, -13, BlockId.IRON_BARS);
+  }
+  // Bright interior station lamps + outdoor patio security lamp
+  set(9, 10, -7, BlockId.LAMP_ON);
+  set(9, 10, 1, BlockId.LAMP_ON);
+  set(13, 10, -9, BlockId.LAMP_ON);
+  set(13, 10, 1, BlockId.LAMP_ON);
+  set(5, 9, -2, BlockId.LAMP_ON);
+  set(5, 9, 4, BlockId.LAMP_ON);
   fillHouseRowZ(-1, 16, 23, 41, 'W');
   // South & North corners of Rua das Acácias (beyond Av. do Sol Poente & Rua das Bromélias)
   fillHouseRowZ(-24, -12, -87, -54, 'E');
@@ -1529,7 +1598,7 @@ function buildTownBlueprint(): TownBlueprint {
 
   // Neighborhood tropical trees framing streets, yards, and corners (strictly off roads & sidewalks!)
   const treeCoords: Array<[number, number, number, boolean]> = [
-    [-26, -30, 5, true], [-26, 36, 6, true], [14, 13, 4, false], [29, -40, 5, false],
+    [-26, -30, 5, true], [-26, 36, 6, true], [29, -40, 5, false],
     [-46, -41, 6, true], [-46, 41, 6, true], [32, -55, 6, true], [49, 55, 6, true],
     [-88, -55, 6, true], [-88, 41, 6, true], [89, 41, 5, true], [89, -41, 6, true],
     [16, -99, 5, true], [-30, 86, 6, true], [112, 86, 5, false], [-110, -86, 5, false],

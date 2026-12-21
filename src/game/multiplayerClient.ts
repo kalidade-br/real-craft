@@ -21,9 +21,11 @@ export interface MultiplayerClientCallbacks {
     clockMinutes?: number;
     clockServerMs?: number;
     sleepState?: RoomSleepState;
+    vehicles?: VehicleNetState[];
     messages: ChatMessageItem[];
   }) => void;
   onPlayersChange?: (players: RemotePlayerState[]) => void;
+  onPlayerLeave?: (playerId: string) => void;
   onWorldDelta?: (voxels: VoxelSnapshot[], furniture?: FurnitureSaveData) => void;
   onTimeChange?: (timeOfDay: 'day' | 'sunset' | 'night') => void;
   onClockSync?: (clockMinutes: number, clockServerMs: number, timeOfDay: 'day' | 'sunset' | 'night') => void;
@@ -205,6 +207,7 @@ export class MultiplayerClient {
         clockMinutes: msg.clockMinutes,
         clockServerMs: msg.clockServerMs,
         sleepState: msg.sleepState,
+        vehicles: msg.vehicles,
         messages: msg.messages,
       });
       this.callbacks.onPlayersChange?.(this.getPlayersSnapshot());
@@ -227,7 +230,10 @@ export class MultiplayerClient {
 
     if (msg.type === 'player:leave') {
       if (this.players.delete(msg.playerId)) {
+        this.callbacks.onPlayerLeave?.(msg.playerId);
         this.callbacks.onPlayersChange?.(this.getPlayersSnapshot());
+      } else {
+        this.callbacks.onPlayerLeave?.(msg.playerId);
       }
       return;
     }

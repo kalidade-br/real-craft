@@ -15,6 +15,7 @@ import {
   Gamepad2,
   LogOut,
   Maximize2,
+  MessageCircle,
   Minimize2,
   Monitor,
   Moon,
@@ -23,6 +24,7 @@ import {
   PhoneIncoming,
   PhoneOff,
   Play,
+  Shield,
   Redo2,
   RefreshCw,
   RotateCcw,
@@ -181,6 +183,9 @@ import {
   sanitizeGraphicsSettings,
 } from './game/graphicsSettings';
 import type { NearbyVehicleInfo, VehicleHudInfo } from './game/vehicles3D';
+import { NpcInteractPanel } from './components/NpcInteractPanel';
+import type { NearbyNpcInfo } from './game/npcCity3D';
+import type { NpcDialogSnapshot } from './game/npcCatalog';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
@@ -405,6 +410,8 @@ export default function App() {
   const [seatedInfo, setSeatedInfo] = useState<SeatedFurnitureInfo | null>(null);
   const [vehicleHud, setVehicleHud] = useState<VehicleHudInfo | null>(null);
   const [nearbyVehicle, setNearbyVehicle] = useState<NearbyVehicleInfo | null>(null);
+  const [nearbyNpc, setNearbyNpc] = useState<NearbyNpcInfo | null>(null);
+  const [npcDialog, setNpcDialog] = useState<NpcDialogSnapshot | null>(null);
   const [tvRemote, setTvRemote] = useState<TvRemoteInfo | null>(null);
   const [screenYt, setScreenYt] = useState<ScreenYouTubeInfo | null>(null);
   const [youtubeOpen, setYoutubeOpen] = useState(false);
@@ -1329,6 +1336,12 @@ export default function App() {
       onNearbyCommerceChange: (anchor) => {
         setNearbyCommerce(anchor);
       },
+      onNearbyNpcChange: (npc) => {
+        setNearbyNpc(npc);
+      },
+      onNpcDialogChange: (dialog) => {
+        setNpcDialog(dialog);
+      },
       });
       setWebglUnavailable(false);
     } catch (err) {
@@ -1390,12 +1403,20 @@ export default function App() {
           engine?.setTimeOfDay(info.timeOfDay);
         }
         setSleepState(info.sleepState ?? null);
+        if (Array.isArray(info.vehicles)) {
+          for (const v of info.vehicles) {
+            engine?.applyRemoteVehicleState(v);
+          }
+        }
         showActionToast(`Online em "${info.worldName}" (#${info.worldCode})`);
       },
       onPlayersChange: (players) => {
         setRemotePlayers(players);
         engine?.setRemotePlayersTarget(players);
         voiceManager?.setRemotePlayers(players);
+      },
+      onPlayerLeave: (playerId) => {
+        engine?.removePlayerFromVehicles(playerId);
       },
       onWorldDelta: (voxels, furniture) => {
         engine?.applyRemoteWorldDelta(voxels, furniture);
@@ -1496,6 +1517,7 @@ export default function App() {
       eng.setControlMode(initialPrefs.controlMode);
       eng.applyGraphicsSettings(initialPrefs.graphics ?? getDefaultGraphicsSettings());
       eng.setTimeOfDay(initialPrefs.timeOfDay);
+      eng.setGameHour(getGameCalendarState(gameClockRef.current.totalGameMinutes).hour);
       eng.setSculptShape(initialPrefs.sculptShape);
       eng.setSlabThin(initialPrefs.slabThin ?? true);
       eng.setSlabCenter(Boolean(initialPrefs.slabCenter));
@@ -1648,6 +1670,23 @@ export default function App() {
           handleCommerceInteract(nearbyCommerce);
         }
       } else if (
+        e.code === 'KeyE' &&
+        !paused &&
+        !catalogOpen &&
+        !furnitureCatalogOpen &&
+        !activeStation &&
+        !bankModalLabel &&
+        !marketModal &&
+        !shelfModal &&
+        !vehicleHud &&
+        nearbyNpc
+      ) {
+        const tag = (document.activeElement?.tagName || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+          e.preventDefault();
+          engineRef.current?.interactNearestNpc();
+        }
+      } else if (
         e.code === 'KeyH' &&
         !paused &&
         !catalogOpen &&
@@ -1689,11 +1728,24 @@ export default function App() {
     shelfModal,
     vehicleHud,
     nearbyCommerce,
+    nearbyNpc,
     handleCommerceInteract,
     paintColor,
     showActionToast,
     handleToggleHud,
   ]);
+
+  // Sync living pedestrians & PM patrol cars whenever in-game hour changes
+  useEffect(() => {
+    engineRef.current?.setGameHour(calendarState.hour);
+  }, [calendarState.hour]);
+
+  // Close NPC dialog cleanly if player pauses, opens lobby, or enters a vehicle
+  useEffect(() => {
+    if ((paused || lobbyOpen || vehicleHud) && npcDialog) {
+      engineRef.current?.closeNpcDialog();
+    }
+  }, [paused, lobbyOpen, vehicleHud, npcDialog]);
 
   const handleGamepadConfigChange = useCallback((next: GamepadConfig) => {
     setGamepadConfig(next);
@@ -1702,27 +1754,10 @@ export default function App() {
 
   // USB / Bluetooth Gamepad connection events + live gameplay polling loop
   useEffect(() => {
-    const syncConnected = () => setGamepadConnected(getConnectedGamepads().length > 0);
-    const onConnect = (e: GamepadEvent) => {
-      syncConnected();
-      if (!rafId) {
-        lastTs = performance.now();
-        rafId = requestAnimationFrame(tick);
-      }
-      showActionToast(`Controle conectado: ${e.gamepad.id.slice(0, 28)}`);
-    };
-    const onDisconnect = () => {
-      syncConnected();
-      engineRef.current?.setGamepadInput(0, 0, false, false, false, false);
-      showActionToast('Controle USB desconectado');
-    };
-    window.addEventListener('gamepadconnected', onConnect);
-    window.addEventListener('gamepaddisconnected', onDisconnect);
-    syncConnected();
-
     let rafId = 0;
     let lastTs = performance.now();
     let prevConnected = getConnectedGamepads().length > 0;
+    const syncConnected = () => setGamepadConnected(getConnectedGamepads().length > 0);
 
     const tick = (now: number) => {
       rafId = 0;
@@ -1870,6 +1905,23 @@ export default function App() {
 
       rafId = requestAnimationFrame(tick);
     };
+
+    const onConnect = (e: GamepadEvent) => {
+      syncConnected();
+      if (!rafId) {
+        lastTs = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
+      showActionToast(`Controle conectado: ${e.gamepad.id.slice(0, 28)}`);
+    };
+    const onDisconnect = () => {
+      syncConnected();
+      engineRef.current?.setGamepadInput(0, 0, false, false, false, false);
+      showActionToast('Controle USB desconectado');
+    };
+    window.addEventListener('gamepadconnected', onConnect);
+    window.addEventListener('gamepaddisconnected', onDisconnect);
+    syncConnected();
 
     if (getConnectedGamepads().length > 0) {
       rafId = requestAnimationFrame(tick);
@@ -3200,6 +3252,45 @@ export default function App() {
               </div>
             )}
 
+            {!paused &&
+              !catalogOpen &&
+              !furnitureCatalogOpen &&
+              !activeStation &&
+              !wiringPrompt &&
+              !youtubeOpen &&
+              !bankModalLabel &&
+              !marketModal &&
+              !shelfModal &&
+              !vehicleHud &&
+              !npcDialog &&
+              nearbyNpc && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  className="pointer-events-auto"
+                >
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.interactNearestNpc()}
+                    className="flex items-center gap-1.5 rounded-lg bg-[#070d1b]/92 hover:bg-slate-800/95 active:scale-95 border px-2.5 py-1 text-[11px] font-bold text-white shadow-xl transition-all cursor-pointer"
+                    style={{ borderColor: nearbyNpc.badgeColor }}
+                  >
+                    {nearbyNpc.isPoliceCar ? (
+                      <Shield className="w-3.5 h-3.5 text-red-400" />
+                    ) : (
+                      <MessageCircle
+                        className="w-3.5 h-3.5"
+                        style={{ color: nearbyNpc.badgeColor }}
+                      />
+                    )}
+                    <span>
+                      {nearbyNpc.isPoliceCar ? 'PM • ' : ''}
+                      {nearbyNpc.name} [E]
+                    </span>
+                  </button>
+                </div>
+              )}
+
             {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && !bankModalLabel && !marketModal && !shelfModal && !vehicleHud && nearbyCommerce && (
               <div
                 onPointerDown={(e) => e.stopPropagation()}
@@ -4220,6 +4311,7 @@ export default function App() {
         onPlayOffline={() => {
           mpClientRef.current?.disconnect();
           engineRef.current?.clearRemotePlayers();
+          engineRef.current?.setVehicleSelfPlayerId('local');
           setActiveWorld(null);
           setChatMessages([]);
           setLobbyOpen(false);
@@ -4468,6 +4560,16 @@ export default function App() {
           progress={0.78}
           label={worldEnteringMsg}
           subtitle="Sincronizando blocos e jogadores online..."
+        />
+      )}
+
+      {/* Watch Dogs 2–style Citizen / PM Patrol Interaction Panel */}
+      {!paused && !lobbyOpen && !vehicleHud && !catalogOpen && !furnitureCatalogOpen && !activeStation && npcDialog && (
+        <NpcInteractPanel
+          dialog={npcDialog}
+          onAction={(npcId, actionId) => engineRef.current?.performNpcAction(npcId, actionId)}
+          onReply={(npcId, replyId) => engineRef.current?.sendNpcReply(npcId, replyId)}
+          onClose={() => engineRef.current?.closeNpcDialog()}
         />
       )}
 
