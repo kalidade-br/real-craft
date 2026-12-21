@@ -1,5 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import {
+  ArrowLeft,
+  Award,
   Check,
   Copy,
   Gamepad2,
@@ -8,19 +10,26 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Maximize2,
   Plus,
   Radio,
   RefreshCw,
   Save,
+  Settings,
+  ShoppingBag,
   Trash2,
   Upload,
   User,
   Users,
+  Volume2,
+  VolumeX,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
 import { GamepadConfig } from '../game/gamepad';
+import { ChunkRuntimeStats, GraphicsSettings } from '../game/graphicsSettings';
+import { formatBRL } from '../game/economyTypes';
 import {
   AccountProfile,
   WorldDetail,
@@ -34,9 +43,14 @@ import {
 } from '../game/skins';
 import { logOutGoogle, signInWithGoogle } from '../lib/firebase';
 import { GamepadSettingsPanel } from './GamepadSettingsModal';
+import { GraphicsSettingsPanel } from './GraphicsSettingsPanel';
+import { McPeLogo } from './McPeLogo';
+import { McPePanorama } from './McPePanorama';
 import { SkinPreview3D } from './SkinPreview3D';
 
-type LobbyTab = 'realms' | 'worlds' | 'skins' | 'controller' | 'account';
+export type LobbyModalView = 'title' | 'play' | 'achievements' | 'settings' | 'store' | 'skins' | 'account';
+type PlaySubTab = 'realms' | 'worlds';
+type SettingsSubTab = 'graphics' | 'controller';
 
 interface MinecraftLobbyProps {
   open: boolean;
@@ -51,6 +65,15 @@ interface MinecraftLobbyProps {
   onlinePlayersCount: number;
   gamepadConfig: GamepadConfig;
   gamepadConnected: boolean;
+  graphicsSettings?: GraphicsSettings;
+  muted?: boolean;
+  modifiedCount?: number;
+  calendarDay?: number;
+  bankBalance?: number;
+  onToggleMute?: () => void;
+  onToggleFullscreen?: () => void;
+  onGraphicsSettingsChange?: (next: GraphicsSettings) => void;
+  getChunkStats?: () => ChunkRuntimeStats | null;
   onGamepadConfigChange: (next: GamepadConfig) => void;
   onClose: () => void;
   onPlayOffline: () => void;
@@ -68,14 +91,8 @@ interface MinecraftLobbyProps {
   };
 }
 
-const MC_BTN_BASE =
-  'border-2 font-display uppercase tracking-wider font-bold transition-transform active:translate-y-[1px] select-none rounded-sm';
-const MC_GREEN =
-  `${MC_BTN_BASE} bg-[#3c8527] hover:bg-[#49a031] text-white border-t-[#63c142] border-l-[#5ab53d] border-r-[#2a621b] border-b-[#1f4a14] shadow-[0_3px_0_#14330c]`;
-const MC_STONE =
-  `${MC_BTN_BASE} bg-[#4b4f58] hover:bg-[#5c616d] text-slate-100 border-t-[#777e8c] border-l-[#6b7280] border-r-[#2e3138] border-b-[#23262b]`;
-const MC_DARK =
-  'bg-[#1c2028]/98 border-2 border-t-[#475062] border-l-[#3d4554] border-r-[#0c0e12] border-b-[#090b0e]';
+const MC_PANEL_FRAME =
+  'bg-[#26282e] border-2 border-black shadow-[0_20px_60px_rgba(0,0,0,0.8),inset_2px_2px_0_rgba(255,255,255,0.16),inset_-2px_-2px_0_rgba(0,0,0,0.5)]';
 
 export function MinecraftLobby({
   open,
@@ -90,6 +107,15 @@ export function MinecraftLobby({
   onlinePlayersCount,
   gamepadConfig,
   gamepadConnected,
+  graphicsSettings,
+  muted = false,
+  modifiedCount = 0,
+  calendarDay = 1,
+  bankBalance = 0,
+  onToggleMute,
+  onToggleFullscreen,
+  onGraphicsSettingsChange,
+  getChunkStats,
   onGamepadConfigChange,
   onClose,
   onPlayOffline,
@@ -100,7 +126,9 @@ export function MinecraftLobby({
   onSaveCurrentWorld,
   onCaptureCurrentSnapshot,
 }: MinecraftLobbyProps) {
-  const [tab, setTab] = useState<LobbyTab>('realms');
+  const [view, setView] = useState<LobbyModalView>('title');
+  const [playTab, setPlayTab] = useState<PlaySubTab>('realms');
+  const [settingsTab, setSettingsTab] = useState<SettingsSubTab>('graphics');
   const [worldsList, setWorldsList] = useState<WorldSummary[]>([]);
   const [loadingWorlds, setLoadingWorlds] = useState(false);
   const [worldsError, setWorldsError] = useState<string | null>(null);
@@ -141,6 +169,13 @@ export function MinecraftLobby({
     setDisplayNameDraft(account?.displayName || guestName || 'Construtor');
   }, [account, guestName]);
 
+  // Reset to classic title screen whenever reopened while not in active gameplay
+  useEffect(() => {
+    if (open && !started) {
+      setView('title');
+    }
+  }, [open, started]);
+
   const showTempMsg = (msg: string) => {
     setStatusMsg(msg);
     window.setTimeout(() => setStatusMsg((cur) => (cur === msg ? null : cur)), 2800);
@@ -177,15 +212,15 @@ export function MinecraftLobby({
     [authToken]
   );
 
-  // Load immediately & auto-refresh like LAN/Realms discovery every 5 seconds while open
+  // Poll realms only when Play panel is actively open
   useEffect(() => {
-    if (!open || (tab !== 'realms' && tab !== 'worlds')) return;
+    if (!open || view !== 'play') return;
     void loadWorlds(false);
     const timer = window.setInterval(() => {
       void loadWorlds(true);
-    }, 5000);
+    }, 6000);
     return () => window.clearInterval(timer);
-  }, [open, tab, loadWorlds]);
+  }, [open, view, loadWorlds]);
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -214,7 +249,7 @@ export function MinecraftLobby({
           ? `Conta @${data.account.username} criada!`
           : `Bem-vindo, ${data.account.displayName}!`
       );
-      setTab('realms');
+      setView('title');
     } catch {
       setAuthError('Servidor offline. Não foi possível conectar agora.');
     } finally {
@@ -239,7 +274,7 @@ export function MinecraftLobby({
       }
       onAuthSuccess(data.token, data.account);
       showTempMsg(`Conectado como ${data.account.displayName}!`);
-      setTab('realms');
+      setView('title');
     } catch {
       setAuthError('Login Google cancelado ou indisponível.');
     } finally {
@@ -266,7 +301,7 @@ export function MinecraftLobby({
   const handleCreateWorld = async (e: FormEvent) => {
     e.preventDefault();
     if (!authToken || !account) {
-      setTab('account');
+      setView('account');
       setAuthError('Entre ou crie uma conta para salvar mundos na rede.');
       return;
     }
@@ -408,7 +443,8 @@ export function MinecraftLobby({
     window.setTimeout(() => setCopiedCode((c) => (c === code ? null : c)), 1800);
   };
 
-  const handleSaveSkin = async () => {
+  const handleSaveSkin = async (overrideSkin?: PlayerSkinConfig) => {
+    const targetSkin = overrideSkin ?? skinDraft;
     const cleanName = displayNameDraft.trim().slice(0, 24) || 'Construtor';
     setSavingSkin(true);
     try {
@@ -419,7 +455,7 @@ export function MinecraftLobby({
             'Content-Type': 'application/json',
             Authorization: `Bearer ${authToken}`,
           },
-          body: JSON.stringify({ displayName: cleanName, skin: skinDraft }),
+          body: JSON.stringify({ displayName: cleanName, skin: targetSkin }),
         });
         const data = (await resp.json()) as { account?: AccountProfile; error?: string };
         if (resp.ok && data.account) {
@@ -428,10 +464,10 @@ export function MinecraftLobby({
           return;
         }
       }
-      onSkinChange(skinDraft, cleanName);
+      onSkinChange(targetSkin, cleanName);
       showTempMsg('Skin aplicada!');
     } catch {
-      onSkinChange(skinDraft, cleanName);
+      onSkinChange(targetSkin, cleanName);
       showTempMsg('Skin aplicada localmente.');
     } finally {
       setSavingSkin(false);
@@ -454,534 +490,637 @@ export function MinecraftLobby({
     reader.readAsDataURL(file);
   };
 
+  const requestLandscapeFullscreen = () => {
+    onToggleFullscreen?.();
+    try {
+      const ori = screen.orientation as unknown as { lock?: (mode: string) => Promise<void> };
+      ori?.lock?.('landscape').catch(() => {});
+    } catch {
+      // ignore unsupported orientation lock
+    }
+  };
+
   if (!open) return null;
 
+  const displayName = account?.displayName || guestName || 'Construtor';
   const myWorlds = account ? worldsList.filter((w) => w.ownerAccountId === account.id) : [];
   const realmWorlds = worldsList.filter((w) => w.isPublic);
-  const totalOnlineInRealms = realmWorlds.reduce((sum, w) => sum + w.onlineCount, 0);
+
+  const achievements = [
+    {
+      id: 'first_block',
+      title: 'Primeiro Bloco',
+      desc: 'Quebre ou coloque seu primeiro bloco no mundo.',
+      done: modifiedCount >= 1,
+      progress: `${Math.min(1, modifiedCount)}/1`,
+    },
+    {
+      id: 'builder_50',
+      title: 'Construtor de Bairro',
+      desc: 'Faça 50 edições de blocos na sua cidade.',
+      done: modifiedCount >= 50,
+      progress: `${Math.min(50, modifiedCount)}/50`,
+    },
+    {
+      id: 'architect_200',
+      title: 'Arquiteto Mestre',
+      desc: 'Acumule 200 alterações de blocos no mapa.',
+      done: modifiedCount >= 200,
+      progress: `${Math.min(200, modifiedCount)}/200`,
+    },
+    {
+      id: 'account_cloud',
+      title: 'Identidade na Nuvem',
+      desc: 'Entre ou crie uma conta para salvar mundos.',
+      done: Boolean(account),
+      progress: account ? '1/1' : '0/1',
+    },
+    {
+      id: 'online_friend',
+      title: 'Vida em Rede',
+      desc: 'Entre em um Realm online com outros jogadores.',
+      done: Boolean(activeWorld && wsStatus === 'connected'),
+      progress: activeWorld && wsStatus === 'connected' ? '1/1' : '0/1',
+    },
+    {
+      id: 'calendar_day',
+      title: 'Morador Fiel',
+      desc: 'Avance além do dia 1 no calendário do jogo.',
+      done: calendarDay >= 2,
+      progress: `Dia ${calendarDay}/2`,
+    },
+    {
+      id: 'salary_month',
+      title: 'Dia 30 Chegou!',
+      desc: 'Alcance o dia 30 e receba seu salário de R$ 1.742,00.',
+      done: calendarDay >= 30 || bankBalance >= 1742,
+      progress: calendarDay >= 30 || bankBalance >= 1742 ? 'Concluído' : `Dia ${calendarDay}/30`,
+    },
+    {
+      id: 'rich_bank',
+      title: 'Cofre Cheio',
+      desc: 'Acumule saldo bancário acima de R$ 500,00.',
+      done: bankBalance >= 500,
+      progress: formatBRL(Math.min(500, bankBalance)),
+    },
+  ];
+  const unlockedCount = achievements.filter((a) => a.done).length;
+
+  // ---------------------------------------------------------------------------
+  // VIEW 1: EXACT CLASSIC MINECRAFT PE v1.1.5 TITLE SCREEN (LANDSCAPE FIRST)
+  // ---------------------------------------------------------------------------
+  if (view === 'title') {
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        className="fixed inset-0 z-30 flex flex-col justify-between overflow-hidden select-none"
+      >
+        <McPePanorama />
+
+        {/* Subtle status toast */}
+        {statusMsg && (
+          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-black/80 border-2 border-[#7dff4f] px-4 py-1.5 text-xs font-pixel text-[#9eff7d] mc-pe-shadow-text">
+            {statusMsg}
+          </div>
+        )}
+
+        {/* Top-right compact Back-to-Game / Fullscreen controls */}
+        <div className="relative z-10 flex items-center justify-between px-3 pt-2.5 sm:px-5 sm:pt-3">
+          <div className="flex items-center gap-2">
+            {wsStatus === 'connected' && (
+              <div className="bg-black/55 border border-white/25 px-2 py-1 text-[10px] font-mono-tabular text-[#8cff66] flex items-center gap-1.5">
+                <Wifi className="w-3 h-3" />
+                <span>
+                  Online ({onlinePlayersCount}){pingMs ? ` · ${pingMs}ms` : ''}
+                </span>
+              </div>
+            )}
+            {gamepadConnected && (
+              <div className="bg-black/55 border border-[#8cff66]/45 px-2 py-1 text-[10px] font-mono-tabular text-[#b8ff9d] flex items-center gap-1">
+                <Gamepad2 className="w-3 h-3" />
+                <span>Controle</span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={requestLandscapeFullscreen}
+                aria-label="Tela cheia deitada"
+                title="Tela cheia deitada"
+                className="mc-pe-btn w-9 h-9 flex items-center justify-center"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+            )}
+            {started && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="mc-pe-btn h-9 px-3 text-[11px] flex items-center gap-1"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Voltar</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Center Logo + Button Stack (Exact MCPE v1.1.5 Landscape Layout) */}
+        <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 -mt-3 sm:-mt-5">
+          <div className="mb-3 sm:mb-5">
+            <McPeLogo splashIndex={Math.floor(Date.now() / 60000)} />
+          </div>
+
+          {/* Exact 3-row classic button stack: Play / Achievements / Settings + Store */}
+          <div className="w-[248px] sm:w-[300px] md:w-[332px] flex flex-col gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setView('play')}
+              className="mc-pe-btn w-full h-[44px] sm:h-[48px] md:h-[52px] text-[15px] sm:text-[17px] tracking-wide flex items-center justify-center"
+            >
+              Play
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setView('achievements')}
+              className="mc-pe-btn w-full h-[44px] sm:h-[48px] md:h-[52px] text-[15px] sm:text-[17px] tracking-wide flex items-center justify-center"
+            >
+              Achievements
+            </button>
+
+            <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => setView('settings')}
+                className="mc-pe-btn w-full h-[44px] sm:h-[48px] md:h-[52px] text-[14px] sm:text-[16px] tracking-wide flex items-center justify-center"
+              >
+                Settings
+              </button>
+              <button
+                type="button"
+                onClick={() => setView('store')}
+                className="mc-pe-btn w-full h-[44px] sm:h-[48px] md:h-[52px] text-[14px] sm:text-[16px] tracking-wide flex items-center justify-center"
+              >
+                Store
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom-Right Floating Player Character Preview + Hanger Button */}
+        <div className="fixed right-3 sm:right-8 md:right-12 bottom-7 sm:bottom-9 z-20 flex flex-col items-center">
+          <div className="hidden xs:flex sm:flex flex-col items-center">
+            <SkinPreview3D
+              skin={skin}
+              playerName={displayName}
+              size={typeof window !== 'undefined' && window.innerHeight < 520 ? 96 : 126}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setView('skins')}
+            aria-label="Trocar skin"
+            title="Trocar skin"
+            className="mc-pe-btn w-12 h-11 sm:w-14 sm:h-12 flex items-center justify-center -mt-1"
+          >
+            {/* Classic hanger icon matching reference */}
+            <svg viewBox="0 0 24 24" className="w-7 h-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 6a2 2 0 1 0-2-2" />
+              <path d="M12 6v2" />
+              <path d="M12 8L4 15.5a1 1 0 0 0 .7 1.7h14.6a1 1 0 0 0 .7-1.7L12 8z" />
+            </svg>
+          </button>
+        </div>
+
+        {/* Bottom Bar: Sign In (left), © Brand (bottom-left), Version (bottom-right) */}
+        <div className="relative z-10 px-2.5 sm:px-4 pb-1.5 sm:pb-2 flex flex-col gap-1">
+          <div className="flex items-end justify-between pl-4 sm:pl-8">
+            <button
+              type="button"
+              onClick={() => setView('account')}
+              className="mc-pe-btn min-w-[106px] sm:min-w-[128px] h-[38px] sm:h-[42px] px-3 text-[12px] sm:text-[13px] flex items-center justify-center gap-1.5 truncate max-w-[180px]"
+            >
+              {account ? (
+                <>
+                  <User className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{account.displayName}</span>
+                </>
+              ) : (
+                <span>Sign In</span>
+              )}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] sm:text-[12px] font-pixel text-white mc-pe-shadow-text px-0.5">
+            <span>© BlocoCraft 3D</span>
+            <span>v1.1.5</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // SUB-PANELS: PLAY / ACHIEVEMENTS / SETTINGS / STORE / SKINS / ACCOUNT
+  // ---------------------------------------------------------------------------
+  const panelTitles: Record<Exclude<LobbyModalView, 'title'>, string> = {
+    play: 'Jogar — Realms & Mundos',
+    achievements: `Conquistas (${unlockedCount}/${achievements.length})`,
+    settings: 'Configurações',
+    store: 'Loja de Skins & Pacotes',
+    skins: 'Skin & Personagem',
+    account: account ? 'Minha Conta' : 'Entrar / Criar Conta',
+  };
 
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-[2px] p-0 sm:p-4 select-none"
+      className="fixed inset-0 z-30 flex items-center justify-center p-2 sm:p-4 select-none"
     >
+      <McPePanorama />
+
       <div
-        className={`w-full h-[100dvh] sm:h-auto sm:max-w-5xl sm:max-h-[92dvh] flex flex-col overflow-hidden sm:rounded-lg shadow-[0_24px_80px_rgba(0,0,0,0.85)] ${MC_DARK}`}
+        className={`relative z-10 w-full h-full max-w-5xl sm:max-h-[90dvh] flex flex-col overflow-hidden ${MC_PANEL_FRAME}`}
       >
-        {/* Mobile-friendly Compact Minecraft Grass Header */}
-        <header className="bg-[#3a7c27] border-b-4 border-[#254d19] px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 sm:w-9 sm:h-9 bg-[#5a3b23] border-2 border-t-[#7b5537] border-l-[#6c492f] border-r-[#3b2515] border-b-[#2c1b0f] flex items-center justify-center shrink-0">
-              <div className="w-full h-2.5 self-start bg-[#52b835]" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="font-display text-lg sm:text-xl font-bold text-white leading-tight tracking-wide drop-shadow-[0_2px_0_rgba(0,0,0,0.75)] truncate">
-                BLOCOCRAFT 3D
-              </h1>
-              <div className="flex items-center gap-2 text-[10px] sm:text-[11px] font-mono-tabular text-emerald-100/95 truncate">
-                {wsStatus === 'connected' ? (
-                  <span className="flex items-center gap-1">
-                    <Wifi className="w-3 h-3 text-lime-300" />
-                    Online ({onlinePlayersCount}){pingMs ? ` · ${pingMs}ms` : ''}
-                  </span>
-                ) : (
-                  <span className="flex items-center gap-1 text-emerald-100/85">
-                    <WifiOff className="w-3 h-3" />
-                    {realmWorlds.length > 0 ? `${realmWorlds.length} Realms ativos` : 'Rede / Local'}
-                  </span>
-                )}
-                {gamepadConnected && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-black/35 border border-lime-300/40 text-lime-200 rounded-sm">
-                    <Gamepad2 className="w-3 h-3" />
-                    USB
-                  </span>
-                )}
-              </div>
-            </div>
+        {/* Classic stone top header */}
+        <header className="bg-[#c6c6c6] border-b-2 border-black px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2 shrink-0 shadow-[inset_0_2px_0_#ffffff]">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setView('title')}
+              className="mc-pe-btn h-9 px-2.5 text-[11px] flex items-center gap-1 shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span className="hidden sm:inline">Voltar</span>
+            </button>
+            <h1 className="font-pixel text-xs sm:text-sm md:text-base text-[#2a2a2a] truncate">
+              {panelTitles[view]}
+            </h1>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setTab('account')}
-              className="min-h-[40px] px-2.5 bg-black/35 hover:bg-black/50 border-2 border-black/40 text-[11px] sm:text-xs text-white font-semibold flex items-center gap-1.5 rounded-sm"
-            >
-              <User className="w-3.5 h-3.5 text-lime-300 shrink-0" />
-              <span className="max-w-[82px] sm:max-w-[140px] truncate">
-                {account ? account.displayName : 'Conta'}
+            {wsStatus === 'connected' ? (
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-1 bg-[#264d1a] border border-black text-[10px] font-mono-tabular text-[#8cff66]">
+                <Wifi className="w-3 h-3" />
+                {onlinePlayersCount}{pingMs ? ` · ${pingMs}ms` : ''}
               </span>
-            </button>
+            ) : (
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-1 bg-black/20 border border-black/40 text-[10px] font-mono-tabular text-[#3a3a3a]">
+                <WifiOff className="w-3 h-3" />
+                Offline
+              </span>
+            )}
             {started && (
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Fechar lobby"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-black/35 hover:bg-black/60 border-2 border-black/40 text-white rounded-sm"
+                className="mc-pe-btn-green h-9 px-3 text-[11px] flex items-center gap-1"
               >
-                <X className="w-4 h-4" />
+                <span>Voltar ao Jogo</span>
               </button>
             )}
           </div>
         </header>
 
-        {/* Minecraft Mobile/Bedrock Clean Navigation Tabs (Big Thumb Targets) */}
-        <nav className="bg-[#2a2e38] border-b-2 border-[#12151a] px-1.5 pt-1.5 grid grid-cols-5 gap-1 shrink-0">
-          {(
-            [
-              { id: 'realms', label: 'Realms', icon: Radio, badge: totalOnlineInRealms > 0 ? totalOnlineInRealms : null },
-              { id: 'worlds', label: 'Mundos', icon: Globe, badge: myWorlds.length > 0 ? myWorlds.length : null },
-              { id: 'skins', label: 'Skin', icon: User, badge: null },
-              { id: 'controller', label: 'Controle', icon: Gamepad2, badge: gamepadConnected ? 'ON' : null },
-              { id: 'account', label: account ? 'Perfil' : 'Entrar', icon: KeyRound, badge: null },
-            ] as const
-          ).map(({ id, label, icon: Icon, badge }) => {
-            const active = tab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTab(id)}
-                className={`relative min-h-[46px] flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1 sm:px-3 py-1.5 text-[10px] sm:text-xs font-display font-bold uppercase tracking-wide border-2 border-b-0 transition-colors rounded-t-sm ${
-                  active
-                    ? 'bg-[#1a1d24] text-lime-300 border-t-[#616a7d] border-l-[#4f5666] border-r-[#0d0f13]'
-                    : 'bg-[#3b404c] hover:bg-[#49505e] text-slate-200 border-t-[#5f6778] border-l-[#545b6a] border-r-[#23262d]'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{label}</span>
-                {badge !== null && (
-                  <span
-                    className={`absolute top-0.5 right-0.5 sm:static px-1 rounded-sm text-[9px] font-mono-tabular leading-tight ${
-                      badge === 'ON'
-                        ? 'bg-lime-400 text-slate-950'
-                        : id === 'realms'
-                          ? 'bg-emerald-500 text-slate-950'
-                          : 'bg-black/45 text-slate-200'
-                    }`}
-                  >
-                    {badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Status Toast */}
+        {/* Status banner */}
         {statusMsg && (
-          <div className="bg-[#264d1a] border-b-2 border-[#3f852b] text-lime-200 text-xs font-semibold px-4 py-2 text-center shrink-0">
+          <div className="bg-[#2d5c1e] border-b-2 border-black text-[#a8ff8c] text-xs font-semibold px-4 py-1.5 text-center shrink-0">
             {statusMsg}
           </div>
         )}
 
-        {/* Main Body: Desktop Left Showcase + Clean Scrollable Content */}
-        <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-[240px_1fr] bg-[#1a1d24] overflow-hidden">
-          {/* Desktop Left Character Showcase Column */}
-          <aside className="hidden md:flex flex-col items-center justify-between p-4 bg-[#14171d] border-r-2 border-[#0c0e12]">
-            <div className="w-full flex flex-col items-center">
-              <div className="w-full bg-[#222732] border-2 border-[#333947] p-2 flex flex-col items-center rounded-sm">
-                <SkinPreview3D
-                  skin={tab === 'skins' ? skinDraft : skin}
-                  playerName={displayNameDraft || account?.displayName || guestName}
-                  size={175}
-                />
-              </div>
-              <div className="mt-3 text-center">
-                <div className="font-display font-bold text-base text-white">
-                  {account?.displayName || guestName || 'Construtor'}
-                </div>
-                <div className="text-[11px] font-mono-tabular text-slate-400">
-                  {account ? `@${account.username}` : 'Convidado'}
-                </div>
-              </div>
-            </div>
+        {/* Play sub-navigation */}
+        {view === 'play' && (
+          <nav className="bg-[#383b42] border-b-2 border-black px-2 pt-1.5 flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPlayTab('realms')}
+              className={`min-h-[38px] px-4 text-xs font-pixel flex items-center gap-1.5 border-2 border-b-0 ${
+                playTab === 'realms'
+                  ? 'bg-[#26282e] text-[#8cff66] border-black'
+                  : 'bg-[#5a5e68] text-slate-100 border-[#1b1d21]'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              <span>Realms ({realmWorlds.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlayTab('worlds')}
+              className={`min-h-[38px] px-4 text-xs font-pixel flex items-center gap-1.5 border-2 border-b-0 ${
+                playTab === 'worlds'
+                  ? 'bg-[#26282e] text-[#8cff66] border-black'
+                  : 'bg-[#5a5e68] text-slate-100 border-[#1b1d21]'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Meus Mundos ({myWorlds.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (started) onClose();
+                else onPlayOffline();
+              }}
+              className="ml-auto mb-1.5 mc-pe-btn-green min-h-[36px] px-4 text-[11px] flex items-center gap-1.5"
+            >
+              <span>{started ? 'Continuar' : 'Jogar Offline'}</span>
+            </button>
+          </nav>
+        )}
 
-            <div className="w-full space-y-2 mt-4">
-              {activeWorld && authToken && (
-                <button
-                  type="button"
-                  onClick={() => void onSaveCurrentWorld(activeWorld.id)}
-                  className={`${MC_STONE} w-full min-h-[42px] py-2 px-3 text-xs flex items-center justify-center gap-2`}
-                >
-                  <Save className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Salvar Agora</span>
-                </button>
+        {/* Settings sub-navigation */}
+        {view === 'settings' && (
+          <nav className="bg-[#383b42] border-b-2 border-black px-2 pt-1.5 flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsTab('graphics')}
+              className={`min-h-[38px] px-4 text-xs font-pixel flex items-center gap-1.5 border-2 border-b-0 ${
+                settingsTab === 'graphics'
+                  ? 'bg-[#26282e] text-[#8cff66] border-black'
+                  : 'bg-[#5a5e68] text-slate-100 border-[#1b1d21]'
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>Gráficos & Chunks</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsTab('controller')}
+              className={`min-h-[38px] px-4 text-xs font-pixel flex items-center gap-1.5 border-2 border-b-0 ${
+                settingsTab === 'controller'
+                  ? 'bg-[#26282e] text-[#8cff66] border-black'
+                  : 'bg-[#5a5e68] text-slate-100 border-[#1b1d21]'
+              }`}
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              <span>Controle USB</span>
+            </button>
+          </nav>
+        )}
+
+        {/* Scrollable Content Body */}
+        <main className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 bg-[#202227]">
+          {/* ==================== PLAY: REALMS & WORLDS ==================== */}
+          {view === 'play' && (
+            <div className="space-y-3.5">
+              {worldsError && (
+                <div className="px-3 py-2 bg-red-950/80 border-2 border-red-700 text-red-200 text-xs">
+                  {worldsError}
+                </div>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  if (started) onClose();
-                  else onPlayOffline();
-                }}
-                className={`${MC_GREEN} w-full min-h-[48px] py-3 px-4 text-sm flex items-center justify-center gap-2`}
-              >
-                <span>{started ? 'Continuar Jogo' : 'Jogar Offline'}</span>
-              </button>
-            </div>
-          </aside>
 
-          {/* Dynamic Scrollable Panel */}
-          <main className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5">
-            {worldsError && (tab === 'realms' || tab === 'worlds') && (
-              <div className="mb-3 px-3 py-2.5 bg-red-950/75 border-2 border-red-700/70 text-red-200 text-xs rounded-sm">
-                {worldsError}
-              </div>
-            )}
-
-            {/* TAB 1: REALMS / REDE (All shared worlds appear live — NO code required!) */}
-            {tab === 'realms' && (
-              <div className="space-y-3.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h2 className="font-display text-base sm:text-lg font-bold text-white uppercase">
-                        Realms na Rede
-                      </h2>
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-bold text-lime-300 rounded-sm">
-                        <span className="w-1.5 h-1.5 rounded-full bg-lime-400 animate-pulse" />
-                        Sem Código
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Todos os mundos abertos aparecem aqui automaticamente. Toque para entrar junto!
+              {playTab === 'realms' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-slate-300">
+                      Mundos abertos online aparecem aqui automaticamente. Toque para entrar!
                     </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void loadWorlds(false)}
-                      aria-label="Atualizar Realms"
-                      className={`${MC_STONE} min-w-[42px] min-h-[42px] flex items-center justify-center`}
-                    >
-                      <RefreshCw className={`w-4 h-4 ${loadingWorlds ? 'animate-spin' : ''}`} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!account) {
-                          setTab('account');
-                          setAuthError('Entre ou crie uma conta para hospedar seu mundo nos Realms.');
-                          return;
-                        }
-                        setTab('worlds');
-                        setShowCreateForm(true);
-                      }}
-                      className={`${MC_GREEN} min-h-[42px] px-3 text-xs flex items-center gap-1`}
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span className="hidden sm:inline">Criar</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Realms List */}
-                {loadingWorlds && realmWorlds.length === 0 ? (
-                  <div className="bg-[#232833] border-2 border-[#363d4d] p-6 text-center text-xs text-slate-300 rounded-sm">
-                    Procurando mundos na rede...
-                  </div>
-                ) : realmWorlds.length === 0 ? (
-                  <div className="bg-[#232833] border-2 border-[#363d4d] p-6 text-center space-y-3 rounded-sm">
-                    <Radio className="w-9 h-9 text-lime-400/70 mx-auto" />
-                    <div className="text-sm font-bold text-white">Nenhum Realm aberto ainda</div>
-                    <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                      Crie um mundo e ele aparecerá aqui automaticamente para todo mundo entrar sem precisar de código!
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!account) {
-                          setTab('account');
-                          return;
-                        }
-                        setTab('worlds');
-                        setShowCreateForm(true);
-                      }}
-                      className={`${MC_GREEN} min-h-[44px] px-5 text-xs inline-flex items-center gap-1.5`}
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>Criar Primeiro Realm</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {realmWorlds.map((w) => {
-                      const isLive = w.onlineCount > 0;
-                      const isCurrent = activeWorld?.id === w.id;
-                      return (
-                        <div
-                          key={w.id}
-                          className={`bg-[#232833] border-2 rounded-sm overflow-hidden flex flex-col transition-colors ${
-                            isCurrent
-                              ? 'border-lime-400'
-                              : isLive
-                                ? 'border-emerald-500/80'
-                                : 'border-[#3a4252] hover:border-slate-400'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3 p-2.5">
-                            <div className="w-20 h-16 bg-[#101318] border border-[#3a4252] overflow-hidden shrink-0 flex items-center justify-center relative rounded-sm">
-                              {w.previewImage ? (
-                                <img src={w.previewImage} alt={w.name} className="w-full h-full object-cover" />
-                              ) : (
-                                <Globe className="w-7 h-7 text-emerald-500/50" />
-                              )}
-                              <span
-                                className={`absolute top-1 left-1 w-2.5 h-2.5 rounded-full border border-black ${
-                                  isLive ? 'bg-lime-400 animate-pulse' : 'bg-slate-400'
-                                }`}
-                              />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-display font-bold text-sm text-white truncate">
-                                  {w.name}
-                                </span>
-                                {isCurrent && (
-                                  <span className="px-1 py-0.5 bg-lime-400 text-slate-950 text-[9px] font-bold uppercase rounded-sm shrink-0">
-                                    Atual
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                                Dono: @{w.ownerUsername}
-                              </div>
-                              <div className="flex items-center gap-2 mt-1 text-[10px] font-mono-tabular">
-                                <span className={isLive ? 'text-lime-300 font-bold' : 'text-slate-400'}>
-                                  <Users className="w-3 h-3 inline mr-0.5 -mt-0.5" />
-                                  {w.onlineCount} online
-                                </span>
-                                <span className="text-slate-500">·</span>
-                                <span className="text-slate-400">{w.modifiedCount} edições</span>
-                              </div>
-                            </div>
-                          </div>
-                          <div className="px-2.5 pb-2.5 mt-auto">
-                            <button
-                              type="button"
-                              disabled={busyWorldId === w.id}
-                              onClick={() => void handleEnterWorldClick(w)}
-                              className={`${MC_GREEN} w-full min-h-[42px] text-xs flex items-center justify-center`}
-                            >
-                              {busyWorldId === w.id ? 'Entrando...' : isCurrent ? 'Voltar ao Mundo' : 'Entrar Agora'}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Subtle Collapsible Join-by-Code only for private worlds */}
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setShowCodeBox((v) => !v)}
-                    className="text-xs text-slate-400 hover:text-lime-300 flex items-center gap-1.5 font-semibold min-h-[36px]"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>{showCodeBox ? 'Esconder código privado' : 'Tem código de mundo privado?'}</span>
-                  </button>
-                  {showCodeBox && (
-                    <form
-                      onSubmit={handleJoinByCode}
-                      className="mt-2 bg-[#232833] border-2 border-[#363d4d] p-2.5 flex flex-col sm:flex-row gap-2 rounded-sm"
-                    >
-                      <input
-                        type="text"
-                        value={joinCode}
-                        onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 10))}
-                        placeholder="CÓDIGO PRIVADO (EX: K7P9QM)"
-                        className="flex-1 min-h-[42px] bg-[#11141a] border-2 border-[#3e4656] px-3 text-xs font-mono-tabular text-white placeholder:text-slate-500 outline-none focus:border-lime-400 rounded-sm"
-                      />
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
-                        type="submit"
-                        disabled={joiningByCode}
-                        className={`${MC_STONE} min-h-[42px] px-4 text-xs whitespace-nowrap`}
+                        type="button"
+                        onClick={() => void loadWorlds(false)}
+                        aria-label="Atualizar Realms"
+                        className="mc-pe-btn w-10 h-10 flex items-center justify-center"
                       >
-                        {joiningByCode ? 'Abrindo...' : 'Entrar'}
-                      </button>
-                    </form>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* TAB 2: MY WORLDS */}
-            {tab === 'worlds' && (
-              <div className="space-y-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="font-display text-base sm:text-lg font-bold text-white uppercase">
-                      Meus Mundos Salvos
-                    </h2>
-                    <p className="text-xs text-slate-400">
-                      {account
-                        ? 'Crie e gerencie seus mapas sincronizados na nuvem.'
-                        : 'Entre para salvar seus mapas e compartilhar nos Realms.'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!account) {
-                        setTab('account');
-                        setAuthError('Crie uma conta ou entre para criar mundos.');
-                        return;
-                      }
-                      setShowCreateForm((v) => !v);
-                    }}
-                    className={`${MC_GREEN} min-h-[44px] px-4 text-xs flex items-center gap-1.5`}
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Novo Mundo</span>
-                  </button>
-                </div>
-
-                {/* Create World Form */}
-                {showCreateForm && (
-                  <form
-                    onSubmit={handleCreateWorld}
-                    className="bg-[#252b37] border-2 border-lime-700/70 p-3.5 space-y-3 rounded-sm"
-                  >
-                    <h3 className="font-display text-sm font-bold text-lime-300 uppercase">
-                      Criar Novo Mundo
-                    </h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <input
-                        type="text"
-                        required
-                        value={newName}
-                        onChange={(e) => setNewName(e.target.value)}
-                        placeholder="Nome do mundo"
-                        className="min-h-[44px] bg-[#11141a] border-2 border-[#3e4656] px-3 text-sm text-white outline-none focus:border-lime-400 rounded-sm"
-                      />
-                      <input
-                        type="text"
-                        value={newDesc}
-                        onChange={(e) => setNewDesc(e.target.value)}
-                        placeholder="Descrição curta"
-                        className="min-h-[44px] bg-[#11141a] border-2 border-[#3e4656] px-3 text-sm text-white outline-none focus:border-lime-400 rounded-sm"
-                      />
-                    </div>
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 text-xs text-slate-200">
-                      <label className="flex items-center gap-2 cursor-pointer min-h-[36px]">
-                        <input
-                          type="checkbox"
-                          checked={newPublic}
-                          onChange={(e) => setNewPublic(e.target.checked)}
-                          className="w-4 h-4 accent-lime-500"
-                        />
-                        <span>Aparecer nos Realms da Rede (sem código)</span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer min-h-[36px]">
-                        <input
-                          type="checkbox"
-                          checked={cloneCurrent}
-                          onChange={(e) => setCloneCurrent(e.target.checked)}
-                          className="w-4 h-4 accent-lime-500"
-                        />
-                        <span>Salvar construções atuais</span>
-                      </label>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button type="submit" disabled={creating} className={`${MC_GREEN} min-h-[42px] px-5 text-xs`}>
-                        {creating ? 'Salvando...' : 'Criar Mundo'}
+                        <RefreshCw className={`w-4 h-4 ${loadingWorlds ? 'animate-spin' : ''}`} />
                       </button>
                       <button
                         type="button"
-                        onClick={() => setShowCreateForm(false)}
-                        className={`${MC_STONE} min-h-[42px] px-4 text-xs`}
+                        onClick={() => {
+                          if (!account) {
+                            setView('account');
+                            setAuthError('Entre ou crie uma conta para hospedar seu Realm.');
+                            return;
+                          }
+                          setPlayTab('worlds');
+                          setShowCreateForm(true);
+                        }}
+                        className="mc-pe-btn-green h-10 px-3 text-[11px] flex items-center gap-1"
                       >
-                        Cancelar
+                        <Plus className="w-4 h-4" />
+                        <span>Criar Realm</span>
                       </button>
                     </div>
-                  </form>
-                )}
+                  </div>
 
-                {!account ? (
-                  <div className="bg-[#232833] border-2 border-[#363d4d] p-5 text-center space-y-3 rounded-sm">
-                    <Lock className="w-8 h-8 text-amber-300 mx-auto" />
-                    <p className="text-sm text-slate-100 font-semibold">
-                      Faça login para ver e criar seus mundos
-                    </p>
-                    <p className="text-xs text-slate-400">
-                      Use qualquer usuário e senha (cria na hora!) ou sua conta Google.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setTab('account')}
-                      className={`${MC_GREEN} min-h-[44px] px-6 text-xs`}
-                    >
-                      Entrar / Criar Conta
-                    </button>
-                  </div>
-                ) : myWorlds.length === 0 ? (
-                  <div className="bg-[#232833] border-2 border-[#363d4d] p-6 text-center text-xs text-slate-400 rounded-sm">
-                    Você ainda não tem mundos salvos. Clique em <strong className="text-white">Novo Mundo</strong> acima!
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {myWorlds.map((w) => (
-                      <div
-                        key={w.id}
-                        className="bg-[#232833] border-2 border-[#3a4252] flex flex-col overflow-hidden rounded-sm"
+                  {loadingWorlds && realmWorlds.length === 0 ? (
+                    <div className="bg-[#181a1f] border-2 border-black p-6 text-center text-xs text-slate-300">
+                      Procurando mundos na rede...
+                    </div>
+                  ) : realmWorlds.length === 0 ? (
+                    <div className="bg-[#181a1f] border-2 border-black p-6 text-center space-y-3">
+                      <Radio className="w-9 h-9 text-[#8cff66]/80 mx-auto" />
+                      <div className="text-sm font-bold text-white">Nenhum Realm aberto agora</div>
+                      <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                        Você pode jogar offline imediatamente ou criar seu primeiro mundo online.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (started) onClose();
+                          else onPlayOffline();
+                        }}
+                        className="mc-pe-btn-green h-11 px-6 text-xs"
                       >
-                        <div className="h-24 bg-[#101318] relative flex items-center justify-center overflow-hidden">
-                          {w.previewImage ? (
-                            <img src={w.previewImage} alt={w.name} className="w-full h-full object-cover" />
-                          ) : (
-                            <Globe className="w-8 h-8 text-emerald-500/40" />
-                          )}
-                          <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 bg-black/75 text-[10px] font-mono-tabular text-lime-300 border border-white/15">
-                            {w.onlineCount} online
-                          </span>
-                          <button
-                            type="button"
-                            disabled={busyWorldId === w.id}
-                            onClick={() => void handleToggleWorldVisibility(w)}
-                            className={`absolute top-1.5 right-1.5 px-2 py-0.5 text-[10px] font-bold border ${
-                              w.isPublic
-                                ? 'bg-emerald-600/90 border-lime-300 text-white'
-                                : 'bg-black/80 border-white/25 text-slate-200'
+                        Jogar Offline Agora
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {realmWorlds.map((w) => {
+                        const isLive = w.onlineCount > 0;
+                        const isCurrent = activeWorld?.id === w.id;
+                        return (
+                          <div
+                            key={w.id}
+                            className={`bg-[#181a1f] border-2 p-2.5 flex flex-col gap-2 ${
+                              isCurrent ? 'border-[#8cff66]' : 'border-black'
                             }`}
-                            title="Alternar visibilidade na rede Realms"
                           >
-                            {w.isPublic ? 'Na Rede' : 'Privado'}
-                          </button>
-                        </div>
-                        <div className="p-3 flex-1 flex flex-col gap-2">
-                          <div>
-                            <div className="font-display font-bold text-sm text-white truncate">{w.name}</div>
-                            <div className="text-[11px] text-slate-400 truncate">
-                              {w.modifiedCount} edições · {w.furnitureCount} móveis
-                            </div>
-                          </div>
-                          {!w.isPublic && (
-                            <div className="flex items-center justify-between gap-2 bg-[#14171d] px-2.5 py-1.5 border border-[#303746]">
-                              <span className="text-[11px] font-mono-tabular text-amber-300">
-                                Código: {w.code}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyCode(w.code)}
-                                className="text-slate-300 hover:text-white p-1"
-                                title="Copiar código"
-                              >
-                                {copiedCode === w.code ? (
-                                  <Check className="w-3.5 h-3.5 text-lime-400" />
+                            <div className="flex items-center gap-2.5">
+                              <div className="w-16 h-14 bg-[#0e1014] border border-white/15 overflow-hidden shrink-0 flex items-center justify-center relative">
+                                {w.previewImage ? (
+                                  <img src={w.previewImage} alt={w.name} className="w-full h-full object-cover" />
                                 ) : (
-                                  <Copy className="w-3.5 h-3.5" />
+                                  <Globe className="w-6 h-6 text-emerald-500/60" />
                                 )}
-                              </button>
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="font-display font-bold text-sm text-white truncate">
+                                  {w.name}
+                                </div>
+                                <div className="text-[11px] text-slate-400 truncate">
+                                  @{w.ownerUsername}
+                                </div>
+                                <div className="text-[10px] font-mono-tabular text-[#8cff66] flex items-center gap-1 mt-0.5">
+                                  <Users className="w-3 h-3" />
+                                  <span>{isLive ? `${w.onlineCount} online` : '0 online'}</span>
+                                </div>
+                              </div>
                             </div>
-                          )}
-                          <div className="flex items-center gap-2 mt-auto">
                             <button
                               type="button"
                               disabled={busyWorldId === w.id}
                               onClick={() => void handleEnterWorldClick(w)}
-                              className={`${MC_GREEN} flex-1 min-h-[42px] text-xs`}
+                              className="mc-pe-btn-green w-full h-9 text-[11px]"
+                            >
+                              {busyWorldId === w.id ? 'Entrando...' : isCurrent ? 'Voltar' : 'Entrar'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Join private world by code */}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowCodeBox((v) => !v)}
+                      className="text-xs text-slate-300 hover:text-[#8cff66] flex items-center gap-1.5 font-semibold"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>{showCodeBox ? 'Esconder código privado' : 'Entrar com código privado'}</span>
+                    </button>
+                    {showCodeBox && (
+                      <form onSubmit={handleJoinByCode} className="mt-2 flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={joinCode}
+                          onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 10))}
+                          placeholder="CÓDIGO (EX: K7P9QM)"
+                          className="flex-1 min-h-[40px] bg-[#111317] border-2 border-black px-3 text-xs font-mono-tabular text-white outline-none focus:border-[#8cff66]"
+                        />
+                        <button type="submit" disabled={joiningByCode} className="mc-pe-btn h-10 px-5 text-xs">
+                          {joiningByCode ? 'Abrindo...' : 'Entrar'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {playTab === 'worlds' && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-slate-300">
+                      {account ? 'Gerencie seus mundos salvos na nuvem.' : 'Entre na sua conta para salvar mundos online.'}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      {activeWorld && authToken && (
+                        <button
+                          type="button"
+                          onClick={() => void onSaveCurrentWorld(activeWorld.id)}
+                          className="mc-pe-btn h-10 px-3 text-[11px] flex items-center gap-1.5"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>Salvar Atual</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!account) {
+                            setView('account');
+                            return;
+                          }
+                          setShowCreateForm((v) => !v);
+                        }}
+                        className="mc-pe-btn-green h-10 px-3 text-[11px] flex items-center gap-1"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Novo Mundo</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {showCreateForm && (
+                    <form onSubmit={handleCreateWorld} className="bg-[#181a1f] border-2 border-[#4f8b37] p-3 space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          required
+                          value={newName}
+                          onChange={(e) => setNewName(e.target.value)}
+                          placeholder="Nome do mundo"
+                          className="min-h-[40px] bg-[#101216] border-2 border-black px-3 text-xs text-white outline-none focus:border-[#8cff66]"
+                        />
+                        <input
+                          type="text"
+                          value={newDesc}
+                          onChange={(e) => setNewDesc(e.target.value)}
+                          placeholder="Descrição curta"
+                          className="min-h-[40px] bg-[#101216] border-2 border-black px-3 text-xs text-white outline-none focus:border-[#8cff66]"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 text-xs text-slate-200">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input type="checkbox" checked={newPublic} onChange={(e) => setNewPublic(e.target.checked)} className="w-4 h-4 accent-lime-500" />
+                          <span>Público em Realms</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input type="checkbox" checked={cloneCurrent} onChange={(e) => setCloneCurrent(e.target.checked)} className="w-4 h-4 accent-lime-500" />
+                          <span>Salvar construções atuais</span>
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button type="submit" disabled={creating} className="mc-pe-btn-green h-9 px-5 text-xs">
+                          {creating ? 'Salvando...' : 'Criar'}
+                        </button>
+                        <button type="button" onClick={() => setShowCreateForm(false)} className="mc-pe-btn h-9 px-4 text-xs">
+                          Cancelar
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {!account ? (
+                    <div className="bg-[#181a1f] border-2 border-black p-6 text-center space-y-3">
+                      <Lock className="w-8 h-8 text-amber-300 mx-auto" />
+                      <p className="text-xs text-slate-300">Faça login para criar e sincronizar mundos.</p>
+                      <button type="button" onClick={() => setView('account')} className="mc-pe-btn-green h-10 px-6 text-xs">
+                        Entrar / Criar Conta
+                      </button>
+                    </div>
+                  ) : myWorlds.length === 0 ? (
+                    <div className="bg-[#181a1f] border-2 border-black p-6 text-center text-xs text-slate-400">
+                      Nenhum mundo salvo ainda. Clique em <strong>Novo Mundo</strong> acima.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {myWorlds.map((w) => (
+                        <div key={w.id} className="bg-[#181a1f] border-2 border-black p-2.5 flex flex-col gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-display font-bold text-sm text-white truncate">{w.name}</span>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleWorldVisibility(w)}
+                              className="text-[10px] px-2 py-0.5 bg-black/50 border border-white/25 text-slate-200 shrink-0"
+                            >
+                              {w.isPublic ? 'Público' : 'Privado'}
+                            </button>
+                          </div>
+                          {!w.isPublic && (
+                            <div className="flex items-center justify-between bg-[#101216] px-2 py-1 border border-white/10 text-[11px] font-mono-tabular text-amber-300">
+                              <span>Código: {w.code}</span>
+                              <button type="button" onClick={() => handleCopyCode(w.code)} className="text-slate-300 hover:text-white">
+                                {copiedCode === w.code ? <Check className="w-3.5 h-3.5 text-[#8cff66]" /> : <Copy className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          )}
+                          <div className="flex items-center gap-1.5 mt-auto">
+                            <button
+                              type="button"
+                              disabled={busyWorldId === w.id}
+                              onClick={() => void handleEnterWorldClick(w)}
+                              className="mc-pe-btn-green flex-1 h-9 text-[11px]"
                             >
                               {busyWorldId === w.id ? 'Abrindo...' : 'Entrar'}
                             </button>
@@ -989,53 +1128,173 @@ export function MinecraftLobby({
                               type="button"
                               disabled={busyWorldId === w.id}
                               onClick={() => void handleDeleteWorld(w.id)}
-                              className="min-w-[42px] min-h-[42px] flex items-center justify-center bg-red-950/80 hover:bg-red-800 border-2 border-red-700/70 text-red-200 rounded-sm"
-                              title="Excluir mundo"
+                              className="w-9 h-9 bg-red-950 border-2 border-black text-red-200 flex items-center justify-center hover:bg-red-800"
+                              aria-label="Excluir mundo"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
-            {/* TAB 3: SKINS */}
-            {tab === 'skins' && (
-              <div className="space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
+          {/* ==================== ACHIEVEMENTS ==================== */}
+          {view === 'achievements' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {achievements.map((ach) => (
+                <div
+                  key={ach.id}
+                  className={`border-2 p-3 flex items-center gap-3 ${
+                    ach.done
+                      ? 'bg-[#21331a] border-[#6bc44f]'
+                      : 'bg-[#181a1f] border-black'
+                  }`}
+                >
+                  <div
+                    className={`w-11 h-11 border-2 border-black flex items-center justify-center shrink-0 ${
+                      ach.done ? 'bg-[#3c8527] text-yellow-200' : 'bg-[#2c2f36] text-slate-400'
+                    }`}
+                  >
+                    <Award className="w-6 h-6" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-pixel text-xs text-white truncate">{ach.title}</span>
+                      <span className={`text-[10px] font-mono-tabular shrink-0 ${ach.done ? 'text-[#8cff66]' : 'text-slate-400'}`}>
+                        {ach.progress}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">{ach.desc}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* ==================== SETTINGS ==================== */}
+          {view === 'settings' && (
+            <div className="space-y-3">
+              {settingsTab === 'graphics' ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {onToggleMute && (
+                      <button
+                        type="button"
+                        onClick={onToggleMute}
+                        className="mc-pe-btn h-11 px-4 text-xs flex items-center justify-center gap-2"
+                      >
+                        {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                        <span>{muted ? 'Som: Desligado' : 'Som: Ligado'}</span>
+                      </button>
+                    )}
+                    {onToggleFullscreen && (
+                      <button
+                        type="button"
+                        onClick={requestLandscapeFullscreen}
+                        className="mc-pe-btn h-11 px-4 text-xs flex items-center justify-center gap-2"
+                      >
+                        <Maximize2 className="w-4 h-4" />
+                        <span>Tela Cheia Deitada</span>
+                      </button>
+                    )}
+                  </div>
+                  {graphicsSettings && onGraphicsSettingsChange && (
+                    <GraphicsSettingsPanel
+                      settings={graphicsSettings}
+                      onChange={onGraphicsSettingsChange}
+                      getStats={getChunkStats}
+                    />
+                  )}
+                </>
+              ) : (
+                <GamepadSettingsPanel
+                  config={gamepadConfig}
+                  onChange={onGamepadConfigChange}
+                  compact
+                />
+              )}
+            </div>
+          )}
+
+          {/* ==================== STORE (SKIN PACKS) ==================== */}
+          {view === 'store' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 bg-[#181a1f] border-2 border-black p-3">
+                <div className="flex items-center gap-2.5">
+                  <ShoppingBag className="w-6 h-6 text-[#ffd84d]" />
                   <div>
-                    <h2 className="font-display text-base sm:text-lg font-bold text-white uppercase">
-                      Skin & Personagem
-                    </h2>
-                    <p className="text-xs text-slate-400">
-                      Escolha uma skin, mude as cores ou envie seu PNG.
-                    </p>
+                    <div className="font-pixel text-xs text-white">Pacote de Skins BlocoCraft</div>
+                    <div className="text-[11px] text-slate-300">Escolha qualquer visual grátis para usar offline ou online.</div>
                   </div>
                 </div>
+                <button type="button" onClick={() => setView('skins')} className="mc-pe-btn h-9 px-3 text-[11px] shrink-0">
+                  Editor
+                </button>
+              </div>
 
-                {/* Mobile inline 3D preview */}
-                <div className="md:hidden bg-[#14171d] border-2 border-[#303746] rounded-sm p-2 flex items-center justify-center">
-                  <SkinPreview3D
-                    skin={skinDraft}
-                    playerName={displayNameDraft || account?.displayName || guestName}
-                    size={150}
-                  />
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {SKIN_PRESETS.map((preset) => {
+                  const active = skin.skinId === preset.id && !skin.imageUrl;
+                  const nextSkin: PlayerSkinConfig = {
+                    skinId: preset.id,
+                    colors: { ...preset.colors },
+                    imageUrl: '',
+                  };
+                  return (
+                    <div
+                      key={preset.id}
+                      className={`bg-[#181a1f] border-2 p-2.5 flex flex-col items-center gap-2 ${
+                        active ? 'border-[#8cff66]' : 'border-black'
+                      }`}
+                    >
+                      <div className="flex gap-1">
+                        <span className="w-5 h-5 border border-black" style={{ background: preset.colors.skin }} />
+                        <span className="w-5 h-5 border border-black" style={{ background: preset.colors.hair }} />
+                        <span className="w-5 h-5 border border-black" style={{ background: preset.colors.shirt }} />
+                        <span className="w-5 h-5 border border-black" style={{ background: preset.colors.pants }} />
+                      </div>
+                      <div className="font-pixel text-[11px] text-white text-center truncate w-full">{preset.name}</div>
+                      <button
+                        type="button"
+                        disabled={savingSkin}
+                        onClick={() => {
+                          setSkinDraft(nextSkin);
+                          void handleSaveSkin(nextSkin);
+                        }}
+                        className={`${active ? 'mc-pe-btn' : 'mc-pe-btn-green'} w-full h-9 text-[10px]`}
+                      >
+                        {active ? 'Equipada' : 'Equipar'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-                <div className="bg-[#232833] border-2 border-[#363d4d] p-3 rounded-sm">
+          {/* ==================== SKINS EDITOR ==================== */}
+          {view === 'skins' && (
+            <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-4">
+              <div className="bg-[#181a1f] border-2 border-black p-3 flex flex-col items-center justify-center">
+                <SkinPreview3D skin={skinDraft} playerName={displayNameDraft || displayName} size={146} />
+              </div>
+
+              <div className="space-y-3">
+                <div className="bg-[#181a1f] border-2 border-black p-3">
                   <label className="block text-[11px] font-semibold uppercase text-slate-300 mb-1">
-                    Nome exibido acima da cabeça
+                    Nome exibido
                   </label>
                   <input
                     type="text"
                     value={displayNameDraft}
                     onChange={(e) => setDisplayNameDraft(e.target.value.slice(0, 24))}
                     placeholder="Seu apelido"
-                    className="w-full min-h-[44px] bg-[#11141a] border-2 border-[#3e4656] px-3 text-sm text-white outline-none focus:border-lime-400 rounded-sm"
+                    className="w-full min-h-[40px] bg-[#101216] border-2 border-black px-3 text-sm text-white outline-none focus:border-[#8cff66]"
                   />
                 </div>
 
@@ -1053,29 +1312,23 @@ export function MinecraftLobby({
                             imageUrl: '',
                           })
                         }
-                        className={`min-h-[58px] p-2.5 text-left border-2 transition-colors rounded-sm ${
-                          selected
-                            ? 'bg-[#2a3b23] border-lime-400'
-                            : 'bg-[#232833] border-[#3a4252] hover:border-slate-400'
+                        className={`p-2 text-left border-2 ${
+                          selected ? 'bg-[#2a3b23] border-[#8cff66]' : 'bg-[#181a1f] border-black'
                         }`}
                       >
-                        <div className="flex gap-1 mb-1.5">
-                          <span className="w-4 h-4 border border-black/40" style={{ background: preset.colors.skin }} />
-                          <span className="w-4 h-4 border border-black/40" style={{ background: preset.colors.hair }} />
-                          <span className="w-4 h-4 border border-black/40" style={{ background: preset.colors.shirt }} />
-                          <span className="w-4 h-4 border border-black/40" style={{ background: preset.colors.pants }} />
+                        <div className="flex gap-1 mb-1">
+                          <span className="w-3.5 h-3.5 border border-black/50" style={{ background: preset.colors.skin }} />
+                          <span className="w-3.5 h-3.5 border border-black/50" style={{ background: preset.colors.shirt }} />
+                          <span className="w-3.5 h-3.5 border border-black/50" style={{ background: preset.colors.pants }} />
                         </div>
-                        <div className="text-xs font-bold text-white truncate">{preset.name}</div>
+                        <div className="text-[11px] font-bold text-white truncate">{preset.name}</div>
                       </button>
                     );
                   })}
                 </div>
 
-                <div className="bg-[#232833] border-2 border-[#363d4d] p-3 rounded-sm">
-                  <div className="text-[11px] font-semibold uppercase text-slate-300 mb-2">
-                    Cores personalizadas
-                  </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+                <div className="bg-[#181a1f] border-2 border-black p-3">
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                     {(
                       [
                         ['skin', 'Pele'],
@@ -1086,7 +1339,7 @@ export function MinecraftLobby({
                         ['eyes', 'Olhos'],
                       ] as Array<[keyof SkinColors, string]>
                     ).map(([key, label]) => (
-                      <label key={key} className="flex flex-col items-center gap-1 text-[11px] text-slate-300 cursor-pointer">
+                      <label key={key} className="flex flex-col items-center gap-1 text-[10px] text-slate-300 cursor-pointer">
                         <input
                           type="color"
                           value={skinDraft.colors[key]}
@@ -1097,7 +1350,7 @@ export function MinecraftLobby({
                               colors: { ...prev.colors, [key]: e.target.value },
                             }))
                           }
-                          className="w-full h-9 bg-transparent border border-white/20 cursor-pointer rounded-sm"
+                          className="w-full h-8 bg-transparent border border-white/20 cursor-pointer"
                         />
                         <span>{label}</span>
                       </label>
@@ -1105,8 +1358,8 @@ export function MinecraftLobby({
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
-                  <label className={`${MC_STONE} min-h-[44px] px-4 text-xs flex items-center justify-center gap-2 cursor-pointer`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="mc-pe-btn h-10 px-4 text-xs flex items-center gap-2 cursor-pointer">
                     <Upload className="w-4 h-4" />
                     <span>{skinDraft.imageUrl ? 'Trocar PNG' : 'Enviar Skin PNG'}</span>
                     <input
@@ -1120,174 +1373,125 @@ export function MinecraftLobby({
                     type="button"
                     disabled={savingSkin}
                     onClick={() => void handleSaveSkin()}
-                    className={`${MC_GREEN} min-h-[44px] px-6 text-xs`}
+                    className="mc-pe-btn-green h-10 px-6 text-xs"
                   >
                     {savingSkin ? 'Salvando...' : 'Aplicar Skin'}
                   </button>
                 </div>
               </div>
-            )}
+            </div>
+          )}
 
-            {/* TAB 4: USB / BLUETOOTH CONTROLLER SETTINGS */}
-            {tab === 'controller' && (
-              <div className="space-y-3">
-                <div>
-                  <h2 className="font-display text-base sm:text-lg font-bold text-white uppercase">
-                    Controle USB / Bluetooth
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Configure cima, baixo, esquerda, direita, câmera, sensibilidade e todos os botões.
+          {/* ==================== ACCOUNT ==================== */}
+          {view === 'account' && (
+            <div className="max-w-md mx-auto">
+              {account ? (
+                <div className="bg-[#181a1f] border-2 border-black p-5 space-y-4 text-center">
+                  <div className="w-12 h-12 mx-auto bg-[#2a4a20] border-2 border-black flex items-center justify-center">
+                    <KeyRound className="w-6 h-6 text-[#8cff66]" />
+                  </div>
+                  <div>
+                    <div className="font-pixel text-base text-white">{account.displayName}</div>
+                    <div className="text-xs font-mono-tabular text-slate-400">@{account.username}</div>
+                  </div>
+                  <p className="text-xs text-slate-300">
+                    Conta conectada! Seus mundos online, skins e chats ficam salvos.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogoutClick()}
+                    className="mc-pe-btn w-full h-11 text-xs flex items-center justify-center gap-2"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Sair da Conta</span>
+                  </button>
                 </div>
-                <GamepadSettingsPanel
-                  config={gamepadConfig}
-                  onChange={onGamepadConfigChange}
-                  compact
-                />
-              </div>
-            )}
-
-            {/* TAB 5: ACCOUNT */}
-            {tab === 'account' && (
-              <div className="max-w-md mx-auto space-y-4">
-                {account ? (
-                  <div className="bg-[#232833] border-2 border-[#363d4d] p-5 space-y-4 text-center rounded-sm">
-                    <div className="w-12 h-12 mx-auto bg-emerald-600/25 border-2 border-emerald-500 flex items-center justify-center">
-                      <User className="w-6 h-6 text-lime-300" />
-                    </div>
-                    <div>
-                      <div className="font-display text-lg font-bold text-white">{account.displayName}</div>
-                      <div className="text-xs font-mono-tabular text-slate-400">@{account.username}</div>
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Sua conta está conectada. Seus mundos, Realms, chats e skins ficam salvos na nuvem.
-                    </p>
+              ) : (
+                <div className="bg-[#181a1f] border-2 border-black p-4 space-y-3">
+                  <div className="grid grid-cols-2 border-2 border-black">
                     <button
                       type="button"
-                      onClick={() => void handleLogoutClick()}
-                      className={`${MC_STONE} w-full min-h-[44px] text-xs flex items-center justify-center gap-2`}
+                      onClick={() => {
+                        setAuthMode('login');
+                        setAuthError(null);
+                      }}
+                      className={`h-10 text-xs font-pixel ${
+                        authMode === 'login' ? 'bg-[#3c8527] text-white' : 'bg-[#2c2f36] text-slate-300'
+                      }`}
                     >
-                      <LogOut className="w-4 h-4" />
-                      <span>Sair da Conta</span>
+                      Entrar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('register');
+                        setAuthError(null);
+                      }}
+                      className={`h-10 text-xs font-pixel ${
+                        authMode === 'register' ? 'bg-[#3c8527] text-white' : 'bg-[#2c2f36] text-slate-300'
+                      }`}
+                    >
+                      Criar Conta
                     </button>
                   </div>
-                ) : (
-                  <div className="bg-[#232833] border-2 border-[#363d4d] p-4 sm:p-5 space-y-4 rounded-sm">
-                    <div className="flex border-2 border-[#15181e]">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAuthMode('login');
-                          setAuthError(null);
-                        }}
-                        className={`flex-1 min-h-[44px] text-xs font-display font-bold uppercase ${
-                          authMode === 'login' ? 'bg-[#3c8527] text-white' : 'bg-[#1a1d24] text-slate-300'
-                        }`}
-                      >
-                        Entrar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAuthMode('register');
-                          setAuthError(null);
-                        }}
-                        className={`flex-1 min-h-[44px] text-xs font-display font-bold uppercase ${
-                          authMode === 'register' ? 'bg-[#3c8527] text-white' : 'bg-[#1a1d24] text-slate-300'
-                        }`}
-                      >
-                        Criar Conta
-                      </button>
+
+                  {authError && (
+                    <div className="px-3 py-2 bg-red-950 border-2 border-red-700 text-red-200 text-xs">
+                      {authError}
                     </div>
+                  )}
 
-                    {authError && (
-                      <div className="px-3 py-2 bg-red-950/75 border-2 border-red-700 text-red-200 text-xs">
-                        {authError}
-                      </div>
-                    )}
-
-                    <form onSubmit={handleAuthSubmit} className="space-y-3">
+                  <form onSubmit={handleAuthSubmit} className="space-y-2.5">
+                    <input
+                      type="text"
+                      required
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="Usuário"
+                      autoComplete="username"
+                      className="w-full min-h-[42px] bg-[#101216] border-2 border-black px-3 text-sm text-white outline-none focus:border-[#8cff66]"
+                    />
+                    <input
+                      type="password"
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Senha (mínimo 3 caracteres)"
+                      autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                      className="w-full min-h-[42px] bg-[#101216] border-2 border-black px-3 text-sm text-white outline-none focus:border-[#8cff66]"
+                    />
+                    {authMode === 'register' && (
                       <input
                         type="text"
-                        required
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                        placeholder="Usuário (ex: steve_br)"
-                        autoComplete="username"
-                        className="w-full min-h-[44px] bg-[#11141a] border-2 border-[#3e4656] px-3 text-sm text-white outline-none focus:border-lime-400 rounded-sm"
+                        value={displayNameDraft}
+                        onChange={(e) => setDisplayNameDraft(e.target.value.slice(0, 24))}
+                        placeholder="Apelido no jogo (opcional)"
+                        className="w-full min-h-[42px] bg-[#101216] border-2 border-black px-3 text-sm text-white outline-none focus:border-[#8cff66]"
                       />
-                      <input
-                        type="password"
-                        required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Senha (mínimo 3 caracteres)"
-                        autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
-                        className="w-full min-h-[44px] bg-[#11141a] border-2 border-[#3e4656] px-3 text-sm text-white outline-none focus:border-lime-400 rounded-sm"
-                      />
-                      {authMode === 'register' && (
-                        <input
-                          type="text"
-                          value={displayNameDraft}
-                          onChange={(e) => setDisplayNameDraft(e.target.value.slice(0, 24))}
-                          placeholder="Apelido no jogo (opcional)"
-                          className="w-full min-h-[44px] bg-[#11141a] border-2 border-[#3e4656] px-3 text-sm text-white outline-none focus:border-lime-400 rounded-sm"
-                        />
-                      )}
-                      <button
-                        type="submit"
-                        disabled={authBusy}
-                        className={`${MC_GREEN} w-full min-h-[46px] text-sm flex items-center justify-center gap-2`}
-                      >
-                        <LogIn className="w-4 h-4" />
-                        <span>{authBusy ? 'Aguarde...' : authMode === 'register' ? 'Criar Conta' : 'Entrar'}</span>
-                      </button>
-                    </form>
-
-                    <div className="flex items-center gap-2 text-[10px] text-slate-500 uppercase">
-                      <div className="flex-1 h-px bg-white/10" />
-                      <span>ou</span>
-                      <div className="flex-1 h-px bg-white/10" />
-                    </div>
-
+                    )}
                     <button
-                      type="button"
+                      type="submit"
                       disabled={authBusy}
-                      onClick={() => void handleGoogleLogin()}
-                      className={`${MC_STONE} w-full min-h-[44px] text-xs`}
+                      className="mc-pe-btn-green w-full h-11 text-xs flex items-center justify-center gap-2"
                     >
-                      Entrar com Google
+                      <LogIn className="w-4 h-4" />
+                      <span>{authBusy ? 'Aguarde...' : authMode === 'register' ? 'Criar Conta' : 'Entrar'}</span>
                     </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </main>
-        </div>
+                  </form>
 
-        {/* Sticky Mobile Bottom Play Bar (Easy 1-Thumb Access) */}
-        <footer className="md:hidden bg-[#14171d] border-t-2 border-[#2a303d] px-3 py-2.5 flex items-center gap-2 shrink-0">
-          {activeWorld && authToken && (
-            <button
-              type="button"
-              onClick={() => void onSaveCurrentWorld(activeWorld.id)}
-              aria-label="Salvar mundo"
-              className={`${MC_STONE} min-w-[46px] min-h-[46px] flex items-center justify-center shrink-0`}
-            >
-              <Save className="w-4 h-4 text-amber-300" />
-            </button>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => void handleGoogleLogin()}
+                    className="mc-pe-btn w-full h-10 text-xs"
+                  >
+                    Entrar com Google
+                  </button>
+                </div>
+              )}
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              if (started) onClose();
-              else onPlayOffline();
-            }}
-            className={`${MC_GREEN} flex-1 min-h-[46px] text-sm flex items-center justify-center gap-2`}
-          >
-            <span>{started ? 'Continuar Jogo' : 'Jogar Offline'}</span>
-          </button>
-        </footer>
+        </main>
       </div>
     </div>
   );

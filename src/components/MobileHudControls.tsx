@@ -92,8 +92,8 @@ export function MobileHudControls({
   const btnBase =
     'pointer-events-auto touch-none select-none flex items-center justify-center border-2 transition-transform duration-75 active:scale-95';
   const classicCell =
-    'bg-slate-900/55 border-white/25 text-white/90 backdrop-blur-[2px] shadow-md';
-  const classicActive = 'bg-white/30 border-white/70 text-white';
+    'bg-slate-950/65 border-white/30 text-white/95 shadow-md';
+  const classicActive = 'bg-white/35 border-white/80 text-white';
 
   return (
     <>
@@ -104,7 +104,7 @@ export function MobileHudControls({
         onPointerMove={handlePadPointerMove}
         onPointerUp={handlePadPointerUp}
         onPointerCancel={handlePadPointerUp}
-        className="pointer-events-auto touch-none select-none fixed left-3 bottom-20 sm:left-5 sm:bottom-5 z-20 grid grid-cols-3 grid-rows-3 w-[132px] h-[132px] sm:w-[144px] sm:h-[144px] gap-1"
+        className="pointer-events-auto touch-none select-none fixed left-3 bottom-16 sm:left-5 sm:bottom-4 z-20 grid grid-cols-3 grid-rows-3 w-[124px] h-[124px] sm:w-[138px] sm:h-[138px] gap-1"
         aria-label="Direcional clássico mobile"
       >
         {/* Top-Left diagonal */}
@@ -192,7 +192,7 @@ export function MobileHudControls({
       </div>
 
       {/* Bottom-Right: Classic Jump / Fly Ascend & Descend Only */}
-      <div className="pointer-events-none fixed right-3 bottom-20 sm:right-5 sm:bottom-5 z-20 flex flex-col gap-2.5 items-end">
+      <div className="pointer-events-none fixed right-3 bottom-16 sm:right-5 sm:bottom-4 z-20 flex flex-col gap-2.5 items-end">
         {flyMode && (
           <button
             type="button"

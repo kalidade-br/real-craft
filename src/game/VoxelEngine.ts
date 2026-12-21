@@ -176,6 +176,7 @@ export interface EngineCallbacks {
   onNearbyVehicleChange?: (nearby: NearbyVehicleInfo | null) => void;
   onVehicleStateEmit?: (state: VehicleNetState) => void;
   onNearbyCommerceChange?: (anchor: CommerceAnchor | null) => void;
+  onLoadProgress?: (progress: number, label: string) => void;
 }
 
 type CombinedTarget =
@@ -471,8 +472,10 @@ export class VoxelEngine {
     this.dirLight = new DirectionalLight('sun-dir', new Vector3(-0.45, -1, -0.35), this.scene);
     this.dirLight.position = new Vector3(0, 62, 0);
 
+    this.callbacks.onLoadProgress?.(0.12, 'Preparando texturas...');
     const grassTuftTex = createGrassTuftTexture(this.scene);
     const atlasTex = createVoxelAtlasTexture(this.scene);
+    this.callbacks.onLoadProgress?.(0.28, 'Configurando materiais...');
 
     this.opaqueMat = new StandardMaterial('voxel-opaque-mat', this.scene);
     this.opaqueMat.diffuseTexture = atlasTex;
@@ -639,7 +642,9 @@ export class VoxelEngine {
       this.pitch = TOWN_SPAWN.pitch;
     }
     this.camera.position.copyFrom(this.pos);
+    this.callbacks.onLoadProgress?.(0.42, 'Gerando terreno inicial...');
     this.world.ensureInitialChunksAround(this.pos.x, this.pos.z);
+    this.callbacks.onLoadProgress?.(0.62, 'Ajustando iluminação...');
     this.syncLampLights(true);
 
     this.callbacks.onModifiedCountChange?.(this.world.modifiedCount);
@@ -694,7 +699,20 @@ export class VoxelEngine {
     this.furnitureManager.setWorldColliderQuery((bx, by, bz) =>
       this.world.getBlockColliders(bx, by, bz)
     );
-    void this.furnitureManager.loadAsync();
+    this.callbacks.onLoadProgress?.(0.72, 'Carregando móveis aos poucos...');
+    void this.furnitureManager
+      .loadAsync((ratio) => {
+        const pct = 0.72 + ratio * 0.25;
+        this.callbacks.onLoadProgress?.(
+          Math.min(0.97, pct),
+          ratio < 1 ? 'Carregando móveis...' : 'Finalizando mundo...'
+        );
+      })
+      .then(() => {
+        if (!this.disposed) {
+          this.callbacks.onLoadProgress?.(1, 'Pronto!');
+        }
+      });
     this.venezianaManager = new VenezianaWindowManager(this.scene);
     this.venezianaManager.sync(this.world.getVenezianaWindowStates());
     this.remotePlayersManager = new RemotePlayersManager(this.scene);
@@ -751,7 +769,9 @@ export class VoxelEngine {
     this.engine.runRenderLoop(() => {
       if (this.disposed) return;
       const now = performance.now();
-      const cap = this.graphicsSettings.targetFpsCap;
+      const cap = !this.started
+        ? 24
+        : this.graphicsSettings.targetFpsCap;
       if (cap > 0 && this.lastFrameRenderMs > 0) {
         const minInterval = 1000 / cap - 1.5;
         if (now - this.lastFrameRenderMs < minInterval) {
@@ -1640,6 +1660,10 @@ export class VoxelEngine {
       z: this.pos.z,
       yaw: this.yaw,
     };
+  }
+
+  public requestFurniturePreviews(): void {
+    this.furnitureManager?.startPreviewCapture();
   }
 
   public applyRemoteWorldDelta(voxels: VoxelSnapshot[], furniture?: FurnitureSaveData): void {
@@ -5799,6 +5823,21 @@ export class VoxelEngine {
     this.venezianaManager.update(dt);
     this.remotePlayersManager.sync(this.remotePlayersTarget, dt);
 
+    if (!this.started) {
+      // Lightweight scenic orbit camera around current position on title screen
+      this.orbitAngle += dt * 0.1;
+      const cx = this.pos.x + Math.cos(this.orbitAngle) * 18;
+      const cz = this.pos.z + Math.sin(this.orbitAngle) * 18;
+      this.camera.position.set(cx, this.pos.y + 8.5, cz);
+      this.camera.setTarget(new Vector3(this.pos.x, this.pos.y + 1.0, this.pos.z));
+      this.grassMat.setVector3('cameraPos', this.camera.position);
+      this.targetBox.setEnabled(false);
+      this.crackBox.setEnabled(false);
+      this.handMesh.setEnabled(false);
+      this.furnitureManager.hideGhost();
+      return;
+    }
+
     // Live spatial audio + wall muffling + subtle camera sub-bass micro-shake for Sony AV rack!
     const nearestRack = this.furnitureManager.getNearestSonyRackPos(
       this.camera.position.x,
@@ -5818,8 +5857,7 @@ export class VoxelEngine {
         effVol = Math.max(0, Math.min(100, Math.round(st.volume * distFactor * wallFactor)));
       }
       sonyAudioEngine.updateSpatialAudio(effVol, occluded, dt);
-      // Calculate subtle physical chest-thumping camera shake when standing close at high bass
-      if (this.started && st.power && st.playing && st.rumbleDrive > 0.35 && nearestRack.dist < 6.0) {
+      if (st.power && st.playing && st.rumbleDrive > 0.35 && nearestRack.dist < 6.0) {
         const near = Math.max(0, 1 - nearestRack.dist / 6.0);
         this.pendingBassShakeAmp = (st.rumbleDrive - 0.35) * near * 0.014;
       } else {
@@ -5829,22 +5867,6 @@ export class VoxelEngine {
       sonyAudioEngine.setActiveRack(null);
       sonyAudioEngine.updateSpatialAudio(0, false, dt);
       this.pendingBassShakeAmp = 0;
-    }
-
-    if (!this.started) {
-      // Gentle scenic orbit camera around current position on start screen
-      this.orbitAngle += dt * 0.14;
-      const cx = this.pos.x + Math.cos(this.orbitAngle) * 18;
-      const cz = this.pos.z + Math.sin(this.orbitAngle) * 18;
-      this.camera.position.set(cx, this.pos.y + 8.5, cz);
-      this.camera.setTarget(new Vector3(this.pos.x, this.pos.y + 1.0, this.pos.z));
-      this.grassMat.setVector3('cameraPos', this.camera.position);
-      this.targetBox.setEnabled(false);
-      this.crackBox.setEnabled(false);
-      this.handMesh.setEnabled(false);
-      this.furnitureManager.hideGhost();
-      this.vehicles3D.update(dt, null);
-      return;
     }
 
     this.updatePlayer(dt);

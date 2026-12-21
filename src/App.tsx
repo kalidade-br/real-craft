@@ -63,6 +63,8 @@ import { MarketCheckoutModal } from './components/MarketCheckoutModal';
 import { MarketShelfModal } from './components/MarketShelfModal';
 import { SleepOverlay } from './components/SleepOverlay';
 import { VoiceHudBar } from './components/VoiceHudBar';
+import { LoadingScreen } from './components/LoadingScreen';
+import { RotateDeviceOverlay } from './components/RotateDeviceOverlay';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import type { CommerceAnchor } from './game/cityCommerce3D';
 import {
@@ -350,6 +352,10 @@ export default function App() {
 
   const [started, setStarted] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [bootProgress, setBootProgress] = useState(0.05);
+  const [bootLabel, setBootLabel] = useState('Iniciando BlocoCraft 3D...');
+  const [bootDone, setBootDone] = useState(false);
+  const [worldEnteringMsg, setWorldEnteringMsg] = useState<string | null>(null);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [controlMode, setControlMode] = useState<ControlMode>(initialPrefs.controlMode);
@@ -1226,9 +1232,28 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
+    let cancelled = false;
+    let initTimer: number | null = null;
     let engine: VoxelEngine | null = null;
-    try {
-      engine = new VoxelEngine(canvas, {
+    let voiceManager: ProximityVoiceManager | null = null;
+    let mpClient: MultiplayerClient | null = null;
+
+    const boot = () => {
+      if (cancelled) return;
+      try {
+        setBootProgress(0.08);
+        setBootLabel('Iniciando motor 3D...');
+        engine = new VoxelEngine(canvas, {
+      onLoadProgress: (progress, label) => {
+        if (cancelled) return;
+        setBootProgress(progress);
+        setBootLabel(label);
+        if (progress >= 1) {
+          window.setTimeout(() => {
+            if (!cancelled) setBootDone(true);
+          }, 180);
+        }
+      },
       onTargetChange: (name) => setTargetBlockName(name),
       onPositionChange: (x, y, z) => setCoords({ x, y, z }),
       onPointerLockChange: (locked) => setPointerLocked(locked),
@@ -1310,11 +1335,13 @@ export default function App() {
       console.warn('WebGL 3D engine unavailable:', err instanceof Error ? err.message : err);
       engine = null;
       setWebglUnavailable(true);
+      setBootProgress(1);
+      setBootDone(true);
     }
 
     engineRef.current = engine;
 
-    const voiceManager = new ProximityVoiceManager({
+    voiceManager = new ProximityVoiceManager({
       onSendOffer: (toId, sdp, directCall) => {
         mpClientRef.current?.sendVoiceOffer(toId, sdp, directCall);
       },
@@ -1351,10 +1378,10 @@ export default function App() {
     });
     voiceManagerRef.current = voiceManager;
 
-    const mpClient = new MultiplayerClient(skinRef.current, {
+    mpClient = new MultiplayerClient(skinRef.current, {
       onJoined: (info) => {
         engine?.setVehicleSelfPlayerId(info.selfId);
-        voiceManager.setSelfId(info.selfId);
+        voiceManager?.setSelfId(info.selfId);
         setChatMessages(info.messages);
         if (typeof info.clockMinutes === 'number') {
           applySyncedClockRef.current?.(info.clockMinutes, info.timeOfDay, true);
@@ -1368,7 +1395,7 @@ export default function App() {
       onPlayersChange: (players) => {
         setRemotePlayers(players);
         engine?.setRemotePlayersTarget(players);
-        voiceManager.setRemotePlayers(players);
+        voiceManager?.setRemotePlayers(players);
       },
       onWorldDelta: (voxels, furniture) => {
         engine?.applyRemoteWorldDelta(voxels, furniture);
@@ -1400,16 +1427,16 @@ export default function App() {
         setChatMessages((prev) => [...prev.slice(-49), msg]);
       },
       onVoiceOffer: (fromId, sdp, directCall) => {
-        void voiceManager.handleOffer(fromId, sdp, directCall);
+        void voiceManager?.handleOffer(fromId, sdp, directCall);
       },
       onVoiceAnswer: (fromId, sdp) => {
-        void voiceManager.handleAnswer(fromId, sdp);
+        void voiceManager?.handleAnswer(fromId, sdp);
       },
       onVoiceIce: (fromId, candidate) => {
-        void voiceManager.handleIce(fromId, candidate);
+        void voiceManager?.handleIce(fromId, candidate);
       },
       onVoiceState: (fromId, mutedState, speakingState, inCallWith, callAction) => {
-        voiceManager.handlePeerState(fromId, mutedState, speakingState, inCallWith, callAction);
+        voiceManager?.handlePeerState(fromId, mutedState, speakingState, inCallWith, callAction);
       },
       onPixReceived: (ev) => {
         const cur = bankAccountRef.current;
@@ -1461,30 +1488,40 @@ export default function App() {
       onError: (message) => showActionToast(message),
     });
     if (engine) {
-      mpClient.setMotionGetter(() => engine!.getPlayerSyncState());
-      engine.registerTvOverlayElement(tvOverlayRef.current);
-      engine.registerPcOverlayElement(pcOverlayRef.current);
-      engine.setControlMode(initialPrefs.controlMode);
-      engine.applyGraphicsSettings(initialPrefs.graphics ?? getDefaultGraphicsSettings());
-      engine.setTimeOfDay(initialPrefs.timeOfDay);
-      engine.setSculptShape(initialPrefs.sculptShape);
-      engine.setSlabThin(initialPrefs.slabThin ?? true);
-      engine.setSlabCenter(Boolean(initialPrefs.slabCenter));
-      engine.setSculptRotationMode(initialPrefs.sculptRotationMode);
-      engine.setNibSideMode(initialPrefs.nibSideMode ?? 'auto');
-      engine.setNibSize(initialPrefs.nibSize ?? 2);
-      engine.setFillSpaceMode(Boolean(initialPrefs.fillSpaceMode));
-      engine.setPaintColor(initialPrefs.paintColor);
-      engine.setSelectedBlock(initialPrefs.hotbar[initialPrefs.activeSlot], initialPrefs.activeSlot);
-      engine.setModalOpen(true);
+      const eng = engine;
+      const client = mpClient;
+      client.setMotionGetter(() => eng.getPlayerSyncState());
+      eng.registerTvOverlayElement(tvOverlayRef.current);
+      eng.registerPcOverlayElement(pcOverlayRef.current);
+      eng.setControlMode(initialPrefs.controlMode);
+      eng.applyGraphicsSettings(initialPrefs.graphics ?? getDefaultGraphicsSettings());
+      eng.setTimeOfDay(initialPrefs.timeOfDay);
+      eng.setSculptShape(initialPrefs.sculptShape);
+      eng.setSlabThin(initialPrefs.slabThin ?? true);
+      eng.setSlabCenter(Boolean(initialPrefs.slabCenter));
+      eng.setSculptRotationMode(initialPrefs.sculptRotationMode);
+      eng.setNibSideMode(initialPrefs.nibSideMode ?? 'auto');
+      eng.setNibSize(initialPrefs.nibSize ?? 2);
+      eng.setFillSpaceMode(Boolean(initialPrefs.fillSpaceMode));
+      eng.setPaintColor(initialPrefs.paintColor);
+      eng.setSelectedBlock(initialPrefs.hotbar[initialPrefs.activeSlot], initialPrefs.activeSlot);
+      eng.setModalOpen(true);
     }
     mpClientRef.current = mpClient;
     soundManager.setMuted(initialPrefs.muted);
+    };
+
+    // Defer heavy 3D engine initialization by one frame so the loading screen paints instantly
+    initTimer = window.setTimeout(boot, 16);
 
     return () => {
-      voiceManager.disable();
+      cancelled = true;
+      if (initTimer !== null) {
+        window.clearTimeout(initTimer);
+      }
+      voiceManager?.disable();
       voiceManagerRef.current = null;
-      mpClient.disconnect();
+      mpClient?.disconnect();
       mpClientRef.current = null;
       if (engine) {
         engine.registerTvOverlayElement(null);
@@ -1668,6 +1705,10 @@ export default function App() {
     const syncConnected = () => setGamepadConnected(getConnectedGamepads().length > 0);
     const onConnect = (e: GamepadEvent) => {
       syncConnected();
+      if (!rafId) {
+        lastTs = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
       showActionToast(`Controle conectado: ${e.gamepad.id.slice(0, 28)}`);
     };
     const onDisconnect = () => {
@@ -1684,6 +1725,7 @@ export default function App() {
     let prevConnected = getConnectedGamepads().length > 0;
 
     const tick = (now: number) => {
+      rafId = 0;
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
 
@@ -1695,6 +1737,11 @@ export default function App() {
         setGamepadConnected(nowConnected);
       }
 
+      if (!gp) {
+        // Completely pause polling RAF when no controller is connected
+        return;
+      }
+
       const isModalOpen =
         lobbyOpen ||
         gamepadModalOpen ||
@@ -1704,7 +1751,7 @@ export default function App() {
         Boolean(wiringPrompt) ||
         youtubeOpen;
 
-      if (!started || !engine || !gp || gamepadModalOpen || lobbyOpen) {
+      if (!started || !engine || gamepadModalOpen || lobbyOpen) {
         engine?.setGamepadInput(0, 0, false, false, false, false);
         gpPrevPressedRef.current.clear();
         gpBreakRepeatRef.current = 0;
@@ -1824,9 +1871,11 @@ export default function App() {
       rafId = requestAnimationFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
+    if (getConnectedGamepads().length > 0) {
+      rafId = requestAnimationFrame(tick);
+    }
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('gamepadconnected', onConnect);
       window.removeEventListener('gamepaddisconnected', onDisconnect);
       engineRef.current?.setGamepadInput(0, 0, false, false, false, false);
@@ -2048,10 +2097,12 @@ export default function App() {
         lastPaydayMonthKey: nextLastPayday,
       };
       gameClockRef.current = nextClock;
-      setGameClock(nextClock);
-
       tickCount++;
-      if (tickCount % 5 === 0 || pendingPaydays.length > 0) {
+      // Throttle React state update to ~2.5s intervals (or immediately on payday/period change) to prevent full-tree lag
+      if (tickCount % 3 === 0 || pendingPaydays.length > 0 || prevCal.timeOfDay !== nextCal.timeOfDay) {
+        setGameClock(nextClock);
+      }
+      if (tickCount % 6 === 0 || pendingPaydays.length > 0) {
         saveGameClock(nextClock);
       }
     }, 1000);
@@ -2079,7 +2130,13 @@ export default function App() {
 
   const handleToggleFullscreen = () => {
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
+      document.documentElement
+        .requestFullscreen?.()
+        .then(() => {
+          const ori = screen.orientation as unknown as { lock?: (mode: string) => Promise<void> };
+          return ori?.lock?.('landscape');
+        })
+        .catch(() => {});
     } else {
       document.exitFullscreen?.().catch(() => {});
     }
@@ -4109,7 +4166,7 @@ export default function App() {
         />
       )}
 
-      {/* Minecraft-style Lobby, Saved Worlds, Friend Join, Skins & Auth */}
+      {/* Minecraft-style Lobby, Classic PE Title Screen, Realms, Achievements, Settings, Store, Skins & Auth */}
       <MinecraftLobby
         open={lobbyOpen}
         started={started}
@@ -4123,12 +4180,22 @@ export default function App() {
         onlinePlayersCount={remotePlayers.length + (wsStatus === 'connected' ? 1 : 0)}
         gamepadConfig={gamepadConfig}
         gamepadConnected={gamepadConnected}
+        graphicsSettings={graphicsSettings}
+        muted={muted}
+        modifiedCount={modifiedCount}
+        calendarDay={calendarState.day}
+        bankBalance={bankAccount.bankBalance}
+        onToggleMute={handleToggleMute}
+        onToggleFullscreen={handleToggleFullscreen}
+        onGraphicsSettingsChange={handleGraphicsSettingsChange}
+        getChunkStats={getChunkStats}
         onGamepadConfigChange={handleGamepadConfigChange}
         onClose={() => {
           setLobbyOpen(false);
           setPaused(false);
           engineRef.current?.setModalOpen(false);
           engineRef.current?.enterGame();
+          engineRef.current?.requestFurniturePreviews();
         }}
         onPlayOffline={() => {
           mpClientRef.current?.disconnect();
@@ -4140,6 +4207,7 @@ export default function App() {
           setPaused(false);
           engineRef.current?.setModalOpen(false);
           engineRef.current?.enterGame();
+          window.setTimeout(() => engineRef.current?.requestFurniturePreviews(), 1500);
         }}
         onAuthSuccess={(token, profile) => {
           setAuthToken(token);
@@ -4164,28 +4232,33 @@ export default function App() {
           mpClientRef.current?.sendSkinUpdate(nextName, nextSkin);
         }}
         onEnterWorld={(detail: WorldDetail) => {
-          const engine = engineRef.current;
-          if (engine) {
-            engine.importMapBackupSnapshot(
-              (detail.worldData?.world ?? { deltas: {} }) as WorldSaveData,
-              (detail.worldData?.furniture ?? { placed: [], removedDefaults: [] }) as FurnitureSaveData
-            );
-            engine.setTimeOfDay(detail.timeOfDay);
-          }
-          setTimeOfDay(detail.timeOfDay);
-          setChatMessages(detail.messages ?? []);
-          setActiveWorld(detail);
-          setLobbyOpen(false);
-          setStarted(true);
-          setPaused(false);
-          engineRef.current?.setModalOpen(false);
-          engineRef.current?.enterGame();
-          mpClientRef.current?.connect(detail.id, {
-            worldCode: detail.code,
-            token: authToken ?? undefined,
-            guestName: account?.displayName || guestName,
-            skin,
-          });
+          setWorldEnteringMsg(`Carregando "${detail.name}"...`);
+          window.setTimeout(() => {
+            const engine = engineRef.current;
+            if (engine) {
+              engine.importMapBackupSnapshot(
+                (detail.worldData?.world ?? { deltas: {} }) as WorldSaveData,
+                (detail.worldData?.furniture ?? { placed: [], removedDefaults: [] }) as FurnitureSaveData
+              );
+              engine.setTimeOfDay(detail.timeOfDay);
+            }
+            setTimeOfDay(detail.timeOfDay);
+            setChatMessages(detail.messages ?? []);
+            setActiveWorld(detail);
+            setLobbyOpen(false);
+            setStarted(true);
+            setPaused(false);
+            engineRef.current?.setModalOpen(false);
+            engineRef.current?.enterGame();
+            mpClientRef.current?.connect(detail.id, {
+              worldCode: detail.code,
+              token: authToken ?? undefined,
+              guestName: account?.displayName || guestName,
+              skin,
+            });
+            window.setTimeout(() => setWorldEnteringMsg(null), 350);
+            window.setTimeout(() => engineRef.current?.requestFurniturePreviews(), 2000);
+          }, 30);
         }}
         onSaveCurrentWorld={async (worldId: string) => {
           if (!authToken || !engineRef.current) return;
@@ -4359,6 +4432,27 @@ export default function App() {
           }
         }}
       />
+
+      {/* Progressive Startup Loading Screen */}
+      {!bootDone && (
+        <LoadingScreen
+          progress={bootProgress}
+          label={bootLabel}
+          subtitle="Carregando mundo aos poucos para evitar travamentos..."
+        />
+      )}
+
+      {/* World Join Transition Loading Screen */}
+      {worldEnteringMsg && (
+        <LoadingScreen
+          progress={0.78}
+          label={worldEnteringMsg}
+          subtitle="Sincronizando blocos e jogadores online..."
+        />
+      )}
+
+      {/* Landscape Orientation Prompt for Portrait Mobile Devices */}
+      <RotateDeviceOverlay />
     </div>
   );
 }

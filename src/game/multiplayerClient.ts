@@ -355,28 +355,29 @@ export class MultiplayerClient {
 
   private startLoops(): void {
     this.stopLoops();
-    // High-frequency real-time movement sync (~60Hz when moving, heartbeat every 1.2s)
+    // Balanced real-time movement sync (~15Hz when moving, heartbeat every 1.5s)
+    // Client interpolation in RemotePlayersManager keeps remote players silky smooth
     this.moveTimer = window.setInterval(() => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.motionGetter) return;
       const m = this.motionGetter();
-      const key = `${m.x.toFixed(3)},${m.y.toFixed(3)},${m.z.toFixed(3)},${m.yaw.toFixed(3)},${m.pitch.toFixed(3)},${m.flying ? 1 : 0},${m.heldBlockId},${m.swingSeq}`;
+      const key = `${m.x.toFixed(2)},${m.y.toFixed(2)},${m.z.toFixed(2)},${m.yaw.toFixed(2)},${m.pitch.toFixed(2)},${m.flying ? 1 : 0},${m.heldBlockId},${m.swingSeq}`;
       const now = Date.now();
-      if (key === this.lastMotionKey && now - this.lastMotionSendMs < 1200) return;
+      if (key === this.lastMotionKey && now - this.lastMotionSendMs < 1500) return;
       this.lastMotionKey = key;
       this.lastMotionSendMs = now;
       this.sendRaw({
         type: 'player:move',
-        x: m.x,
-        y: m.y,
-        z: m.z,
-        yaw: m.yaw,
-        pitch: m.pitch,
+        x: Math.round(m.x * 100) / 100,
+        y: Math.round(m.y * 100) / 100,
+        z: Math.round(m.z * 100) / 100,
+        yaw: Math.round(m.yaw * 100) / 100,
+        pitch: Math.round(m.pitch * 100) / 100,
         flying: m.flying,
         heldBlockId: m.heldBlockId,
         swingSeq: m.swingSeq,
         t: now,
       });
-    }, 16);
+    }, 66);
 
     this.pingTimer = window.setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {

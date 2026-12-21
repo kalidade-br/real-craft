@@ -356,9 +356,13 @@ export class RemotePlayersManager {
     }
   }
 
+  private activeIdSet = new Set<string>();
+
   public sync(players: RemotePlayerState[], dt: number): void {
-    const activeIds = new Set<string>();
-    const moveAlpha = 1 - Math.exp(-Math.min(28, 22) * dt);
+    if (players.length === 0 && this.avatars.size === 0) return;
+    const activeIds = this.activeIdSet;
+    activeIds.clear();
+    const moveAlpha = 1 - Math.exp(-14 * dt);
 
     for (const p of players) {
       activeIds.add(p.playerId);
@@ -387,30 +391,37 @@ export class RemotePlayersManager {
       this.applySkin(av, p.skin);
 
       const dx = av.targetX - av.curX;
+      const dy = av.targetY - av.curY;
       const dz = av.targetZ - av.curZ;
-      const dist = Math.hypot(dx, dz);
+      const distSq = dx * dx + dz * dz;
 
-      if (Math.hypot(dx, av.targetY - av.curY, dz) > 12) {
+      if (distSq + dy * dy > 144) {
         av.curX = av.targetX;
         av.curY = av.targetY;
         av.curZ = av.targetZ;
-      } else {
+        av.root.position.set(av.curX, av.curY, av.curZ);
+      } else if (distSq > 0.00001 || Math.abs(dy) > 0.001) {
         av.curX += dx * moveAlpha;
-        av.curY += (av.targetY - av.curY) * moveAlpha;
+        av.curY += dy * moveAlpha;
         av.curZ += dz * moveAlpha;
+        av.root.position.set(av.curX, av.curY, av.curZ);
       }
 
-      av.curYaw = lerpAngle(av.curYaw, av.targetYaw, moveAlpha);
-      av.curPitch += (av.targetPitch - av.curPitch) * moveAlpha;
+      const nextYaw = lerpAngle(av.curYaw, av.targetYaw, moveAlpha);
+      const nextPitch = av.curPitch + (av.targetPitch - av.curPitch) * moveAlpha;
+      if (Math.abs(nextYaw - av.curYaw) > 0.0005) {
+        av.curYaw = nextYaw;
+        av.bodyGroup.rotation.y = av.curYaw;
+      }
+      if (Math.abs(nextPitch - av.curPitch) > 0.0005) {
+        av.curPitch = nextPitch;
+        av.headPivot.rotation.x = Math.max(-0.95, Math.min(0.95, av.curPitch));
+      }
 
-      av.root.position.set(av.curX, av.curY, av.curZ);
-      av.bodyGroup.rotation.y = av.curYaw;
-      av.headPivot.rotation.x = Math.max(-0.95, Math.min(0.95, av.curPitch));
-
-      const movingSpeed = Math.min(1, dist * 12);
+      const movingSpeed = Math.min(1, Math.sqrt(distSq) * 8);
       if (movingSpeed > 0.05) {
         av.walkPhase += dt * (av.flying ? 4 : 11);
-      } else {
+      } else if (av.walkPhase > 0.01) {
         av.walkPhase *= 0.86;
       }
 

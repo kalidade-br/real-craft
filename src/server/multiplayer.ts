@@ -1663,6 +1663,10 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
 
       if (msg.type === 'player:move') {
         const s = activeClient.state;
+        const now = Date.now();
+        const prevSwing = s.swingSeq;
+        const prevFly = s.flying;
+        const prevHeld = s.heldBlockId;
         if (Number.isFinite(msg.x)) s.x = msg.x;
         if (Number.isFinite(msg.y)) s.y = msg.y;
         if (Number.isFinite(msg.z)) s.z = msg.z;
@@ -1671,8 +1675,13 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
         s.flying = Boolean(msg.flying);
         if (Number.isFinite(msg.heldBlockId)) s.heldBlockId = msg.heldBlockId;
         if (Number.isFinite(msg.swingSeq)) s.swingSeq = msg.swingSeq;
-        s.updatedAt = Date.now();
+        const urgentChange = prevSwing !== s.swingSeq || prevFly !== s.flying || prevHeld !== s.heldBlockId;
+        if (!urgentChange && now - s.updatedAt < 40) {
+          return;
+        }
+        s.updatedAt = now;
 
+        if (room.clients.size <= 1) return;
         broadcastRoom(
           room,
           {
@@ -1686,7 +1695,7 @@ export function registerMultiplayer(app: Express, httpServer: http.Server): () =
             flying: s.flying,
             heldBlockId: s.heldBlockId,
             swingSeq: s.swingSeq,
-            t: typeof msg.t === 'number' ? msg.t : Date.now(),
+            t: typeof msg.t === 'number' ? msg.t : now,
           },
           activeClient.id
         );

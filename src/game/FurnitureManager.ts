@@ -430,6 +430,9 @@ export class FurnitureManager {
   private worldColliderQuery: ((wx: number, wy: number, wz: number) => AABB[]) | null = null;
   private onCornerEventCallback?: (msg: string) => void;
   private onReadyCallback?: (previews: Record<string, string>) => void;
+  private lastImportedFurnitureJson = '';
+  private pendingPreviews: Record<string, string> | null = null;
+  private previewCaptureStarted = false;
 
   constructor(scene: Scene, onReady?: (previews: Record<string, string>) => void) {
     this.scene = scene;
@@ -483,13 +486,21 @@ export class FurnitureManager {
     }
   }
 
-  public async loadAsync(): Promise<void> {
+  public async loadAsync(onProgress?: (ratio: number) => void): Promise<void> {
     const previews: Record<string, string> = {};
 
     try {
       // Register procedural Smart TVs, TV panels, racks, soundbar, console, and 5-block kitchen + fridge set
       this.mediaMats = createMediaMaterials(this.scene);
+      const totalItems = Math.max(1, FURNITURE_CATALOG.length);
+      let processedIdx = 0;
       for (const def of FURNITURE_CATALOG) {
+        processedIdx++;
+        if (processedIdx % 3 === 0) {
+          onProgress?.(processedIdx / totalItems);
+          await new Promise<void>((r) => setTimeout(r, 0));
+          if (this.disposed) return;
+        }
         if (!def.isProcedural) continue;
         if (def.id === RED_KITCHEN_SET_ID) {
           const fullMesh = buildKitchenFullTemplateMesh(this.scene, this.material);
@@ -1121,13 +1132,20 @@ export class FurnitureManager {
       }
 
       this.loaded = true;
+      onProgress?.(1);
       this.spawnAllSavedAndDefaults();
       this.onReadyCallback?.({ ...previews });
-      void this.captureReal3DPreviewsAsync(previews);
+      this.pendingPreviews = previews;
 
     } catch (err) {
       console.error('Erro ao inicializar móveis procedurais:', err);
     }
+  }
+
+  public startPreviewCapture(): void {
+    if (this.previewCaptureStarted || !this.pendingPreviews || this.disposed) return;
+    this.previewCaptureStarted = true;
+    void this.captureReal3DPreviewsAsync(this.pendingPreviews);
   }
 
   private spawnAllSavedAndDefaults(): void {
@@ -3543,8 +3561,15 @@ export class FurnitureManager {
   }
 
   public importSaveData(data: Partial<FurnitureSaveData>): void {
-    this.removedDefaults = new Set(Array.isArray(data.removedDefaults) ? data.removedDefaults.filter((s) => typeof s === 'string') : []);
-    this.userPlaced = Array.isArray(data.placed) ? data.placed.map((p) => ({ ...p })) : [];
+    const nextRemoved = Array.isArray(data.removedDefaults) ? data.removedDefaults.filter((s) => typeof s === 'string') : [];
+    const nextPlaced = Array.isArray(data.placed) ? data.placed.map((p) => ({ ...p })) : [];
+    const sig = JSON.stringify({ p: nextPlaced, r: nextRemoved });
+    if (sig === this.lastImportedFurnitureJson && this.loaded) {
+      return;
+    }
+    this.lastImportedFurnitureJson = sig;
+    this.removedDefaults = new Set(nextRemoved);
+    this.userPlaced = nextPlaced;
     this.persist();
     if (this.loaded) {
       this.spawnAllSavedAndDefaults();

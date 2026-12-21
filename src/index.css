@@ -11,11 +11,16 @@
     overflow: hidden;
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     background-color: #090d16;
+    touch-action: manipulation;
   }
 }
 
 .font-display {
   font-family: 'Chakra Petch', 'Plus Jakarta Sans', sans-serif;
+}
+
+.font-pixel {
+  font-family: 'Silkscreen', 'JetBrains Mono', ui-monospace, monospace;
 }
 
 .font-mono-tabular {
@@ -26,6 +31,125 @@
 .pixelated {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
+}
+
+/* Classic Pocket Edition beveled light-gray stone buttons */
+.mc-pe-btn {
+  font-family: 'Silkscreen', 'Chakra Petch', monospace;
+  background-color: #c6c6c6;
+  color: #383838;
+  border: 2px solid #000000;
+  box-shadow:
+    inset 2px 2px 0px #ffffff,
+    inset -2px -2px 0px #555555,
+    inset 0px -3px 0px #6d6d6d;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
+  transition: background-color 80ms ease, color 80ms ease, transform 60ms ease;
+  cursor: pointer;
+}
+
+.mc-pe-btn:hover {
+  background-color: #7ea859;
+  color: #ffffff;
+  text-shadow: 1px 1px 0px #2b4415;
+  box-shadow:
+    inset 2px 2px 0px #b7e28a,
+    inset -2px -2px 0px #385a1c;
+}
+
+.mc-pe-btn:active {
+  transform: translateY(1px);
+  box-shadow:
+    inset 2px 2px 0px #385a1c,
+    inset -2px -2px 0px #b7e28a;
+}
+
+.mc-pe-btn-green {
+  font-family: 'Silkscreen', 'Chakra Petch', monospace;
+  background-color: #3c8527;
+  color: #ffffff;
+  border: 2px solid #000000;
+  box-shadow:
+    inset 2px 2px 0px #6bc44f,
+    inset -2px -2px 0px #1e4b12;
+  text-shadow: 1px 1px 0px #1a3d10;
+  transition: background-color 80ms ease, transform 60ms ease;
+  cursor: pointer;
+}
+
+.mc-pe-btn-green:hover {
+  background-color: #4aa331;
+}
+
+.mc-pe-btn-green:active {
+  transform: translateY(1px);
+}
+
+.mc-pe-shadow-text {
+  text-shadow: 2px 2px 0px #141414;
+}
+
+/* Classic voxel dirt pattern for loading screen */
+.mc-dirt-bg {
+  background-color: #3b281a;
+  background-image:
+    linear-gradient(45deg, rgba(0, 0, 0, 0.14) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(0, 0, 0, 0.14) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 210, 165, 0.05) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(0, 0, 0, 0.18) 75%);
+  background-size: 32px 32px;
+  background-position: 0 0, 0 16px, 16px -16px, -16px 0;
+}
+
+/* Smooth GPU-composited horizontal panorama pan for title screen */
+@keyframes mc-panorama-pan {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  50% {
+    transform: translate3d(-26%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0%, 0, 0);
+  }
+}
+
+.animate-mc-panorama {
+  animation: mc-panorama-pan 52s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes mc-splash-bounce {
+  0%,
+  100% {
+    transform: rotate(-16deg) scale(1);
+  }
+  50% {
+    transform: rotate(-16deg) scale(1.075);
+  }
+}
+
+.animate-mc-splash {
+  animation: mc-splash-bounce 1.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes phone-rotate-hint {
+  0%,
+  20% {
+    transform: rotate(0deg);
+  }
+  55%,
+  80% {
+    transform: rotate(-90deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+.animate-phone-rotate {
+  animation: phone-rotate-hint 2.4s ease-in-out infinite;
 }
 
 @keyframes sleep-zzz-float {
@@ -48,4 +172,3 @@
 .animate-sleep-zzz {
   animation: sleep-zzz-float 3.2s ease-in-out infinite;
 }
-

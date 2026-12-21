@@ -645,19 +645,15 @@ export class VoxelWorld {
     const pcx = Math.floor(wx / CHUNK_SIZE);
     const pcz = Math.floor(wz / CHUNK_SIZE);
     // Generate immediate 3x3 around spawn so player never falls before first frame
-    for (let dx = -2; dx <= 2; dx++) {
-      for (let dz = -2; dz <= 2; dz++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
         this.getOrCreateChunk(pcx + dx, pcz + dz);
       }
     }
-    // Mesh immediate center chunks synchronously on boot
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        const c = this.chunks.get(this.chunkKey(pcx + dx, pcz + dz));
-        if (c && c.dirty) {
-          this.rebuildChunkMesh(c);
-        }
-      }
+    // Mesh only the spawn chunk synchronously; neighboring chunks stream in smoothly
+    const center = this.chunks.get(this.chunkKey(pcx, pcz));
+    if (center && center.dirty) {
+      this.rebuildChunkMesh(center);
     }
   }
 
