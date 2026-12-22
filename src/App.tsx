@@ -185,7 +185,13 @@ import {
 } from './game/graphicsSettings';
 import type { NearbyVehicleInfo, VehicleHudInfo } from './game/vehicles3D';
 import { NpcInteractPanel } from './components/NpcInteractPanel';
-import type { NearbyCitizenOption, NearbyNpcInfo, PoliceCallSnapshot } from './game/npcCity3D';
+import { PoliceEncounterOverlay } from './components/PoliceEncounterOverlay';
+import type {
+  NearbyCitizenOption,
+  NearbyNpcInfo,
+  PlayerEncounterSnapshot,
+  PoliceCallSnapshot,
+} from './game/npcCity3D';
 import type { NpcDialogSnapshot } from './game/npcCatalog';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -418,6 +424,12 @@ export default function App() {
     unitNumber: '',
     distance: 0,
     message: 'Central 190 pronta para atendimento.',
+  });
+  const [playerEncounter, setPlayerEncounter] = useState<PlayerEncounterSnapshot>({
+    phase: 'idle',
+    unitNumber: '',
+    officerName: '',
+    message: '',
   });
   const [nearbyCitizens, setNearbyCitizens] = useState<NearbyCitizenOption[]>([]);
   const [npcDialog, setNpcDialog] = useState<NpcDialogSnapshot | null>(null);
@@ -1358,6 +1370,12 @@ export default function App() {
       },
       onPoliceCallChange: (status) => {
         setPoliceCallStatus(status);
+      },
+      onPlayerEncounterChange: (enc) => {
+        setPlayerEncounter(enc);
+      },
+      onAdvanceGameDay: () => {
+        applySyncedClockRef.current?.(gameClockRef.current.totalGameMinutes + 1440);
       },
       });
       setWebglUnavailable(false);
@@ -2679,7 +2697,7 @@ export default function App() {
 
       {/* Active Gameplay HUD */}
       {started && !contextLost && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-1.5 sm:p-2.5 md:p-3">
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-1.5 sm:p-2.5 md:p-3">
           {/* Top HUD Strip (Compact, single non-wrapping row, zero overlap) */}
           <div className="flex items-center justify-between gap-1 flex-nowrap min-w-0">
             {/* Top-left: Compact Coords + Calendar + Undo/Redo */}
@@ -4298,7 +4316,7 @@ export default function App() {
       )}
 
       {/* Active Online Multiplayer HUD + Minecraft Chat */}
-      {started && !lobbyOpen && activeWorld && (
+      {started && !lobbyOpen && activeWorld && !hudHidden && !pcState?.focused && !interactWithTv && (
         <MultiplayerChat
           worldName={activeWorld.name}
           worldCode={activeWorld.code}
@@ -4612,6 +4630,15 @@ export default function App() {
           onPoliceExplain={(text) => engineRef.current?.submitPoliceReportExplanation(text)}
           onPoliceAccuse={(suspectNpcId) => engineRef.current?.accuseNpcToPolice(suspectNpcId)}
           onClose={() => engineRef.current?.closeNpcDialog()}
+        />
+      )}
+
+      {/* Police Stop / Chase / Arrest Ride / 1-Day Jail HUD */}
+      {started && !paused && !lobbyOpen && playerEncounter.phase !== 'idle' && (
+        <PoliceEncounterOverlay
+          encounter={playerEncounter}
+          onRespond={(action) => engineRef.current?.respondToPlayerStop(action)}
+          onServeJailEarly={() => engineRef.current?.serveJailEarly()}
         />
       )}
 

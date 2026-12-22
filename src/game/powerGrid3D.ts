@@ -11,6 +11,7 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { getTownSidewalkCells } from './town';
+import type { AABB } from './shapes';
 
 interface PoleSpec {
   x: number;
@@ -70,6 +71,8 @@ export class PowerGrid3D {
   private lampHaloMesh: Mesh | null = null;
   private lampHaloMat: StandardMaterial;
   private lampTex: DynamicTexture;
+  private poleColliders: AABB[] = [];
+  private polePositions: Array<{ x: number; z: number; r: number }> = [];
   private isNight = false;
   private isSunset = false;
   private lightSnapThrottle = 1.0;
@@ -193,7 +196,13 @@ export class PowerGrid3D {
 
     // 2. Av. Horizonte Central (tall central median poles with DOUBLE cobra-head lamps!)
     for (const pz of poleZs) {
-      if (Math.abs(pz - -47) <= 4 || Math.abs(pz - 47) <= 4 || Math.abs(pz - -92) <= 4 || Math.abs(pz - 91) <= 4) {
+      if (
+        Math.abs(pz - -47) <= 4 ||
+        Math.abs(pz - 47) <= 4 ||
+        Math.abs(pz - -92) <= 4 ||
+        Math.abs(pz - 91) <= 4 ||
+        Math.abs(pz - 18.5) <= 4
+      ) {
         continue;
       }
       poles.push({
@@ -216,6 +225,7 @@ export class PowerGrid3D {
       [-97.5, 'bosque', 1],
     ] as Array<[number, string, number]>) {
       for (let pz = -104; pz <= 104; pz += 26) {
+        if (pz >= -53 && pz <= -43) continue; // keep Av. do Sol Poente intersection corner clear
         const effectiveX = group === 'ipeamarelo' && pz >= -4 ? -68.5 : rx;
         poles.push({
           x: effectiveX,
@@ -310,6 +320,18 @@ export class PowerGrid3D {
     for (const p of poles) {
       if (!groups.has(p.group)) groups.set(p.group, []);
       groups.get(p.group)!.push(p);
+
+      // Register solid physical collider matching the concrete collar base (0.56m wide) and shaft
+      const colRadius = 0.29;
+      this.poleColliders.push({
+        minX: p.x - colRadius,
+        minY: baseY,
+        minZ: p.z - colRadius,
+        maxX: p.x + colRadius,
+        maxY: baseY + p.height,
+        maxZ: p.z + colRadius,
+      });
+      this.polePositions.push({ x: p.x, z: p.z, r: colRadius });
 
       // Tapered concrete pole shaft
       const shaft = MeshBuilder.CreateCylinder(
@@ -932,8 +954,40 @@ export class PowerGrid3D {
     }
   }
 
+  public getPoleCollidersInBox(
+    minX: number,
+    minY: number,
+    minZ: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number
+  ): AABB[] {
+    if (this.disposed || this.poleColliders.length === 0) return [];
+    const hits: AABB[] = [];
+    for (let i = 0; i < this.poleColliders.length; i++) {
+      const c = this.poleColliders[i];
+      if (
+        minX < c.maxX &&
+        maxX > c.minX &&
+        minY < c.maxY &&
+        maxY > c.minY &&
+        minZ < c.maxZ &&
+        maxZ > c.minZ
+      ) {
+        hits.push(c);
+      }
+    }
+    return hits;
+  }
+
+  public getPolePositions(): Array<{ x: number; z: number; r: number }> {
+    return this.disposed ? [] : this.polePositions;
+  }
+
   public dispose(): void {
     this.disposed = true;
+    this.poleColliders = [];
+    this.polePositions = [];
     this.lampLights.forEach((l) => l.dispose());
     this.lampLights = [];
     this.lampTex.dispose();

@@ -118,6 +118,7 @@ import {
   NearbyCitizenOption,
   NearbyNpcInfo,
   NpcCity3D,
+  PlayerEncounterSnapshot,
   PoliceCallSnapshot,
 } from './npcCity3D';
 import type { NpcActionId, NpcDialogSnapshot } from './npcCatalog';
@@ -193,6 +194,8 @@ export interface EngineCallbacks {
   onNearbyNpcChange?: (npc: NearbyNpcInfo | null) => void;
   onNpcDialogChange?: (dialog: NpcDialogSnapshot | null) => void;
   onPoliceCallChange?: (status: PoliceCallSnapshot) => void;
+  onPlayerEncounterChange?: (encounter: PlayerEncounterSnapshot) => void;
+  onAdvanceGameDay?: () => void;
   onLoadProgress?: (progress: number, label: string) => void;
 }
 
@@ -1008,9 +1011,29 @@ export class VoxelEngine {
     this.vehicles3D.setWorldColliderQuery((bx, by, bz) =>
       this.world.getBlockColliders(bx, by, bz)
     );
-    this.vehicles3D.setBoxColliderQuery((minX, minY, minZ, maxX, maxY, maxZ) =>
-      this.furnitureManager.getCollidersInBox(minX, minY, minZ, maxX, maxY, maxZ)
-    );
+    this.vehicles3D.setBoxColliderQuery((minX, minY, minZ, maxX, maxY, maxZ) => {
+      const out = this.furnitureManager.getCollidersInBox(minX, minY, minZ, maxX, maxY, maxZ);
+      const poleHits = this.powerGrid3D?.getPoleCollidersInBox(minX, minY, minZ, maxX, maxY, maxZ);
+      if (poleHits && poleHits.length > 0) {
+        for (const p of poleHits) out.push(p);
+      }
+      const shutters = this.cityInteriors3D?.getClosedShutterColliders();
+      if (shutters && shutters.length > 0) {
+        for (const s of shutters) {
+          if (
+            minX < s.maxX &&
+            maxX > s.minX &&
+            minY < s.maxY &&
+            maxY > s.minY &&
+            minZ < s.maxZ &&
+            maxZ > s.minZ
+          ) {
+            out.push(s);
+          }
+        }
+      }
+      return out;
+    });
     this.vehicles3D.setOnImpactCallback((intensity, kind) => {
       soundManager.playCarBump(intensity, kind);
     });
@@ -1042,11 +1065,27 @@ export class VoxelEngine {
       }
       return def.solid ? 'opaque' : 'empty';
     });
+    this.npcCity3D.setPoleQuery(() => this.powerGrid3D?.getPolePositions() ?? []);
     this.npcCity3D.setTimeOfDay(this.timeOfDay === 'night', this.timeOfDay === 'sunset');
     this.npcCity3D.setGameHour(Math.floor(this.gameHourFloat));
     this.npcCity3D.setEventCallbacks({
       onToast: (msg) => this.callbacks.onToast?.(msg),
       onPoliceCallChange: (snap) => this.callbacks.onPoliceCallChange?.(snap),
+      onPlayerEncounterChange: (enc) => this.callbacks.onPlayerEncounterChange?.(enc),
+      onAdvanceGameDay: () => this.callbacks.onAdvanceGameDay?.(),
+      onTeleportPlayer: (x, y, z, yaw) => {
+        this.clearSeatState();
+        this.closeTvRemote();
+        if (this.activeVehicle) this.exitCurrentCar();
+        this.pos.set(x, y, z);
+        this.vel.set(0, 0, 0);
+        this.onGround = true;
+        this.flyMode = false;
+        this.callbacks.onFlyModeChange?.(false);
+        if (yaw !== undefined) this.yaw = yaw;
+        this.pitch = -0.02;
+        this.persistPlayerNow();
+      },
       onForceDialogOpen: (snap) => {
         this.activeNpcDialogId = snap.npcId;
         if (document.pointerLockElement === this.canvas) {
@@ -2228,6 +2267,10 @@ export class VoxelEngine {
   }
 
   public enterNearestCar(): boolean {
+    if (this.npcCity3D?.isPlayerJailed()) {
+      this.callbacks.onToast?.('Você está preso na cela e não pode entrar em veículos!');
+      return false;
+    }
     if (this.activeVehicle || !this.vehicles3D) return false;
     const nearby = this.vehicles3D.findNearestCar(this.pos.x, this.pos.y, this.pos.z);
     if (!nearby || nearby.freeSeat === null) {
@@ -5883,6 +5926,13 @@ export class VoxelEngine {
       }
     }
 
+    const poleHits = this.powerGrid3D?.getPoleCollidersInBox(pMinX, pMinY, pMinZ, pMaxX, pMaxY, pMaxZ) ?? [];
+    for (const c of poleHits) {
+      hitAny = true;
+      if (c.maxY > highestMaxY) highestMaxY = c.maxY;
+      if (c.minY < lowestMinY) lowestMinY = c.minY;
+    }
+
     return hitAny ? { maxY: highestMaxY, minY: lowestMinY } : null;
   }
 
@@ -5909,6 +5959,24 @@ export class VoxelEngine {
   }
 
   private updatePlayer(dt: number): void {
+    // Arrest ride inside the real patrol car back seat heading to Delegacia!
+    const ridePose = this.npcCity3D?.getPoliceCarRidePose() ?? null;
+    if (ridePose) {
+      const lerpAmt = Math.min(1, dt * 8.5);
+      this.camera.position.x += (ridePose.eyePos.x - this.camera.position.x) * lerpAmt;
+      this.camera.position.y += (ridePose.eyePos.y - this.camera.position.y) * lerpAmt;
+      this.camera.position.z += (ridePose.eyePos.z - this.camera.position.z) * lerpAmt;
+      this.camera.setTarget(ridePose.targetPos);
+      this.pos.set(ridePose.eyePos.x, ridePose.eyePos.y - PLAYER_EYE_H, ridePose.eyePos.z);
+      this.vel.set(0, 0, 0);
+      this.camera.fov += (BASE_FOV - this.camera.fov) * Math.min(1, dt * 8);
+      this.handMesh.setEnabled(false);
+      this.targetBox.setEnabled(false);
+      this.crackBox.setEnabled(false);
+      this.furnitureManager.hideGhost();
+      return;
+    }
+
     if (this.pcFocused && this.activePcUid) {
       const cw = Math.max(1, this.canvas.clientWidth);
       const ch = Math.max(1, this.canvas.clientHeight);
@@ -6124,9 +6192,14 @@ export class VoxelEngine {
       const nextZ = this.pos.z + this.vel.z * dt;
       this.tryMoveWithAutoStep(this.pos.x, nextZ);
 
-      // Clamp player cleanly within the finite flat city perimeter
-      this.pos.x = Math.max(TOWN_MIN_X + 0.5, Math.min(TOWN_MAX_X - 0.5, this.pos.x));
-      this.pos.z = Math.max(TOWN_MIN_Z + 0.5, Math.min(TOWN_MAX_Z - 0.5, this.pos.z));
+      // Clamp player cleanly within the finite flat city perimeter (or inside Delegacia cell while jailed!)
+      if (this.npcCity3D?.isPlayerJailed()) {
+        this.pos.x = Math.max(12.15, Math.min(14.75, this.pos.x));
+        this.pos.z = Math.max(-10.75, Math.min(-6.25, this.pos.z));
+      } else {
+        this.pos.x = Math.max(TOWN_MIN_X + 0.5, Math.min(TOWN_MAX_X - 0.5, this.pos.x));
+        this.pos.z = Math.max(TOWN_MIN_Z + 0.5, Math.min(TOWN_MAX_Z - 0.5, this.pos.z));
+      }
 
       const nextY = this.pos.y + this.vel.y * dt;
       const yBounds = this.getCollisionVerticalBounds(this.pos.x, nextY, this.pos.z);
@@ -6498,7 +6571,8 @@ export class VoxelEngine {
       dt,
       this.pos,
       this.vehicles3D ? this.vehicles3D.getCarWorldPositions() : [],
-      this.camera.position
+      this.camera.position,
+      this.activeVehicle !== null || this.modalOpen
     );
     const nearbyCommerce = this.cityInteriors3D?.findNearestInteractive(
       this.pos.x,
@@ -6612,6 +6686,14 @@ export class VoxelEngine {
     if (!this.npcCity3D) return;
     const snap = this.npcCity3D.accuseNpcToPolice(suspectNpcId);
     if (snap) this.callbacks.onNpcDialogChange?.(snap);
+  }
+
+  public respondToPlayerStop(action: 'cooperate' | 'argue' | 'resist' | 'flee' | 'surrender'): void {
+    this.npcCity3D?.respondToPlayerStop(action);
+  }
+
+  public serveJailEarly(): void {
+    this.npcCity3D?.serveJailEarly();
   }
 
   public interactNearestNpc(): boolean {
