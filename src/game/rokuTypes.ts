@@ -156,14 +156,89 @@ export const ROKU_KEYBOARD_ROWS: string[][] = [
 
 export const ROKU_KEYBOARD_ACTIONS = ['ESPACO', 'APAGAR', 'LIMPAR', 'BUSCAR'] as const;
 
-export const ROKU_LIVE_CHANNELS = [
-  { num: 1, name: 'Multi · Home 4K', show: 'Guia & Destaques', color: '#5b21b6' },
-  { num: 2, name: 'Globo HD', show: 'Jornal & Novelas', color: '#dc2626' },
-  { num: 3, name: 'SBT HD', show: 'Desenhos & Variedades', color: '#2563eb' },
-  { num: 4, name: 'Record HD', show: 'Notícias & Filmes', color: '#059669' },
-  { num: 5, name: 'SportTV 4K', show: 'BRA 2 × 1 ARG Ao Vivo', color: '#16a34a' },
-  { num: 6, name: 'CineMax 4K', show: 'Último Horizonte', color: '#ea580c' },
-  { num: 7, name: 'Music TV', show: 'Noite Neon • Hits', color: '#9333ea' },
-  { num: 8, name: 'Game Arena', show: 'Campeonato Corrida', color: '#0284c7' },
-  { num: 9, name: 'News 24h', show: 'Previsão 26°C • Ao Vivo', color: '#1d4ed8' },
+export interface RokuLiveChannel {
+  num: number;
+  name: string;
+  show: string;
+  color: string;
+  liveQuery?: string;
+  fallbackQuery?: string;
+  streamNote?: string;
+  isCityNews?: boolean;
+}
+
+export const ROKU_LIVE_CHANNELS: RokuLiveChannel[] = [
+  {
+    num: 1,
+    name: 'Multi · Home 4K',
+    show: 'Guia & Destaques',
+    color: '#5b21b6',
+  },
+  {
+    num: 2,
+    name: 'TV Brasil',
+    show: 'TV Pública Nacional • Ao Vivo',
+    color: '#0369a1',
+    liveQuery: 'TV Brasil ao vivo oficial',
+    fallbackQuery: 'Reporter Brasil TV Brasil',
+  },
+  {
+    num: 4,
+    name: 'TV Cultura',
+    show: 'Cultura & Jornalismo • Ao Vivo',
+    color: '#0284c7',
+    liveQuery: 'TV Cultura ao vivo oficial',
+    fallbackQuery: 'Jornal da Cultura ao vivo',
+  },
+  {
+    num: 5,
+    name: 'SBT',
+    show: 'SBT News & Programação • Ao Vivo',
+    color: '#1d4ed8',
+    liveQuery: 'SBT News ao vivo',
+    fallbackQuery: 'SBT ao vivo programa oficial',
+  },
+  {
+    num: 7,
+    name: 'Globo',
+    show: 'g1 / Jornalismo Globo • Ao Vivo',
+    color: '#dc2626',
+    liveQuery: 'g1 ao vivo globo news',
+    fallbackQuery: 'Jornal Nacional globo hoje',
+    streamNote: 'Sinal aberto via g1 / YouTube oficial (Globo completa grátis no Globoplay)',
+  },
+  {
+    num: 9,
+    name: 'CNN Brasil',
+    show: 'Notícias 24h • Ao Vivo',
+    color: '#991b1b',
+    liveQuery: 'CNN Brasil ao vivo',
+    fallbackQuery: 'CNN Brasil jornal ao vivo',
+  },
+  {
+    num: 10,
+    name: 'Record',
+    show: 'Record News 24h • Ao Vivo',
+    color: '#059669',
+    liveQuery: 'Record News ao vivo 24 horas',
+    fallbackQuery: 'Record TV jornal ao vivo',
+  },
+  {
+    num: 12,
+    name: 'Band',
+    show: 'Band Jornalismo • Ao Vivo',
+    color: '#16a34a',
+    liveQuery: 'Band Jornalismo ao vivo',
+    fallbackQuery: 'Jornal da Band ao vivo',
+  },
+  {
+    num: 14,
+    name: 'Canal 14 • Plantão / Real',
+    show: 'Plantão da Cidade (ou TV Brasil quando calmo)',
+    color: '#b91c1c',
+    isCityNews: true,
+    liveQuery: 'TV Brasil ao vivo oficial',
+    fallbackQuery: 'TV Brasil jornal ao vivo',
+    streamNote: 'Sem ocorrências na cidade — exibindo canal aberto real (TV Brasil)',
+  },
 ];

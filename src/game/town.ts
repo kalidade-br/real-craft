@@ -1481,10 +1481,13 @@ function buildTownBlueprint(): TownBlueprint {
       set(x, 6, z, BlockId.ASPHALT);
     }
   }
-  fill(6, 5, -12, 15, 5, 6, BlockId.WHITE_CERAMIC);
+  // Solid STONE foundation at y=5 (never replace with thin ceramic!) + flush WHITE_CERAMIC carpet at y=6!
+  fill(6, 5, -12, 15, 5, 6, BlockId.STONE);
   clearBox(6, 6, -12, 15, 10, 6);
+  fill(6, 6, -12, 15, 6, 6, BlockId.WHITE_CERAMIC);
   // Crisp white ceramic entrance threshold step at the front doorway (x:6, z:-4..-1)
-  fill(6, 5, -4, 6, 5, -1, BlockId.WHITE_CERAMIC);
+  fill(6, 5, -4, 6, 5, -1, BlockId.STONE);
+  fill(6, 6, -4, 6, 6, -1, BlockId.WHITE_CERAMIC);
   // Crisp white plastered walls w/ dark-charcoal base & bold red PM stripe (matches white pickup livery!)
   for (let x = 6; x <= 15; x++) {
     for (let z = -12; z <= 6; z++) {
@@ -1526,19 +1529,16 @@ function buildTownBlueprint(): TownBlueprint {
     paintAllFaces(5, 11, z, '#b91c1c');
     paintAllFaces(16, 11, z, '#111827');
   }
-  // Holding cell (Xadrez) inside back-north corner with real iron bars!
+  // Holding cell (Xadrez) inside back-north corner — completely SEALED floor-to-ceiling with iron bars!
   for (let x = 11; x <= 14; x++) {
-    set(x, 6, -6, BlockId.IRON_BARS);
-    set(x, 7, -6, BlockId.IRON_BARS);
-    set(x, 8, -6, BlockId.IRON_BARS);
-    set(x, 9, -6, BlockId.IRON_BARS);
+    for (let y = 6; y <= 10; y++) {
+      set(x, y, -6, BlockId.IRON_BARS);
+    }
   }
   for (let z = -11; z <= -7; z++) {
-    if (z === -8) continue; // cell doorway gap
-    set(11, 6, z, BlockId.IRON_BARS);
-    set(11, 7, z, BlockId.IRON_BARS);
-    set(11, 8, z, BlockId.IRON_BARS);
-    set(11, 9, z, BlockId.IRON_BARS);
+    for (let y = 6; y <= 10; y++) {
+      set(11, y, z, BlockId.IRON_BARS);
+    }
   }
   // Low security perimeter wall on North & East edges of patio (parking open toward Rua das Acácias & south!)
   for (let x = -1; x <= 5; x++) {

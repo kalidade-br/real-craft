@@ -93,6 +93,7 @@ export const TV_CHANNELS: TvChannelInfo[] = [
   { id: 3, short: 'Música', name: 'Clipe Musical', glowHex: '#c084fc' },
   { id: 4, short: 'Game', name: 'Game Arena', glowHex: '#38bdf8' },
   { id: 5, short: 'News', name: 'Notícias 24h', glowHex: '#f87171' },
+  { id: 6, short: 'CH 14', name: 'Canal 14 • Plantão', glowHex: '#ef4444' },
 ];
 
 export const LED_MODES: { id: TvLedMode; label: string; hex: string }[] = [

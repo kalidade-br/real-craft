@@ -83,8 +83,10 @@ export interface PlayerEncounterSnapshot {
   message: string;
   escapeDistance?: number;
   escapeTimerLeft?: number;
-  jailSecondsLeft?: number;
-  jailTotalSeconds?: number;
+  arrestGameMinutes?: number;
+  releaseGameMinutes?: number;
+  remainingGameMinutes?: number;
+  jailTotalGameMinutes?: number;
   cellmates?: string[];
 }
 
@@ -383,14 +385,16 @@ export class NpcCity3D {
     dialogOpened?: boolean;
   } | null = null;
   private playerStopCooldown = 28;
+  private getGameMinutes: (() => number) | null = null;
+  private onSetGameMinutes: ((totalMinutes: number) => void) | null = null;
   private playerEncounter: {
     phase: PlayerEncounterPhase;
     carId: string | null;
     approachTimer: number;
     escapeHold: number;
     rideTimer: number;
-    jailSecondsLeft: number;
-    jailTotalSeconds: number;
+    arrestGameMinutes: number;
+    releaseGameMinutes: number;
     lastEmit: number;
     message: string;
   } = {
@@ -399,8 +403,8 @@ export class NpcCity3D {
     approachTimer: 0,
     escapeHold: 0,
     rideTimer: 0,
-    jailSecondsLeft: 0,
-    jailTotalSeconds: 60,
+    arrestGameMinutes: 0,
+    releaseGameMinutes: 0,
     lastEmit: 0,
     message: '',
   };
@@ -500,7 +504,7 @@ export class NpcCity3D {
       'inmate_marcos',
       'Detento Marcos',
       14.2,
-      6.0,
+      6.1,
       -9.9,
       -Math.PI / 2,
       'Cumprindo pena na cela da Delegacia'
@@ -509,7 +513,7 @@ export class NpcCity3D {
       'inmate_biel',
       'Detento Biel',
       14.2,
-      6.0,
+      6.1,
       -7.1,
       -Math.PI / 2,
       'Contando os dias para sair do xadrez'
@@ -525,6 +529,8 @@ export class NpcCity3D {
     onPlayerEncounterChange?: (snap: PlayerEncounterSnapshot) => void;
     onTeleportPlayer?: (x: number, y: number, z: number, yaw?: number) => void;
     onAdvanceGameDay?: () => void;
+    onSetGameMinutes?: (totalMinutes: number) => void;
+    getGameMinutes?: () => number;
   }): void {
     this.onToast = opts.onToast ?? null;
     this.onPoliceCallChange = opts.onPoliceCallChange ?? null;
@@ -532,6 +538,8 @@ export class NpcCity3D {
     this.onPlayerEncounterChange = opts.onPlayerEncounterChange ?? null;
     this.onTeleportPlayer = opts.onTeleportPlayer ?? null;
     this.onAdvanceGameDay = opts.onAdvanceGameDay ?? null;
+    this.onSetGameMinutes = opts.onSetGameMinutes ?? null;
+    this.getGameMinutes = opts.getGameMinutes ?? null;
   }
 
   private getDayPeriodKey(): string {
@@ -2894,8 +2902,13 @@ export class NpcCity3D {
         enc.phase === 'chasing' && enc.escapeHold > 0
           ? Math.max(0, Math.ceil(5 - enc.escapeHold))
           : undefined,
-      jailSecondsLeft: enc.phase === 'jailed' ? Math.max(0, Math.ceil(enc.jailSecondsLeft)) : undefined,
-      jailTotalSeconds: enc.phase === 'jailed' ? enc.jailTotalSeconds : undefined,
+      arrestGameMinutes: enc.phase === 'jailed' ? enc.arrestGameMinutes : undefined,
+      releaseGameMinutes: enc.phase === 'jailed' ? enc.releaseGameMinutes : undefined,
+      remainingGameMinutes:
+        enc.phase === 'jailed'
+          ? Math.max(0, Math.ceil(enc.releaseGameMinutes - (this.getGameMinutes?.() ?? enc.arrestGameMinutes)))
+          : undefined,
+      jailTotalGameMinutes: enc.phase === 'jailed' ? 1440 : undefined,
       cellmates: enc.phase === 'jailed' ? ['Detento Marcos', 'Detento Biel'] : undefined,
     });
   }
@@ -3066,26 +3079,27 @@ export class NpcCity3D {
       enc.message = `Preso na viatura ${car.unitNumber} a caminho da Delegacia (${Math.round(d)}m)...`;
       this.emitEncounterSnapshot(false);
       if (d < 6.2 || enc.rideTimer <= 0) {
-        // Arrive at Delegacia -> lock player inside Xadrez for 1 day with Marcos & Biel!
-        this.onTeleportPlayer?.(13.4, 6.02, -8.5, -Math.PI / 2);
+        // Arrive at Delegacia -> lock player inside Xadrez for EXACTLY 1 full in-game day (1440 minutes)!
+        const nowMins = this.getGameMinutes?.() ?? 0;
+        this.onTeleportPlayer?.(13.4, 6.1, -8.5, -Math.PI / 2);
         enc.phase = 'jailed';
-        enc.jailTotalSeconds = 60;
-        enc.jailSecondsLeft = 60;
-        enc.message = 'Você está preso por 1 dia no Xadrez com Marcos e Biel.';
+        enc.arrestGameMinutes = nowMins;
+        enc.releaseGameMinutes = nowMins + 1440;
+        enc.message = 'Você está preso por exatamente 1 dia no jogo com Marcos e Biel.';
         const marcos = this.pedestrians.find((p) => p.id === 'inmate_marcos');
         const biel = this.pedestrians.find((p) => p.id === 'inmate_biel');
-        if (marcos) this.showBubble(marcos, 'Bem-vindo à cela, parceiro. São 24h aqui!', 5.0);
+        if (marcos) this.showBubble(marcos, 'Bem-vindo à cela, parceiro. São 24h exatas aqui!', 5.0);
         if (biel) this.showBubble(biel, 'Deita aí que o dia passa mais rápido.', 5.0);
-        this.onToast?.('🔒 Você foi preso por 1 dia na cela com Marcos e Biel!');
+        this.onToast?.('🔒 Você foi preso por exatamente 1 dia no jogo com Marcos e Biel!');
         this.emitEncounterSnapshot(true);
       }
       return;
     }
 
     if (enc.phase === 'jailed') {
-      enc.jailSecondsLeft -= dt;
-      if (enc.jailSecondsLeft <= 0) {
-        this.releasePlayerFromJail();
+      const curMins = this.getGameMinutes?.() ?? enc.arrestGameMinutes;
+      if (curMins >= enc.releaseGameMinutes) {
+        this.releasePlayerFromJail(false);
         return;
       }
       this.emitEncounterSnapshot(false);
@@ -3110,16 +3124,24 @@ export class NpcCity3D {
     this.emitEncounterSnapshot(true);
   }
 
-  private releasePlayerFromJail(): void {
+  private releasePlayerFromJail(advanceToExactRelease = false): void {
     const enc = this.playerEncounter;
-    this.onTeleportPlayer?.(3.8, 6.08, -2.5, -Math.PI / 2);
+    const targetRelease = enc.releaseGameMinutes;
+    this.onTeleportPlayer?.(3.8, 6.12, -2.5, -Math.PI / 2);
     enc.phase = 'idle';
     enc.carId = null;
-    enc.jailSecondsLeft = 0;
+    enc.arrestGameMinutes = 0;
+    enc.releaseGameMinutes = 0;
     enc.message = '';
     this.playerStopCooldown = 48;
-    this.onAdvanceGameDay?.();
-    this.onToast?.('🌅 1 dia se passou! Você cumpriu a pena e foi liberado da Delegacia.');
+    if (advanceToExactRelease && targetRelease > 0) {
+      if (this.onSetGameMinutes) {
+        this.onSetGameMinutes(targetRelease);
+      } else {
+        this.onAdvanceGameDay?.();
+      }
+    }
+    this.onToast?.('🌅 Exatamente 1 dia se passou! Você cumpriu a pena e foi liberado da Delegacia.');
     this.emitEncounterSnapshot(true);
   }
 
@@ -3188,7 +3210,7 @@ export class NpcCity3D {
 
   public serveJailEarly(): void {
     if (this.playerEncounter.phase !== 'jailed') return;
-    this.releasePlayerFromJail();
+    this.releasePlayerFromJail(true);
   }
 
   public isPlayerJailed(): boolean {

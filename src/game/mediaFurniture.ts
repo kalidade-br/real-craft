@@ -8,6 +8,7 @@ import {
   VertexData,
 } from '@babylonjs/core';
 import { TV_CHANNELS, TvLedMode } from './furniture';
+import type { CrimeSceneReport } from './crimeScene3D';
 
 function hexToRgb01(hex: string): [number, number, number] {
   const c = Color3.FromHexString(hex);
@@ -143,6 +144,7 @@ export interface MediaMaterials {
   screenOffMat: StandardMaterial;
   channelMats: StandardMaterial[];
   ledMats: Record<Exclude<TvLedMode, 'off'>, StandardMaterial>;
+  updateCrimeReport: (report: CrimeSceneReport | null) => void;
   dispose: () => void;
 }
 
@@ -523,6 +525,86 @@ function drawNewsChannel(ctx: CanvasRenderingContext2D, w: number, h: number): v
   ctx.fillText('PREVISÃO: 26°C   •   TRÂNSITO: LIVRE   •   HD 4K 60FPS', 18, h - 12);
 }
 
+function drawCanal14Channel(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  report: CrimeSceneReport | null = null
+): void {
+  const bg = ctx.createLinearGradient(0, 0, w, h);
+  bg.addColorStop(0, report?.active ? '#450a0a' : '#0f172a');
+  bg.addColorStop(0.55, '#18181b');
+  bg.addColorStop(1, '#09090b');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle street/tape illustration
+  ctx.fillStyle = '#27272a';
+  ctx.fillRect(0, 128, w, 92);
+  if (report?.active) {
+    // Blood pool & yellow tape stripes
+    ctx.fillStyle = 'rgba(153, 27, 27, 0.9)';
+    ctx.beginPath();
+    ctx.ellipse(256, 178, 66, 22, 0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, 152, w, 14);
+    ctx.fillStyle = '#111827';
+    for (let x = -20; x < w + 20; x += 28) {
+      ctx.fillRect(x, 152, 10, 14);
+    }
+  }
+
+  // Top broadcast bar
+  ctx.fillStyle = report?.active ? '#dc2626' : '#1d4ed8';
+  ctx.fillRect(0, 0, w, 40);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px system-ui, sans-serif';
+  ctx.fillText(report?.active ? '● AO VIVO  •  PLANTÃO CANAL 14' : 'CANAL 14  •  CIDADE AO VIVO', 16, 27);
+
+  ctx.fillStyle = '#fef08a';
+  ctx.font = 'bold 22px system-ui, sans-serif';
+  const headline = report?.active
+    ? report.headline.slice(0, 34)
+    : 'POLÍCIA & NOTÍCIAS EM TEMPO REAL';
+  ctx.fillText(headline, 18, 86);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '14px system-ui, sans-serif';
+  ctx.fillText(
+    report?.active
+      ? `Vítima: ${report.victimName}  •  Repórter: ${report.reporterName}`
+      : report
+        ? `Último caso: ${report.streetName} (${report.victimName})`
+        : 'Nenhuma ocorrência grave registrada agora.',
+    18,
+    114
+  );
+
+  ctx.fillStyle = '#b91c1c';
+  ctx.fillRect(0, h - 66, w, 34);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 14px system-ui, sans-serif';
+  ctx.fillText(
+    report?.active
+      ? `ÁREA ISOLADA COM FITA AMARELA • PM E MORADORES NO LOCAL (${report.timeLabel})`
+      : 'CANAL 14 HD • COBERTURA POLICIAL 24 HORAS',
+    18,
+    h - 44
+  );
+  ctx.fillStyle = '#09090b';
+  ctx.fillRect(0, h - 32, w, 32);
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 12px system-ui, sans-serif';
+  ctx.fillText(
+    report?.active
+      ? `URGENTE: ${report.streetName.toUpperCase()} • NÃO ULTRAPASSE A FITA POLICIAL`
+      : 'DISK 190 EM CASO DE EMERGÊNCIA • CANAL 14',
+    18,
+    h - 12
+  );
+}
+
 export function createMediaMaterials(scene: Scene): MediaMaterials {
   const disposables: { dispose: () => void }[] = [];
 
@@ -566,13 +648,17 @@ export function createMediaMaterials(scene: Scene): MediaMaterials {
     drawMusicChannel,
     drawGameChannel,
     drawNewsChannel,
+    (ctx: CanvasRenderingContext2D, w: number, h: number) => drawCanal14Channel(ctx, w, h, null),
   ];
+
+  let canal14Tex: DynamicTexture | null = null;
 
   const channelMats: StandardMaterial[] = TV_CHANNELS.map((ch, idx) => {
     const tex = new DynamicTexture(`tv-ch-${ch.id}-tex`, { width: 512, height: 288 }, scene, false);
     const ctx = tex.getContext() as CanvasRenderingContext2D;
     drawers[idx](ctx, 512, 288);
     tex.update();
+    if (ch.id === 6) canal14Tex = tex;
 
     const mat = new StandardMaterial(`tv-ch-${ch.id}-mat`, scene);
     mat.diffuseTexture = tex;
@@ -606,6 +692,12 @@ export function createMediaMaterials(scene: Scene): MediaMaterials {
     screenOffMat,
     channelMats,
     ledMats,
+    updateCrimeReport: (report: CrimeSceneReport | null) => {
+      if (!canal14Tex) return;
+      const ctx = canal14Tex.getContext() as CanvasRenderingContext2D;
+      drawCanal14Channel(ctx, 512, 288, report);
+      canal14Tex.update();
+    },
     dispose: () => {
       for (const d of disposables) d.dispose();
     },

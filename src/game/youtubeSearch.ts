@@ -44,6 +44,7 @@ export interface YouTubeSearchOptions {
   continuation?: string | null;
   exclude?: string;
   timeoutMs?: number;
+  live?: boolean;
 }
 
 const proxyCache = new Map<string, { ts: number; items: RokuVideoItem[] }>();
@@ -255,6 +256,9 @@ async function fetchViaLocalApi(
   if (options.exclude) {
     params.set('exclude', options.exclude);
   }
+  if (options.live) {
+    params.set('live', '1');
+  }
 
   try {
     const resp = await fetch(`/api/youtube/search?${params.toString()}`, {
@@ -313,7 +317,7 @@ async function fetchViaKalidadeProxy(
   const spec = YT_PAGE_SPECS[pageIdx] ?? YT_PAGE_SPECS[0];
   const effectiveQuery = spec.suffix ? `${q} ${spec.suffix}` : q;
   const nextCursor = encodeCursor(q, pageIdx + 1);
-  const cacheKey = `q:${q.toLowerCase()}:p:${pageIdx}`;
+  const cacheKey = `q:${q.toLowerCase()}:p:${pageIdx}${options.live ? ':live' : ''}`;
 
   const cached = proxyCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
@@ -325,7 +329,8 @@ async function fetchViaKalidadeProxy(
     };
   }
 
-  const spParam = spec.sp ? `&sp=${spec.sp}` : '';
+  const spValue = options.live && pageIdx === 0 ? 'EgJAAQ%253D%253D' : spec.sp;
+  const spParam = spValue ? `&sp=${spValue}` : '';
   const youtubeUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(effectiveQuery)}${spParam}&hl=pt&gl=BR`;
   const proxyUrl = `${KALIDADE_PROXY_URL}${encodeURIComponent(youtubeUrl)}`;
 

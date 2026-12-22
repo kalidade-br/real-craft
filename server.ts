@@ -318,6 +318,7 @@ async function startServer(): Promise<void> {
     const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const rawCont = typeof req.query.continuation === 'string' ? req.query.continuation.trim() : '';
     const rawExclude = typeof req.query.exclude === 'string' ? req.query.exclude : '';
+    const isLive = req.query.live === '1' || req.query.live === 'true';
 
     let q = rawQ.slice(0, 120);
     let pageIdx = 0;
@@ -349,7 +350,7 @@ async function startServer(): Promise<void> {
     const spec = YT_PAGE_SPECS[pageIdx] ?? YT_PAGE_SPECS[0];
     const effectiveQuery = spec.suffix ? `${q} ${spec.suffix}` : q;
     const nextCursor = encodeCursor(q, pageIdx + 1);
-    const cacheKey = `q:${q.toLowerCase()}:p:${pageIdx}`;
+    const cacheKey = `q:${q.toLowerCase()}:p:${pageIdx}${isLive ? ':live' : ''}`;
 
     const cached = searchCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
@@ -358,7 +359,8 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const spParam = spec.sp ? `&sp=${spec.sp}` : '';
+    const spValue = isLive && pageIdx === 0 ? 'EgJAAQ%253D%253D' : spec.sp;
+    const spParam = spValue ? `&sp=${spValue}` : '';
     const targetUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(effectiveQuery)}${spParam}&hl=pt&gl=BR`;
     const kalidadeProxyUrl = `https://api-kalidade.vercel.app/api/proxy.js?url=${encodeURIComponent(targetUrl)}`;
 

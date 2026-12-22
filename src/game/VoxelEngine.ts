@@ -121,6 +121,7 @@ import {
   PlayerEncounterSnapshot,
   PoliceCallSnapshot,
 } from './npcCity3D';
+import { CrimeScene3D, CrimeSceneReport } from './crimeScene3D';
 import type { NpcActionId, NpcDialogSnapshot } from './npcCatalog';
 
 export type TimeOfDay = 'day' | 'sunset' | 'night';
@@ -196,6 +197,8 @@ export interface EngineCallbacks {
   onPoliceCallChange?: (status: PoliceCallSnapshot) => void;
   onPlayerEncounterChange?: (encounter: PlayerEncounterSnapshot) => void;
   onAdvanceGameDay?: () => void;
+  onSetGameMinutes?: (totalMinutes: number) => void;
+  onCrimeReportChange?: (report: CrimeSceneReport | null) => void;
   onLoadProgress?: (progress: number, label: string) => void;
 }
 
@@ -345,6 +348,8 @@ export class VoxelEngine {
   private cityInteriors3D: CityInteriors3D | null = null;
   private vehicles3D: Vehicles3D | null = null;
   private npcCity3D: NpcCity3D | null = null;
+  private crimeScene3D: CrimeScene3D | null = null;
+  private totalGameMinutes = 8 * 60;
   private npcNearbyThrottle = 0;
   private lastNearbyNpcKey = '';
   private activeNpcDialogId: string | null = null;
@@ -1032,6 +1037,21 @@ export class VoxelEngine {
           }
         }
       }
+      const tapes = this.crimeScene3D?.getTapeColliders();
+      if (tapes && tapes.length > 0) {
+        for (const t of tapes) {
+          if (
+            minX < t.maxX &&
+            maxX > t.minX &&
+            minY < t.maxY &&
+            maxY > t.minY &&
+            minZ < t.maxZ &&
+            maxZ > t.minZ
+          ) {
+            out.push(t);
+          }
+        }
+      }
       return out;
     });
     this.vehicles3D.setOnImpactCallback((intensity, kind) => {
@@ -1073,6 +1093,8 @@ export class VoxelEngine {
       onPoliceCallChange: (snap) => this.callbacks.onPoliceCallChange?.(snap),
       onPlayerEncounterChange: (enc) => this.callbacks.onPlayerEncounterChange?.(enc),
       onAdvanceGameDay: () => this.callbacks.onAdvanceGameDay?.(),
+      onSetGameMinutes: (mins) => this.callbacks.onSetGameMinutes?.(mins),
+      getGameMinutes: () => this.totalGameMinutes,
       onTeleportPlayer: (x, y, z, yaw) => {
         this.clearSeatState();
         this.closeTvRemote();
@@ -1092,6 +1114,21 @@ export class VoxelEngine {
           document.exitPointerLock();
         }
         this.callbacks.onNpcDialogChange?.(snap);
+      },
+    });
+
+    this.crimeScene3D = new CrimeScene3D(this.scene);
+    this.crimeScene3D.setCallbacks({
+      onToast: (msg) => this.callbacks.onToast?.(msg),
+      getTimeLabel: () => {
+        const mins = Math.floor(this.totalGameMinutes) % 1440;
+        const hh = String(Math.floor(mins / 60)).padStart(2, '0');
+        const mm = String(mins % 60).padStart(2, '0');
+        return `${hh}:${mm}`;
+      },
+      onReportChange: (rep) => {
+        this.furnitureManager.updateCrimeReport(rep);
+        this.callbacks.onCrimeReportChange?.(rep);
       },
     });
 
@@ -5933,6 +5970,22 @@ export class VoxelEngine {
       if (c.minY < lowestMinY) lowestMinY = c.minY;
     }
 
+    const tapeCols = this.crimeScene3D?.getTapeColliders() ?? [];
+    for (const c of tapeCols) {
+      if (
+        pMinX < c.maxX &&
+        pMaxX > c.minX &&
+        pMinY < c.maxY &&
+        pMaxY > c.minY &&
+        pMinZ < c.maxZ &&
+        pMaxZ > c.minZ
+      ) {
+        hitAny = true;
+        if (c.maxY > highestMaxY) highestMaxY = c.maxY;
+        if (c.minY < lowestMinY) lowestMinY = c.minY;
+      }
+    }
+
     return hitAny ? { maxY: highestMaxY, minY: lowestMinY } : null;
   }
 
@@ -6574,6 +6627,7 @@ export class VoxelEngine {
       this.camera.position,
       this.activeVehicle !== null || this.modalOpen
     );
+    this.crimeScene3D?.update(dt, this.pos);
     const nearbyCommerce = this.cityInteriors3D?.findNearestInteractive(
       this.pos.x,
       this.pos.y,
@@ -6628,9 +6682,16 @@ export class VoxelEngine {
     this.cityInteriors3D?.dispose();
     this.vehicles3D?.dispose();
     this.npcCity3D?.dispose();
+    this.crimeScene3D?.dispose();
     this.world.dispose();
     this.scene.dispose();
     this.engine.dispose();
+  }
+
+  public syncTotalGameMinutes(totalMinutes: number): void {
+    if (Number.isFinite(totalMinutes)) {
+      this.totalGameMinutes = totalMinutes;
+    }
   }
 
   public setGameHour(hour: number, minute = 0): void {

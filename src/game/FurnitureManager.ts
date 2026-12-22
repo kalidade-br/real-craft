@@ -1252,6 +1252,10 @@ export class FurnitureManager {
     return this.mediaStates[uid];
   }
 
+  public updateCrimeReport(report: import('./crimeScene3D').CrimeSceneReport | null): void {
+    this.mediaMats?.updateCrimeReport(report);
+  }
+
   private applyMediaVisuals(inst: ActiveFurnitureInstance): void {
     if (!this.mediaMats) return;
     const def = FURNITURE_BY_ID[inst.data.furnitureId];

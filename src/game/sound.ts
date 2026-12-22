@@ -529,6 +529,104 @@ class SoundManager {
       this.playTone(1318, 1760, 0.18, 'sine', 0.08);
     }, 280);
   }
+
+  /**
+   * Plays realistic urban gunshots with distance muffling and street echo.
+   * Keeps a guaranteed audible floor so shots can be heard from inside a house.
+   */
+  public playGunshots(distanceMeters = 28, shots = 3): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const dist = Math.max(0, distanceMeters);
+    // Floor at 0.34 so player always hears muffled shots inside their house
+    const gainScale = Math.max(0.34, Math.min(1.0, 1.05 - dist / 120));
+    // Further away = lower cutoff (sounds muffled through house walls)
+    const crackCutoff = Math.max(780, Math.min(4800, 5000 - dist * 42));
+    const totalShots = Math.max(1, Math.min(5, Math.round(shots)));
+
+    let offsetMs = 0;
+    for (let i = 0; i < totalShots; i++) {
+      const fireAtMs = offsetMs;
+      offsetMs += 210 + Math.round(Math.random() * 190);
+
+      window.setTimeout(() => {
+        const c = this.ensureContext();
+        if (!c) return;
+        const now = c.currentTime;
+
+        // 1. Sharp crack noise burst
+        const crackDur = 0.16;
+        const crackSamples = Math.max(1, Math.floor(c.sampleRate * crackDur));
+        const crackBuf = c.createBuffer(1, crackSamples, c.sampleRate);
+        const crackData = crackBuf.getChannelData(0);
+        for (let s = 0; s < crackSamples; s++) {
+          const env = Math.exp(-s / (crackSamples * 0.14));
+          crackData[s] = (Math.random() * 2 - 1) * env;
+        }
+        const crackSrc = c.createBufferSource();
+        crackSrc.buffer = crackBuf;
+
+        const crackFilter = c.createBiquadFilter();
+        crackFilter.type = 'lowpass';
+        crackFilter.frequency.setValueAtTime(crackCutoff, now);
+        crackFilter.frequency.exponentialRampToValueAtTime(Math.max(220, crackCutoff * 0.25), now + crackDur);
+        crackFilter.Q.value = 1.1;
+
+        const crackGain = c.createGain();
+        crackGain.gain.setValueAtTime(0.46 * gainScale, now);
+        crackGain.gain.exponentialRampToValueAtTime(0.001, now + crackDur);
+
+        crackSrc.connect(crackFilter);
+        crackFilter.connect(crackGain);
+        crackGain.connect(c.destination);
+        crackSrc.start(now);
+
+        // 2. Heavy low-end boom/thump (carries clearly through walls)
+        const osc = c.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(165 + Math.random() * 20, now);
+        osc.frequency.exponentialRampToValueAtTime(38, now + 0.15);
+
+        const thumpGain = c.createGain();
+        thumpGain.gain.setValueAtTime(0.36 * gainScale, now);
+        thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+
+        osc.connect(thumpGain);
+        thumpGain.connect(c.destination);
+        osc.start(now);
+        osc.stop(now + 0.17);
+
+        // 3. Urban street echo tail
+        const echoDelay = 0.11 + Math.min(0.18, dist * 0.002);
+        const echoDur = 0.58;
+        const echoSamples = Math.max(1, Math.floor(c.sampleRate * echoDur));
+        const echoBuf = c.createBuffer(1, echoSamples, c.sampleRate);
+        const echoData = echoBuf.getChannelData(0);
+        for (let s = 0; s < echoSamples; s++) {
+          const env = Math.pow(1 - s / echoSamples, 2.2) * (0.65 + 0.35 * Math.sin(s * 0.015));
+          echoData[s] = (Math.random() * 2 - 1) * env;
+        }
+        const echoSrc = c.createBufferSource();
+        echoSrc.buffer = echoBuf;
+
+        const echoFilter = c.createBiquadFilter();
+        echoFilter.type = 'lowpass';
+        echoFilter.frequency.setValueAtTime(Math.max(420, crackCutoff * 0.45), now + echoDelay);
+        echoFilter.frequency.exponentialRampToValueAtTime(160, now + echoDelay + echoDur);
+
+        const echoGain = c.createGain();
+        echoGain.gain.setValueAtTime(0.001, now + echoDelay);
+        echoGain.gain.linearRampToValueAtTime(0.19 * gainScale, now + echoDelay + 0.04);
+        echoGain.gain.exponentialRampToValueAtTime(0.001, now + echoDelay + echoDur);
+
+        echoSrc.connect(echoFilter);
+        echoFilter.connect(echoGain);
+        echoGain.connect(c.destination);
+        echoSrc.start(now + echoDelay);
+      }, fireAtMs);
+    }
+  }
 }
 
 export const soundManager = new SoundManager();

@@ -1,6 +1,15 @@
 import React from 'react';
 import { ShieldAlert, Footprints, Hand, MessageSquareWarning, Moon, Users, Siren } from 'lucide-react';
 import type { PlayerEncounterSnapshot } from '../game/npcCity3D';
+import { getGameCalendarState } from '../game/gameClock';
+
+function fmtDateTime(totalMinutes?: number): string {
+  if (totalMinutes === undefined || !Number.isFinite(totalMinutes)) return '--/-- --:--';
+  const cal = getGameCalendarState(totalMinutes);
+  const dd = String(cal.day).padStart(2, '0');
+  const mm = String(cal.month).padStart(2, '0');
+  return `${dd}/${mm} às ${cal.timeStr}`;
+}
 
 interface PoliceEncounterOverlayProps {
   encounter: PlayerEncounterSnapshot;
@@ -142,26 +151,35 @@ export const PoliceEncounterOverlay: React.FC<PoliceEncounterOverlayProps> = ({
     );
   }
 
-  // jailed
-  const secs = encounter.jailSecondsLeft ?? 0;
-  const total = Math.max(1, encounter.jailTotalSeconds ?? 60);
-  const pct = Math.max(0, Math.min(100, ((total - secs) / total) * 100));
+  // jailed — exact 24h in-game calendar sentence!
+  const remaining = Math.max(0, encounter.remainingGameMinutes ?? 1440);
+  const total = Math.max(1, encounter.jailTotalGameMinutes ?? 1440);
+  const remH = Math.floor(remaining / 60);
+  const remM = remaining % 60;
+  const pct = Math.max(0, Math.min(100, ((total - remaining) / total) * 100));
+  const releaseStr = fmtDateTime(encounter.releaseGameMinutes);
+  const arrestStr = fmtDateTime(encounter.arrestGameMinutes);
   return (
     <div className="fixed top-20 left-1/2 -translate-x-1/2 z-40 px-3 w-full max-w-sm pointer-events-auto">
-      <div className="rounded-2xl border border-amber-500/50 bg-slate-950/90 backdrop-blur-md p-3.5 shadow-2xl">
+      <div className="rounded-2xl border border-amber-500/50 bg-slate-950/92 backdrop-blur-md p-3.5 shadow-2xl">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-              Xadrez • Delegacia (Pena: 1 dia)
+              Xadrez • Delegacia (Pena: 1 dia exato)
             </div>
             <div className="text-sm font-bold text-white mt-0.5">
-              Soltura em {secs}s
+              Faltam {remH}h {String(remM).padStart(2, '0')}m no jogo
             </div>
           </div>
-          <div className="flex items-center gap-1 rounded-lg bg-amber-500/15 border border-amber-400/30 px-2 py-1 text-[10px] font-medium text-amber-200">
+          <div className="flex items-center gap-1 rounded-lg bg-amber-500/15 border border-amber-400/30 px-2 py-1 text-[10px] font-medium text-amber-200 shrink-0">
             <Users className="w-3 h-3" />
             Marcos e Biel
           </div>
+        </div>
+
+        <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-300">
+          <span>Preso: {arrestStr}</span>
+          <span className="text-amber-300 font-semibold">Solto: {releaseStr}</span>
         </div>
 
         <div className="mt-2 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
@@ -172,7 +190,7 @@ export const PoliceEncounterOverlay: React.FC<PoliceEncounterOverlayProps> = ({
         </div>
 
         <div className="text-[11px] text-slate-300 mt-2">
-          Você divide a cela com Marcos e Biel. Chegue perto para conversar com eles.
+          Você divide a cela com Marcos e Biel. Chegue perto para conversar.
         </div>
 
         <button
@@ -181,7 +199,7 @@ export const PoliceEncounterOverlay: React.FC<PoliceEncounterOverlayProps> = ({
           className="mt-2.5 w-full flex items-center justify-center gap-1.5 rounded-xl bg-amber-500/90 hover:bg-amber-400 active:scale-[0.98] text-slate-950 text-xs font-bold py-2 px-3 transition"
         >
           <Moon className="w-3.5 h-3.5" />
-          Dormir e cumprir 1 dia
+          Dormir até {releaseStr}
         </button>
       </div>
     </div>

@@ -192,6 +192,7 @@ import type {
   PlayerEncounterSnapshot,
   PoliceCallSnapshot,
 } from './game/npcCity3D';
+import type { CrimeSceneReport } from './game/crimeScene3D';
 import type { NpcDialogSnapshot } from './game/npcCatalog';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -431,6 +432,7 @@ export default function App() {
     officerName: '',
     message: '',
   });
+  const [crimeReport, setCrimeReport] = useState<CrimeSceneReport | null>(null);
   const [nearbyCitizens, setNearbyCitizens] = useState<NearbyCitizenOption[]>([]);
   const [npcDialog, setNpcDialog] = useState<NpcDialogSnapshot | null>(null);
   const [tvRemote, setTvRemote] = useState<TvRemoteInfo | null>(null);
@@ -1377,6 +1379,12 @@ export default function App() {
       onAdvanceGameDay: () => {
         applySyncedClockRef.current?.(gameClockRef.current.totalGameMinutes + 1440);
       },
+      onSetGameMinutes: (totalMinutes) => {
+        applySyncedClockRef.current?.(totalMinutes);
+      },
+      onCrimeReportChange: (report) => {
+        setCrimeReport(report);
+      },
       });
       setWebglUnavailable(false);
     } catch (err) {
@@ -1553,6 +1561,7 @@ export default function App() {
       eng.applyGraphicsSettings(initialPrefs.graphics ?? getDefaultGraphicsSettings());
       eng.setTimeOfDay(initialPrefs.timeOfDay);
       const initCal = getGameCalendarState(gameClockRef.current.totalGameMinutes);
+      eng.syncTotalGameMinutes(gameClockRef.current.totalGameMinutes);
       eng.setGameHour(initCal.hour, initCal.minute);
       eng.setSculptShape(initialPrefs.sculptShape);
       eng.setSlabThin(initialPrefs.slabThin ?? true);
@@ -2056,6 +2065,8 @@ export default function App() {
         lastPaydayMonthKey: nextLastPayday,
       };
       gameClockRef.current = nextClock;
+      engineRef.current?.syncTotalGameMinutes(nextMinutes);
+      engineRef.current?.setGameHour(nextCal.hour, nextCal.minute);
       setGameClock(nextClock);
       saveGameClock(nextClock);
     },
@@ -2190,6 +2201,7 @@ export default function App() {
         lastPaydayMonthKey: nextLastPayday,
       };
       gameClockRef.current = nextClock;
+      engineRef.current?.syncTotalGameMinutes(nextMinutes);
       tickCount++;
       // Throttle React state update to ~2.5s intervals (or immediately on payday/period change) to prevent full-tree lag
       if (tickCount % 3 === 0 || pendingPaydays.length > 0 || prevCal.timeOfDay !== nextCal.timeOfDay) {
@@ -2570,6 +2582,7 @@ export default function App() {
             ledMode={screenYt.ledMode}
             activeVideoId={screenYt.videoId && YT_ID_RE.test(screenYt.videoId) ? screenYt.videoId : undefined}
             activeVideoTitle={screenYt.title}
+            crimeReport={crimeReport}
             onPlayVideo={(id, title) => engineRef.current?.setActiveTvYouTube(id, title)}
             onClearVideo={() => engineRef.current?.clearActiveTvYouTube()}
             onTogglePower={() => engineRef.current?.toggleActiveTvPower()}
