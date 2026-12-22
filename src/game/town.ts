@@ -63,10 +63,15 @@ interface TownBlueprint {
 let cachedBlueprint: TownBlueprint | null = null;
 
 // Full Vila Horizonte (Nova Serra) neighborhood bounds (~236 x 236 blocks)
-const AREA_MIN_X = -118;
-const AREA_MAX_X = 118;
-const AREA_MIN_Z = -116;
-const AREA_MAX_Z = 116;
+export const TOWN_MIN_X = -118;
+export const TOWN_MAX_X = 118;
+export const TOWN_MIN_Z = -116;
+export const TOWN_MAX_Z = 116;
+
+const AREA_MIN_X = TOWN_MIN_X;
+const AREA_MAX_X = TOWN_MAX_X;
+const AREA_MIN_Z = TOWN_MIN_Z;
+const AREA_MAX_Z = TOWN_MAX_Z;
 
 // Strictly protect the user's house (loaded from src/data/userHouseSave.json) — never overwrite any cell inside!
 function isUserHouseFootprint(wx: number, wz: number): boolean {

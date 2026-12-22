@@ -41,13 +41,33 @@ import {
   RoofMaterialUVs,
 } from './roofGeometry';
 import { getTileUVBounds } from './textures';
-import { getTownCell, getTownFaceFinishes, getTownGroundBlend, isInTownArea } from './town';
+import {
+  getTownCell,
+  getTownFaceFinishes,
+  isInTownArea,
+  TOWN_MAX_X,
+  TOWN_MAX_Z,
+  TOWN_MIN_X,
+  TOWN_MIN_Z,
+} from './town';
 import userHouseSave from '../data/userHouseSave.json';
 
 export const CHUNK_SIZE = 16;
 export const WORLD_SIZE_Y = 48;
-export const RENDER_RADIUS = 5; // 11x11 chunks active around player
-export const UNLOAD_RADIUS = 7; // dispose meshes beyond this chunk radius
+export const GROUND_BEDROCK_Y = 3; // unbreakable bottom layer (layer 1 of 3)
+export const GROUND_SUB_Y = 4; // flat dirt sub-layer (layer 2 of 3)
+export const GROUND_SURFACE_Y = 5; // flat city surface (layer 3 of 3) — keeps all buildings/roads at baseY = 6
+export const CITY_MIN_CX = Math.floor(TOWN_MIN_X / CHUNK_SIZE);
+export const CITY_MAX_CX = Math.floor(TOWN_MAX_X / CHUNK_SIZE);
+export const CITY_MIN_CZ = Math.floor(TOWN_MIN_Z / CHUNK_SIZE);
+export const CITY_MAX_CZ = Math.floor(TOWN_MAX_Z / CHUNK_SIZE);
+
+export function isCityChunk(cx: number, cz: number): boolean {
+  return cx >= CITY_MIN_CX && cx <= CITY_MAX_CX && cz >= CITY_MIN_CZ && cz <= CITY_MAX_CZ;
+}
+
+export const RENDER_RADIUS = 3; // balanced active radius around player (strictly clamped to city)
+export const UNLOAD_RADIUS = 5; // dispose meshes beyond this chunk radius
 export const MAX_GEN_PER_FRAME = 2; // throttle terrain generation per frame
 export const MAX_MESH_PER_FRAME = 2; // throttle mesh building per frame
 
@@ -322,40 +342,6 @@ function hash2D(ix: number, iz: number, seed: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
 }
 
-function smoothstep(t: number): number {
-  return t * t * (3 - 2 * t);
-}
-
-function valueNoise2D(x: number, z: number, seed: number): number {
-  const ix = Math.floor(x);
-  const iz = Math.floor(z);
-  const fx = smoothstep(x - ix);
-  const fz = smoothstep(z - iz);
-
-  const v00 = hash2D(ix, iz, seed);
-  const v10 = hash2D(ix + 1, iz, seed);
-  const v01 = hash2D(ix, iz + 1, seed);
-  const v11 = hash2D(ix + 1, iz + 1, seed);
-
-  const a = v00 + (v10 - v00) * fx;
-  const b = v01 + (v11 - v01) * fx;
-  return a + (b - a) * fz;
-}
-
-function fbm2D(x: number, z: number, seed: number, octaves = 3): number {
-  let sum = 0;
-  let amp = 0.5;
-  let freq = 1;
-  let norm = 0;
-  for (let i = 0; i < octaves; i++) {
-    sum += valueNoise2D(x * freq, z * freq, seed + i * 1013) * amp;
-    norm += amp;
-    amp *= 0.5;
-    freq *= 2.02;
-  }
-  return sum / norm;
-}
-
 function hexToRgb01(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
   if (clean.length !== 6) return [1, 1, 1];
@@ -438,34 +424,8 @@ export class VoxelWorld {
     return (ly * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
   }
 
-  public getSurfaceHeightAt(wx: number, wz: number): { height: number; biome: 'plains' | 'forest' | 'desert' | 'hills' } {
-    const distFromOrigin = Math.hypot(wx, wz);
-    const biomeNoise = fbm2D(wx * 0.008, wz * 0.008, this.seed + 777, 2);
-    const hillNoise = fbm2D(wx * 0.022, wz * 0.022, this.seed + 313, 3);
-    const detailNoise = fbm2D(wx * 0.065, wz * 0.065, this.seed + 991, 2);
-
-    let biome: 'plains' | 'forest' | 'desert' | 'hills' = 'plains';
-    if (!isInTownArea(wx, wz) && distFromOrigin > 26) {
-      if (biomeNoise < 0.34) biome = 'desert';
-      else if (biomeNoise > 0.66) biome = 'hills';
-      else if (biomeNoise > 0.50) biome = 'forest';
-    }
-
-    let rawH = 5;
-    if (biome === 'plains' || biome === 'forest') {
-      rawH = 4.5 + hillNoise * 4.5 + detailNoise * 1.4;
-    } else if (biome === 'desert') {
-      rawH = 4.2 + hillNoise * 5.2 + detailNoise * 1.2;
-    } else {
-      // Hills / mountains
-      rawH = 6.5 + hillNoise * 13.5 + detailNoise * 2.5;
-    }
-
-    // Flatten the small town footprint smoothly to y = 5
-    rawH = getTownGroundBlend(wx, wz, rawH);
-
-    const height = Math.max(2, Math.min(WORLD_SIZE_Y - 12, Math.floor(rawH)));
-    return { height, biome };
+  public getSurfaceHeightAt(_wx: number, _wz: number): { height: number; biome: 'plains' | 'forest' | 'desert' | 'hills' } {
+    return { height: GROUND_SURFACE_Y, biome: 'plains' };
   }
 
   private generateChunkData(cx: number, cz: number): ChunkData {
@@ -473,118 +433,57 @@ export class VoxelWorld {
     const meta = new Uint8Array(CHUNK_SIZE * WORLD_SIZE_Y * CHUNK_SIZE);
     const startX = cx * CHUNK_SIZE;
     const startZ = cz * CHUNK_SIZE;
+    const cKey = this.chunkKey(cx, cz);
 
-    // 1. Base procedural terrain strata
+    // Strictly limit terrain & structures to the city footprint (no infinite chunks or hills outside).
+    if (!isCityChunk(cx, cz)) {
+      return {
+        cx,
+        cz,
+        key: cKey,
+        blocks,
+        meta,
+        opaqueMesh: null,
+        cutoutMesh: null,
+        transparentMesh: null,
+        grassMesh: null,
+        dirty: false,
+        hasGrassBuilt: true,
+        visible: false,
+      };
+    }
+
+    // 1. Ultra-fast flat 3-layer ground inside city bounds:
+    //    y=3 BEDROCK (unbreakable base), y=4 DIRT, y=5 GRASS (buildings/roads sit on top at baseY=6)
     for (let lx = 0; lx < CHUNK_SIZE; lx++) {
       const wx = startX + lx;
       for (let lz = 0; lz < CHUNK_SIZE; lz++) {
         const wz = startZ + lz;
-        const { height, biome } = this.getSurfaceHeightAt(wx, wz);
-
-        blocks[this.localIdx(lx, 0, lz)] = BlockId.BEDROCK;
-        for (let y = 1; y <= height; y++) {
-          let id: BlockIdType = BlockId.STONE;
-          if (y === height) {
-            if (biome === 'desert') id = BlockId.SAND;
-            else if (biome === 'hills' && y >= 15) id = BlockId.SNOW;
-            else if (biome === 'hills' && y >= 13) id = BlockId.STONE;
-            else id = BlockId.GRASS;
-          } else if (y >= height - 2) {
-            id = biome === 'desert' ? BlockId.SAND : BlockId.DIRT;
-          }
-          blocks[this.localIdx(lx, y, lz)] = id;
-        }
+        if (!isInTownArea(wx, wz)) continue;
+        blocks[this.localIdx(lx, GROUND_BEDROCK_Y, lz)] = BlockId.BEDROCK;
+        blocks[this.localIdx(lx, GROUND_SUB_Y, lz)] = BlockId.DIRT;
+        blocks[this.localIdx(lx, GROUND_SURFACE_Y, lz)] = BlockId.GRASS;
       }
     }
 
-    // 2. Deterministic trees across 8x8 grid cells overlapping this chunk (handles cross-chunk canopies)
-    const TREE_CELL = 8;
-    const minGx = Math.floor((startX - 3) / TREE_CELL);
-    const maxGx = Math.floor((startX + CHUNK_SIZE + 2) / TREE_CELL);
-    const minGz = Math.floor((startZ - 3) / TREE_CELL);
-    const maxGz = Math.floor((startZ + CHUNK_SIZE + 2) / TREE_CELL);
-
-    for (let gx = minGx; gx <= maxGx; gx++) {
-      for (let gz = minGz; gz <= maxGz; gz++) {
-        const r = hash2D(gx, gz, this.seed + 555);
-        const cellCenterX = gx * TREE_CELL + 4;
-        const cellCenterZ = gz * TREE_CELL + 4;
-        const { biome } = this.getSurfaceHeightAt(cellCenterX, cellCenterZ);
-
-        if (biome === 'desert') continue;
-        const threshold = biome === 'forest' ? 0.58 : biome === 'plains' ? 0.24 : 0.14;
-        if (r > threshold) continue;
-
-        const tx = gx * TREE_CELL + 2 + Math.floor(hash2D(gx, gz, this.seed + 11) * 4);
-        const tz = gz * TREE_CELL + 2 + Math.floor(hash2D(gx, gz, this.seed + 22) * 4);
-
-        // Keep town footprint clear of random procedural trees
-        if (isInTownArea(tx, tz) || Math.hypot(tx, tz) < 5) continue;
-
-        const surf = this.getSurfaceHeightAt(tx, tz);
-        if (surf.biome === 'desert' || surf.height >= 13) continue;
-
-        const baseY = surf.height + 1;
-        const trunkH = 4 + Math.floor(hash2D(gx, gz, this.seed + 33) * 2);
-
-        const setIfInChunk = (wx: number, wy: number, wz: number, id: BlockIdType, onlyAir = false) => {
-          if (wy < 1 || wy >= WORLD_SIZE_Y) return;
-          if (isInTownArea(wx, wz)) return;
-          const lx = wx - startX;
-          const lz = wz - startZ;
-          if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) return;
-          const idx = this.localIdx(lx, wy, lz);
-          if (onlyAir && blocks[idx] !== BlockId.AIR) return;
-          blocks[idx] = id;
-        };
-
-        for (let dy = 0; dy < trunkH; dy++) {
-          setIfInChunk(tx, baseY + dy, tz, BlockId.LOG);
-        }
-
-        const topY = baseY + trunkH;
-        for (let dy = -2; dy <= 1; dy++) {
-          const rad = dy <= -1 ? 2 : 1;
-          for (let dx = -rad; dx <= rad; dx++) {
-            for (let dz = -rad; dz <= rad; dz++) {
-              if (dx === 0 && dz === 0 && dy < 0) continue;
-              if (rad === 2 && Math.abs(dx) === 2 && Math.abs(dz) === 2) {
-                if (dy === -1 || hash2D(tx + dx, tz + dz, this.seed + 71) > 0.45) continue;
-              }
-              if (dy === 1 && Math.abs(dx) === 1 && Math.abs(dz) === 1) continue;
-              setIfInChunk(tx + dx, topY + dy, tz + dz, BlockId.LEAVES, true);
-            }
+    // 2. Stamp ready-made Vila Horizonte neighborhood blueprint (roads, square, houses, shops, POIs)
+    for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+      const wx = startX + lx;
+      for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+        const wz = startZ + lz;
+        if (!isInTownArea(wx, wz)) continue;
+        for (let y = GROUND_SUB_Y; y < WORLD_SIZE_Y; y++) {
+          const cell = getTownCell(wx, y, wz);
+          if (cell !== undefined) {
+            const idx = this.localIdx(lx, y, lz);
+            blocks[idx] = cell.id;
+            meta[idx] = cell.meta;
           }
         }
       }
     }
 
-    // 2.5. Stamp ready-made Vila Horizonte neighborhood blueprint (roads, square, houses, shops, POIs)
-    if (
-      isInTownArea(startX, startZ) ||
-      isInTownArea(startX + CHUNK_SIZE - 1, startZ) ||
-      isInTownArea(startX, startZ + CHUNK_SIZE - 1) ||
-      isInTownArea(startX + CHUNK_SIZE - 1, startZ + CHUNK_SIZE - 1)
-    ) {
-      for (let lx = 0; lx < CHUNK_SIZE; lx++) {
-        const wx = startX + lx;
-        for (let lz = 0; lz < CHUNK_SIZE; lz++) {
-          const wz = startZ + lz;
-          if (!isInTownArea(wx, wz)) continue;
-          for (let y = 1; y < WORLD_SIZE_Y; y++) {
-            const cell = getTownCell(wx, y, wz);
-            if (cell !== undefined) {
-              const idx = this.localIdx(lx, y, lz);
-              blocks[idx] = cell.id;
-              meta[idx] = cell.meta;
-            }
-          }
-        }
-      }
-    }
-
-    // 3. Apply saved player deltas & custom shape metadata for this chunk
-    const cKey = this.chunkKey(cx, cz);
+    // 3. Apply saved player deltas & custom shape metadata (protecting unbreakable bottom layer)
     const deltaKeys = this.chunkDeltaIndex.get(cKey);
     if (deltaKeys) {
       for (const bKey of deltaKeys) {
@@ -594,7 +493,8 @@ export class VoxelWorld {
         const wx = Number(wxStr);
         const wy = Number(wyStr);
         const wz = Number(wzStr);
-        if (wy >= 0 && wy < WORLD_SIZE_Y) {
+        if (!isInTownArea(wx, wz)) continue;
+        if (wy > GROUND_BEDROCK_Y && wy < WORLD_SIZE_Y) {
           blocks[this.localIdx(wx - startX, wy, wz - startZ)] = blockId;
         }
       }
@@ -609,7 +509,8 @@ export class VoxelWorld {
         const wx = Number(wxStr);
         const wy = Number(wyStr);
         const wz = Number(wzStr);
-        if (wy >= 0 && wy < WORLD_SIZE_Y) {
+        if (!isInTownArea(wx, wz)) continue;
+        if (wy > GROUND_BEDROCK_Y && wy < WORLD_SIZE_Y) {
           meta[this.localIdx(wx - startX, wy, wz - startZ)] = mVal;
         }
       }
@@ -644,10 +545,13 @@ export class VoxelWorld {
   public ensureInitialChunksAround(wx: number, wz: number): void {
     const pcx = Math.floor(wx / CHUNK_SIZE);
     const pcz = Math.floor(wz / CHUNK_SIZE);
-    // Generate immediate 3x3 around spawn so player never falls before first frame
+    // Generate immediate city chunks around spawn so player never falls before first frame
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
-        this.getOrCreateChunk(pcx + dx, pcz + dz);
+        const cx = pcx + dx;
+        const cz = pcz + dz;
+        if (!isCityChunk(cx, cz)) continue;
+        this.getOrCreateChunk(cx, cz);
       }
     }
     // Mesh only the spawn chunk synchronously; neighboring chunks stream in smoothly
@@ -788,6 +692,7 @@ export class VoxelWorld {
         for (let dz = -dataRadius; dz <= dataRadius; dz++) {
           const cx = pcx + dx;
           const cz = pcz + dz;
+          if (!isCityChunk(cx, cz)) continue;
           const key = this.chunkKey(cx, cz);
           if (!this.chunks.has(key)) {
             missing.push({ cx, cz, distSq: dx * dx + dz * dz });
@@ -2124,7 +2029,7 @@ export class VoxelWorld {
   }
 
   public setBlockAndUpdate(wx: number, wy: number, wz: number, id: BlockIdType, metaVal = 0): boolean {
-    if (wy < 0 || wy >= WORLD_SIZE_Y) return false;
+    if (wy <= GROUND_BEDROCK_Y || wy >= WORLD_SIZE_Y || !isInTownArea(wx, wz)) return false;
     const cx = Math.floor(wx / CHUNK_SIZE);
     const cz = Math.floor(wz / CHUNK_SIZE);
     const chunk = this.getOrCreateChunk(cx, cz);
@@ -2260,7 +2165,7 @@ export class VoxelWorld {
   }
 
   public setBlockMetaAndUpdate(wx: number, wy: number, wz: number, metaVal: number): boolean {
-    if (wy < 0 || wy >= WORLD_SIZE_Y) return false;
+    if (wy <= GROUND_BEDROCK_Y || wy >= WORLD_SIZE_Y || !isInTownArea(wx, wz)) return false;
     const cx = Math.floor(wx / CHUNK_SIZE);
     const cz = Math.floor(wz / CHUNK_SIZE);
     const chunk = this.getOrCreateChunk(cx, cz);
@@ -2612,7 +2517,7 @@ export class VoxelWorld {
 
     for (const edit of edits) {
       const { wx, wy, wz, id } = edit;
-      if (wy < 0 || wy >= WORLD_SIZE_Y) continue;
+      if (wy <= GROUND_BEDROCK_Y || wy >= WORLD_SIZE_Y || !isInTownArea(wx, wz)) continue;
       const cx = Math.floor(wx / CHUNK_SIZE);
       const cz = Math.floor(wz / CHUNK_SIZE);
       const chunk = this.getOrCreateChunk(cx, cz);
@@ -2729,7 +2634,12 @@ export class VoxelWorld {
     const chunkLamps: { key: string; x: number; y: number; z: number; on: boolean; mountY: number }[] = [];
     const chunkVenezianas: VenezianaWindowState[] = [];
 
-    for (let y = 0; y < WORLD_SIZE_Y; y++) {
+    if (!isCityChunk(chunk.cx, chunk.cz)) {
+      chunk.dirty = false;
+      return;
+    }
+
+    for (let y = GROUND_BEDROCK_Y; y < WORLD_SIZE_Y; y++) {
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
         const wx = startX + lx;
         for (let lz = 0; lz < CHUNK_SIZE; lz++) {

@@ -87,9 +87,10 @@ import {
   createVoxelAtlasTexture,
   getTileUVBounds,
 } from './textures';
-import { TOWN_SPAWN } from './town';
+import { TOWN_MAX_X, TOWN_MAX_Z, TOWN_MIN_X, TOWN_MIN_Z, TOWN_SPAWN } from './town';
 import {
   CHUNK_SIZE,
+  GROUND_BEDROCK_Y,
   RaycastHit,
   VoxelSnapshot,
   VoxelWorld,
@@ -268,7 +269,7 @@ export class VoxelEngine {
   private moonDisc: Mesh;
   private skyDome: Mesh;
   private skyDomeMat: ShaderMaterial;
-  private sunShadowGen: ShadowGenerator;
+  private sunShadowGen: ShadowGenerator | null = null;
   private sunShadowPos = new Vector3(9999, 0, 9999);
   private lastSunShadowAngle = -999;
   private sunShadowThrottle = 0;
@@ -432,8 +433,57 @@ export class VoxelEngine {
   private onBeforeUnloadBound: () => void;
   private onBlurBound: () => void;
 
-  private static createResilientEngine(canvas: HTMLCanvasElement): Engine {
-    const attempts: Array<{ antialias: boolean; options: ConstructorParameters<typeof Engine>[2] }> = [
+  private static createResilientEngine(canvas: HTMLCanvasElement, isMobile: boolean): Engine {
+    const mobileAttempts: Array<{ antialias: boolean; options: ConstructorParameters<typeof Engine>[2] }> = [
+      {
+        antialias: false,
+        options: {
+          preserveDrawingBuffer: false,
+          stencil: false,
+          antialias: false,
+          alpha: false,
+          depth: true,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+          doNotHandleContextLost: false,
+          doNotHandleTouchAction: true,
+        },
+      },
+      {
+        antialias: false,
+        options: {
+          preserveDrawingBuffer: false,
+          stencil: false,
+          antialias: false,
+          alpha: false,
+          depth: true,
+          powerPreference: 'low-power',
+          failIfMajorPerformanceCaveat: false,
+          doNotHandleContextLost: false,
+          doNotHandleTouchAction: true,
+          disableWebGL2Support: true,
+        },
+      },
+      {
+        antialias: false,
+        options: {
+          preserveDrawingBuffer: false,
+          stencil: false,
+          antialias: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+          disableWebGL2Support: true,
+        },
+      },
+      {
+        antialias: false,
+        options: {
+          failIfMajorPerformanceCaveat: false,
+        },
+      },
+    ];
+
+    const desktopAttempts: Array<{ antialias: boolean; options: ConstructorParameters<typeof Engine>[2] }> = [
       {
         antialias: true,
         options: {
@@ -467,11 +517,30 @@ export class VoxelEngine {
       },
     ];
 
+    const attempts = isMobile ? mobileAttempts : desktopAttempts;
     let lastError: unknown = null;
     for (const attempt of attempts) {
+      let candidate: Engine | null = null;
       try {
-        return new Engine(canvas, attempt.antialias, attempt.options);
+        // 4th arg adaptToDeviceRatio=false keeps FHD+ weak phones from allocating huge backbuffers
+        candidate = new Engine(canvas, attempt.antialias, attempt.options, false);
+        const rc = candidate.getRenderingCanvas();
+        const gl =
+          (rc?.getContext('webgl2') as WebGLRenderingContext | null) ||
+          (rc?.getContext('webgl') as WebGLRenderingContext | null) ||
+          (rc?.getContext('experimental-webgl') as WebGLRenderingContext | null);
+        if (candidate.isDisposed || (gl && gl.isContextLost())) {
+          candidate.dispose();
+          lastError = new Error('WebGL context lost during initialization');
+          continue;
+        }
+        return candidate;
       } catch (err) {
+        try {
+          candidate?.dispose();
+        } catch {
+          // ignore cleanup failure
+        }
         lastError = err;
       }
     }
@@ -487,7 +556,7 @@ export class VoxelEngine {
         /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
     this.graphicsSettings = getDefaultGraphicsSettings(this.isMobileGpu);
 
-    this.engine = VoxelEngine.createResilientEngine(canvas);
+    this.engine = VoxelEngine.createResilientEngine(canvas, this.isMobileGpu);
 
     this.scene = new Scene(this.engine);
     this.scene.skipPointerMovePicking = true;
@@ -498,16 +567,20 @@ export class VoxelEngine {
     this.scene.fogStart = 88;
     this.scene.fogEnd = 195;
 
-    // Zero-cost cinematic ACES filmic tone mapping for crisp, realistic sunlight & night glow
-    this.scene.imageProcessingConfiguration.toneMappingEnabled = true;
-    this.scene.imageProcessingConfiguration.toneMappingType =
-      ImageProcessingConfiguration.TONEMAPPING_ACES;
-    this.scene.imageProcessingConfiguration.contrast = 1.09;
-    this.scene.imageProcessingConfiguration.exposure = 1.04;
+    // Cinematic ACES filmic tone mapping on desktop; skipped on weak mobile GPUs to save fill-rate & avoid shader crashes
+    if (!this.isMobileGpu) {
+      this.scene.imageProcessingConfiguration.toneMappingEnabled = true;
+      this.scene.imageProcessingConfiguration.toneMappingType =
+        ImageProcessingConfiguration.TONEMAPPING_ACES;
+      this.scene.imageProcessingConfiguration.contrast = 1.09;
+      this.scene.imageProcessingConfiguration.exposure = 1.04;
+    } else {
+      this.scene.imageProcessingConfiguration.toneMappingEnabled = false;
+    }
 
     this.camera = new FreeCamera('player-cam', this.pos.clone(), this.scene);
-    this.camera.minZ = 0.08;
-    this.camera.maxZ = 320;
+    this.camera.minZ = 0.1;
+    this.camera.maxZ = this.isMobileGpu ? 220 : 320;
     this.camera.fov = BASE_FOV;
 
     this.hemiLight = new HemisphericLight('hemi', new Vector3(0.1, 1, 0.05), this.scene);
@@ -522,21 +595,27 @@ export class VoxelEngine {
     this.dirLight.shadowMinZ = 2;
     this.dirLight.shadowMaxZ = 140;
 
-    // Fast smart-cached sun/moon shadow map (no heavy multi-tap PCF compile stalls!)
-    this.sunShadowGen = new ShadowGenerator(this.isMobileGpu ? 512 : 1024, this.dirLight);
-    this.sunShadowGen.usePercentageCloserFiltering = false;
-    this.sunShadowGen.usePoissonSampling = false;
-    this.sunShadowGen.bias = 0.004;
-    this.sunShadowGen.normalBias = 0.045;
-    this.sunShadowGen.darkness = 0.34;
-    const initSunSm = this.sunShadowGen.getShadowMap();
-    if (initSunSm) {
-      initSunSm.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+    // Smart-cached sun/moon shadow map on desktop only (weak phone GPUs like Adreno 610 lose context / lag heavily with shadow maps)
+    if (!this.isMobileGpu) {
+      try {
+        this.sunShadowGen = new ShadowGenerator(1024, this.dirLight);
+        this.sunShadowGen.usePercentageCloserFiltering = false;
+        this.sunShadowGen.usePoissonSampling = false;
+        this.sunShadowGen.bias = 0.004;
+        this.sunShadowGen.normalBias = 0.045;
+        this.sunShadowGen.darkness = 0.34;
+        const initSunSm = this.sunShadowGen.getShadowMap();
+        if (initSunSm) {
+          initSunSm.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+        }
+      } catch {
+        this.sunShadowGen = null;
+      }
     }
 
     this.callbacks.onLoadProgress?.(0.12, 'Preparando texturas...');
     const grassTuftTex = createGrassTuftTexture(this.scene);
-    const atlasTex = createVoxelAtlasTexture(this.scene);
+    const atlasTex = createVoxelAtlasTexture(this.scene, this.isMobileGpu);
     this.callbacks.onLoadProgress?.(0.28, 'Configurando materiais...');
 
     this.opaqueMat = new StandardMaterial('voxel-opaque-mat', this.scene);
@@ -544,7 +623,7 @@ export class VoxelEngine {
     this.opaqueMat.specularColor = new Color3(0.05, 0.05, 0.055);
     this.opaqueMat.specularPower = 48;
     this.opaqueMat.emissiveColor = new Color3(0.05, 0.05, 0.055);
-    const maxLights = this.isMobileGpu ? 5 : 6;
+    const maxLights = this.isMobileGpu ? 3 : 6;
     this.opaqueMat.ambientColor = new Color3(0.42, 0.44, 0.48);
     this.opaqueMat.maxSimultaneousLights = maxLights;
     this.opaqueMat.backFaceCulling = true;
@@ -606,7 +685,11 @@ export class VoxelEngine {
     `;
 
     Effect.ShadersStore['grassWindFragmentShader'] = `
-      precision highp float;
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
+        precision highp float;
+      #else
+        precision mediump float;
+      #endif
       varying vec2 vUV;
       varying vec4 vColor;
       varying vec3 vWorldPos;
@@ -696,7 +779,11 @@ export class VoxelEngine {
     this.circuits = loadElectricalCircuits();
     if (this.world.savedPlayer) {
       const sp = this.world.savedPlayer;
-      this.pos.set(sp.x, Math.max(2, Math.min(WORLD_SIZE_Y - 1, sp.y)), sp.z);
+      this.pos.set(
+        Math.max(TOWN_MIN_X + 0.5, Math.min(TOWN_MAX_X - 0.5, sp.x)),
+        Math.max(GROUND_BEDROCK_Y + 1.05, Math.min(WORLD_SIZE_Y - 1, sp.y)),
+        Math.max(TOWN_MIN_Z + 0.5, Math.min(TOWN_MAX_Z - 0.5, sp.z))
+      );
       this.yaw = sp.yaw;
       this.pitch = sp.pitch;
       this.flyMode = Boolean(sp.flyMode);
@@ -998,7 +1085,11 @@ export class VoxelEngine {
     `;
 
     Effect.ShadersStore['skyDomeFragmentShader'] = `
-      precision highp float;
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
+        precision highp float;
+      #else
+        precision mediump float;
+      #endif
       varying vec3 vDir;
       uniform sampler2D texDay;
       uniform sampler2D texSunset;
@@ -1623,15 +1714,19 @@ export class VoxelEngine {
         light.shadowMaxZ = light.range;
 
         let sg: ShadowGenerator | null = null;
-        if (shadowsEnabled) {
-          sg = new ShadowGenerator(shadowSize, light);
-          sg.usePoissonSampling = false;
-          sg.usePercentageCloserFiltering = false;
-          sg.useExponentialShadowMap = false;
-          sg.useBlurExponentialShadowMap = false;
-          sg.bias = this.isMobileGpu ? 0.012 : 0.008;
-          sg.normalBias = this.isMobileGpu ? 0.05 : 0.04;
-          sg.darkness = 0.0; // Solid walls & closed doors block 100% of light
+        if (shadowsEnabled && !this.isMobileGpu) {
+          try {
+            sg = new ShadowGenerator(shadowSize, light);
+            sg.usePoissonSampling = false;
+            sg.usePercentageCloserFiltering = false;
+            sg.useExponentialShadowMap = false;
+            sg.useBlurExponentialShadowMap = false;
+            sg.bias = 0.008;
+            sg.normalBias = 0.04;
+            sg.darkness = 0.0; // Solid walls & closed doors block 100% of light
+          } catch {
+            sg = null;
+          }
         }
 
         const bulbGlow = MeshBuilder.CreateSphere(
@@ -1799,7 +1894,9 @@ export class VoxelEngine {
       0.84 * nd + 0.28 * ns + 0.96 * nn
     );
     this.dirLight.intensity = 1.42 * nd + 1.24 * ns + 0.44 * nn;
-    this.sunShadowGen.darkness = 0.32 * nd + 0.42 * ns + 0.48 * nn;
+    if (this.sunShadowGen) {
+      this.sunShadowGen.darkness = 0.32 * nd + 0.42 * ns + 0.48 * nn;
+    }
 
     // Snap directional shadow camera center to 2m grid so shadows stay razor-stable with zero shimmer
     const snapX = Math.round(this.pos.x / 2) * 2;
@@ -1813,8 +1910,10 @@ export class VoxelEngine {
     this.cutoutMat.emissiveColor.set(em, em * 1.04, emB);
     this.transparentMat.emissiveColor.set(em * 0.9, em, emB * 0.95);
 
-    this.scene.imageProcessingConfiguration.exposure = 1.02 * nd + 1.06 * ns + 1.18 * nn;
-    this.scene.imageProcessingConfiguration.contrast = 1.08 * nd + 1.12 * ns + 1.14 * nn;
+    if (!this.isMobileGpu) {
+      this.scene.imageProcessingConfiguration.exposure = 1.02 * nd + 1.06 * ns + 1.18 * nn;
+      this.scene.imageProcessingConfiguration.contrast = 1.08 * nd + 1.12 * ns + 1.14 * nn;
+    }
 
     this.grassMat.setColor3('hemiDiffuse', this.hemiLight.diffuse.scale(this.hemiLight.intensity));
     this.grassMat.setColor3('hemiGround', this.hemiLight.groundColor.scale(this.hemiLight.intensity));
@@ -1834,17 +1933,19 @@ export class VoxelEngine {
     }
 
     // Smart zero-lag shadow map refresh (re-bakes ONLY when sun moved, player walked >= 8m, or blocks changed)
-    this.sunShadowThrottle += dt;
-    const movedDist = Math.hypot(this.pos.x - this.sunShadowPos.x, this.pos.z - this.sunShadowPos.z);
-    const hourMoved = Math.abs(this.gameHourFloat - this.lastSunShadowAngle);
-    if (
-      forceShadowRefresh ||
-      this.shadowCastersDirty ||
-      movedDist >= 8.0 ||
-      (hourMoved >= 0.04 && this.sunShadowThrottle >= 1.6)
-    ) {
-      this.sunShadowThrottle = 0;
-      this.refreshSunShadowMap();
+    if (this.sunShadowGen) {
+      this.sunShadowThrottle += dt;
+      const movedDist = Math.hypot(this.pos.x - this.sunShadowPos.x, this.pos.z - this.sunShadowPos.z);
+      const hourMoved = Math.abs(this.gameHourFloat - this.lastSunShadowAngle);
+      if (
+        forceShadowRefresh ||
+        this.shadowCastersDirty ||
+        movedDist >= 8.0 ||
+        (hourMoved >= 0.04 && this.sunShadowThrottle >= 1.6)
+      ) {
+        this.sunShadowThrottle = 0;
+        this.refreshSunShadowMap();
+      }
     }
   }
 
@@ -4370,7 +4471,7 @@ export class VoxelEngine {
   private breakBlockAtHit(hit: RaycastHit): void {
     if (!hit.hit) return;
     const { bx, by, bz, blockId } = hit;
-    if (!BLOCKS[blockId]?.breakable) return;
+    if (by <= GROUND_BEDROCK_Y || !BLOCKS[blockId]?.breakable) return;
 
     if (hit.hitX !== undefined && hit.hitY !== undefined && hit.hitZ !== undefined) {
       const removedId = this.world.removeFillPieceAtPoint(
@@ -6023,10 +6124,14 @@ export class VoxelEngine {
       const nextZ = this.pos.z + this.vel.z * dt;
       this.tryMoveWithAutoStep(this.pos.x, nextZ);
 
+      // Clamp player cleanly within the finite flat city perimeter
+      this.pos.x = Math.max(TOWN_MIN_X + 0.5, Math.min(TOWN_MAX_X - 0.5, this.pos.x));
+      this.pos.z = Math.max(TOWN_MIN_Z + 0.5, Math.min(TOWN_MAX_Z - 0.5, this.pos.z));
+
       const nextY = this.pos.y + this.vel.y * dt;
       const yBounds = this.getCollisionVerticalBounds(this.pos.x, nextY, this.pos.z);
       if (!yBounds) {
-        this.pos.y = Math.max(1.05, Math.min(WORLD_SIZE_Y - 1.5, nextY));
+        this.pos.y = Math.max(GROUND_BEDROCK_Y + 1.01, Math.min(WORLD_SIZE_Y - 1.5, nextY));
         this.onGround = false;
       } else {
         if (this.vel.y < 0) {
@@ -6196,7 +6301,10 @@ export class VoxelEngine {
     }
 
     // Mobile 1-second still hold activates near-instant continuous chain-breaking while finger stays pressed
-    const canHoldBreakVoxel = target.kind === 'voxel' && Boolean(BLOCKS[target.voxel.blockId]?.breakable);
+    const canHoldBreakVoxel =
+      target.kind === 'voxel' &&
+      target.voxel.by > GROUND_BEDROCK_Y &&
+      Boolean(BLOCKS[target.voxel.blockId]?.breakable);
     const canHoldBreakFurniture = target.kind === 'furniture';
     if (isTouchHolding && this.chainBreakActive) {
       if (this.chainBreakCooldown > 0) {

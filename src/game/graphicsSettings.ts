@@ -45,9 +45,9 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Graphic
     preset: 'eco',
     renderRadius: 2,
     maxGenPerFrame: 2,
-    maxMeshPerFrame: 2,
-    chunkBuildBudgetMs: 6,
-    resolutionScale: 0.65,
+    maxMeshPerFrame: 1,
+    chunkBuildBudgetMs: 5,
+    resolutionScale: 0.5,
     grassTufts: false,
     lampShadows: false,
     maxActiveLamps: 1,
@@ -128,14 +128,17 @@ export function getDefaultGraphicsSettings(isMobile = detectIsMobileDevice()): G
   if (isMobile) {
     return {
       ...GRAPHICS_PRESETS.eco,
-      preset: 'custom',
+      preset: 'eco',
       renderRadius: 2,
       maxGenPerFrame: 2,
-      maxMeshPerFrame: 2,
-      chunkBuildBudgetMs: 6,
-      resolutionScale: 0.65,
+      maxMeshPerFrame: 1,
+      chunkBuildBudgetMs: 5,
+      resolutionScale: 0.5,
+      grassTufts: false,
+      lampShadows: false,
+      maxActiveLamps: 1,
       cloudsEnabled: true,
-      targetFpsCap: 60,
+      targetFpsCap: 30,
     };
   }
   return { ...GRAPHICS_PRESETS.balanced };

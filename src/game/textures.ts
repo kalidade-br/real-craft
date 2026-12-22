@@ -3357,18 +3357,18 @@ function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
   }
 }
 
-export function createVoxelAtlasTexture(scene: Scene): DynamicTexture {
+export function createVoxelAtlasTexture(scene: Scene, lowMem = false): DynamicTexture {
   const tex = new DynamicTexture(
     'voxel-atlas',
     { width: ATLAS_SIZE, height: ATLAS_SIZE },
     scene,
-    true,
-    Texture.TRILINEAR_SAMPLINGMODE
+    !lowMem,
+    lowMem ? Texture.BILINEAR_SAMPLINGMODE : Texture.TRILINEAR_SAMPLINGMODE
   );
   tex.hasAlpha = true;
   tex.wrapU = Texture.CLAMP_ADDRESSMODE;
   tex.wrapV = Texture.CLAMP_ADDRESSMODE;
-  tex.anisotropicFilteringLevel = 4;
+  tex.anisotropicFilteringLevel = lowMem ? 1 : 4;
 
   const ctx = tex.getContext() as CanvasRenderingContext2D;
   if ('imageSmoothingEnabled' in ctx) {

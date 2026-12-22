@@ -179,6 +179,7 @@ import { getBlockPreviewUrl } from './game/textures';
 import { ControlMode, ScreenYouTubeInfo, SeatedFurnitureInfo, TimeOfDay, TvRemoteInfo, VoxelEngine } from './game/VoxelEngine';
 import {
   getDefaultGraphicsSettings,
+  GRAPHICS_PRESETS,
   GraphicsSettings,
   sanitizeGraphicsSettings,
 } from './game/graphicsSettings';
@@ -2636,8 +2637,8 @@ export default function App() {
           </h2>
           <p className="text-sm text-slate-300 max-w-md mb-6">
             {contextLost
-              ? 'O navegador suspendeu temporariamente a renderização 3D. Recarregue a página para restaurar o mundo.'
-              : 'Ative a aceleração por hardware nas configurações do navegador para ver o mapa 3D. Enquanto isso, você pode usar normalmente o iPhone (PIX, WhatsApp, TikTok/Shorts), Banco 24h e Mercado.'}
+              ? 'O celular suspendeu temporariamente o 3D para economizar memória. Toque abaixo para restaurar no modo leve.'
+              : 'Seu celular/navegador pode estar sem memória gráfica ou com WebGL desativado. Feche outras abas e tente novamente no Modo Leve — enquanto isso, o iPhone (PIX, WhatsApp, TikTok), Banco 24h e Mercado funcionam normalmente.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3">
             {!contextLost && (
@@ -2655,10 +2656,22 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => {
+                try {
+                  const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+                  const parsed = raw ? JSON.parse(raw) : {};
+                  localStorage.setItem(
+                    PREFS_STORAGE_KEY,
+                    JSON.stringify({ ...parsed, graphics: { ...GRAPHICS_PRESETS.eco } })
+                  );
+                } catch {
+                  // ignore storage errors
+                }
+                window.location.reload();
+              }}
               className="px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors"
             >
-              Recarregar Mundo
+              Recarregar no Modo Leve
             </button>
           </div>
         </div>
