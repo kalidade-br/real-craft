@@ -718,9 +718,10 @@ export class PowerGrid3D {
     ];
     lightSpots.forEach(([lx, ly, lz], i) => {
       const pl = new PointLight(`pg-street-light-${i}`, new Vector3(lx, ly, lz), scene);
-      pl.diffuse = new Color3(1.0, 0.85, 0.62);
+      pl.diffuse = new Color3(1.0, 0.80, 0.46);
+      pl.specular = new Color3(0.45, 0.34, 0.20);
       pl.intensity = 0.0; // turns on automatically at sunset/night
-      pl.range = 24;
+      pl.range = 16;
       this.lampLights.push(pl);
     });
 
@@ -762,14 +763,14 @@ export class PowerGrid3D {
   public setTimeOfDay(isNight: boolean, isSunset: boolean): void {
     if (this.disposed) return;
     if (isNight) {
-      this.lampBulbMat.emissiveColor = new Color3(1.0, 0.88, 0.52);
+      this.lampBulbMat.emissiveColor = new Color3(1.0, 0.84, 0.44);
       this.lampLights.forEach((l) => {
-        l.intensity = 1.65;
+        l.intensity = 1.45;
       });
     } else if (isSunset) {
-      this.lampBulbMat.emissiveColor = new Color3(0.95, 0.72, 0.36);
+      this.lampBulbMat.emissiveColor = new Color3(0.96, 0.70, 0.32);
       this.lampLights.forEach((l) => {
-        l.intensity = 0.85;
+        l.intensity = 0.72;
       });
     } else {
       this.lampBulbMat.emissiveColor = new Color3(0.28, 0.25, 0.18);

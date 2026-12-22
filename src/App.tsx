@@ -1517,7 +1517,8 @@ export default function App() {
       eng.setControlMode(initialPrefs.controlMode);
       eng.applyGraphicsSettings(initialPrefs.graphics ?? getDefaultGraphicsSettings());
       eng.setTimeOfDay(initialPrefs.timeOfDay);
-      eng.setGameHour(getGameCalendarState(gameClockRef.current.totalGameMinutes).hour);
+      const initCal = getGameCalendarState(gameClockRef.current.totalGameMinutes);
+      eng.setGameHour(initCal.hour, initCal.minute);
       eng.setSculptShape(initialPrefs.sculptShape);
       eng.setSlabThin(initialPrefs.slabThin ?? true);
       eng.setSlabCenter(Boolean(initialPrefs.slabCenter));
@@ -1735,10 +1736,10 @@ export default function App() {
     handleToggleHud,
   ]);
 
-  // Sync living pedestrians & PM patrol cars whenever in-game hour changes
+  // Sync living pedestrians, PM patrol cars & exact moving sun position whenever in-game clock changes
   useEffect(() => {
-    engineRef.current?.setGameHour(calendarState.hour);
-  }, [calendarState.hour]);
+    engineRef.current?.setGameHour(calendarState.hour, calendarState.minute);
+  }, [calendarState.hour, calendarState.minute]);
 
   // Close NPC dialog cleanly if player pauses, opens lobby, or enters a vehicle
   useEffect(() => {

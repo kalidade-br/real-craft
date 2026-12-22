@@ -109,6 +109,8 @@ interface PoliceCarEntity {
   beaconRightMat: StandardMaterial;
   haloLeftMat: StandardMaterial;
   haloRightMat: StandardMaterial;
+  wallWashLeftMesh: Mesh;
+  wallWashRightMesh: Mesh;
   wallWashLeftMat: StandardMaterial;
   wallWashRightMat: StandardMaterial;
   groundGlowMesh: Mesh;
@@ -128,9 +130,12 @@ interface PoliceCarEntity {
   flashLeftOn: boolean;
   flashRightOn: boolean;
   flashIntensity: number;
+  occlusionFactor: number;
   active: boolean;
   stoppingForPlayer: boolean;
 }
+
+export type VoxelLightOpacity = 'empty' | 'glass' | 'opaque';
 
 const ROAD_SURFACE_Y = 6.082;
 const SIDEWALK_SURFACE_Y = 6.24;
@@ -239,19 +244,20 @@ export class NpcCity3D {
   private isSunset = false;
   private activeDialogNpcId: string | null = null;
   private disposed = false;
+  private worldBlockQuery: ((bx: number, by: number, bz: number) => VoxelLightOpacity) | null = null;
 
   constructor(scene: Scene) {
     this.scene = scene;
     this.root = new TransformNode('npc_city_root', scene);
 
     // Create 2 shared ZERO-LAG crimson PointLights pooled across the 2 closest PM patrol cars!
-    // Pinned right after sun/sky lights in scene.lights so EVERY house wall, roof & road block
-    // gets vivid flashing red giroflex illumination with ZERO shader recompiles!
+    // Pinned right after sun/sky lights in scene.lights with tight realistic range (15m) +
+    // fast voxel LOS occlusion so red light illuminates the street & facades WITHOUT bleeding through walls!
     for (let i = 0; i < 2; i++) {
       const pl = new PointLight(`pm_giro_pool_${i}`, new Vector3(0, -100, 0), scene);
-      pl.diffuse = new Color3(1.0, 0.04, 0.04);
-      pl.specular = new Color3(1.0, 0.14, 0.14);
-      pl.range = 38;
+      pl.diffuse = new Color3(1.0, 0.05, 0.05);
+      pl.specular = new Color3(0.9, 0.14, 0.14);
+      pl.range = 15;
       pl.intensity = 0;
       this.giroPoolLights.push(pl);
     }
@@ -329,6 +335,101 @@ export class NpcCity3D {
         lights.splice(Math.min(2, lights.length), 0, target);
       }
     }
+  }
+
+  public setWorldBlockQuery(fn: (bx: number, by: number, bz: number) => VoxelLightOpacity): void {
+    this.worldBlockQuery = fn;
+  }
+
+  /** Fast fixed-step voxel raymarch returning occlusion transmittance (0 = solid wall, 0.32 = glass, 1 = clear). */
+  private traceLightOcclusion(
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number
+  ): number {
+    if (!this.worldBlockQuery) return 1.0;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dz = z1 - z0;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.8) return 1.0;
+
+    const stepSize = 0.6;
+    const steps = Math.min(48, Math.floor((dist - 0.5) / stepSize));
+    let hitGlass = false;
+    let lastKey = '';
+    for (let i = 1; i <= steps; i++) {
+      const t = (i * stepSize) / dist;
+      const bx = Math.floor(x0 + dx * t);
+      const by = Math.floor(y0 + dy * t);
+      const bz = Math.floor(z0 + dz * t);
+      const key = `${bx},${by},${bz}`;
+      if (key === lastKey) continue;
+      lastKey = key;
+      const op = this.worldBlockQuery(bx, by, bz);
+      if (op === 'opaque') return 0.0;
+      if (op === 'glass') hitGlass = true;
+    }
+    return hitGlass ? 0.32 : 1.0;
+  }
+
+  /** Cast a short horizontal ray to locate the closest exterior opaque wall face (returns null if open air). */
+  private castWallRay(
+    ox: number,
+    oy: number,
+    oz: number,
+    dirX: number,
+    dirZ: number,
+    maxDist = 8.0
+  ): { hitDist: number; hitX: number; hitZ: number; nx: number; nz: number } | null {
+    if (!this.worldBlockQuery) return null;
+    const step = 0.25;
+    let prevBx = Math.floor(ox);
+    let prevBz = Math.floor(oz);
+    const by = Math.floor(oy);
+    for (let d = 0.8; d <= maxDist; d += step) {
+      const px = ox + dirX * d;
+      const pz = oz + dirZ * d;
+      const bx = Math.floor(px);
+      const bz = Math.floor(pz);
+      if (bx === prevBx && bz === prevBz) continue;
+      if (this.worldBlockQuery(bx, by, bz) === 'opaque') {
+        // Compute exact axis-aligned normal pointing back toward the ray origin (street side!)
+        let nx = prevBx - bx;
+        let nz = prevBz - bz;
+        if (Math.abs(nx) + Math.abs(nz) !== 1) {
+          if (Math.abs(dirX) >= Math.abs(dirZ)) {
+            nx = dirX > 0 ? -1 : 1;
+            nz = 0;
+          } else {
+            nx = 0;
+            nz = dirZ > 0 ? -1 : 1;
+          }
+        }
+        // Snap exact plane coordinate right on the street-facing wall boundary
+        const hitX = nx === 1 ? bx + 1 : nx === -1 ? bx : px;
+        const hitZ = nz === 1 ? bz + 1 : nz === -1 ? bz : pz;
+        return { hitDist: d, hitX, hitZ, nx, nz };
+      }
+      prevBx = bx;
+      prevBz = bz;
+    }
+    return null;
+  }
+
+  /** True when player stands under a solid opaque ceiling/roof (prevents street flashes leaking indoors). */
+  private isPointIndoors(x: number, y: number, z: number): boolean {
+    if (!this.worldBlockQuery) return false;
+    const bx = Math.floor(x);
+    const bz = Math.floor(z);
+    const startY = Math.floor(y) + 1;
+    for (let dy = 0; dy <= 5; dy++) {
+      if (this.worldBlockQuery(bx, startY + dy, bz) === 'opaque') return true;
+    }
+    return false;
   }
 
   private spawnStationedOfficer(
@@ -1127,41 +1228,51 @@ export class NpcCity3D {
 
     const haloLeftMat = mkAddMat(`${carId}_hL_mat`);
     const haloRightMat = mkAddMat(`${carId}_hR_mat`);
-    const haloL = MeshBuilder.CreatePlane(`${carId}_hL`, { size: 2.8 }, this.scene);
+    const haloL = MeshBuilder.CreatePlane(`${carId}_hL`, { size: 1.75 }, this.scene);
     haloL.position.set(-0.4, barY + 0.08, barZ);
     haloL.billboardMode = Mesh.BILLBOARDMODE_ALL;
     haloL.material = haloLeftMat;
     haloL.isPickable = false;
     haloL.parent = carRoot;
 
-    const haloR = MeshBuilder.CreatePlane(`${carId}_hR`, { size: 2.8 }, this.scene);
+    const haloR = MeshBuilder.CreatePlane(`${carId}_hR`, { size: 1.75 }, this.scene);
     haloR.position.set(0.4, barY + 0.08, barZ);
     haloR.billboardMode = Mesh.BILLBOARDMODE_ALL;
     haloR.material = haloRightMat;
     haloR.isPickable = false;
     haloR.parent = carRoot;
 
-    // Lateral soft red glow fans projecting outward toward house walls & sidewalks!
-    const wallWashLeftMat = mkAddMat(`${carId}_wwL_mat`);
-    const wallWashRightMat = mkAddMat(`${carId}_wwR_mat`);
-    const washL = MeshBuilder.CreatePlane(`${carId}_wwL`, { width: 8.5, height: 4.5 }, this.scene);
-    washL.position.set(-4.6, 1.85, barZ);
-    washL.rotation.y = Math.PI / 2;
-    washL.material = wallWashLeftMat;
-    washL.isPickable = false;
-    washL.parent = carRoot;
+    // World-space, ONE-SIDED facade bounce planes (snapped dynamically flush onto real street-facing walls!).
+    // With backFaceCulling = true facing back toward the street, red bounce NEVER shows inside houses!
+    const mkWallMat = (name: string) => {
+      const m = new StandardMaterial(name, this.scene);
+      m.diffuseTexture = haloTex;
+      m.emissiveTexture = haloTex;
+      m.useAlphaFromDiffuseTexture = true;
+      m.disableLighting = true;
+      m.alphaMode = Engine.ALPHA_ADD;
+      m.backFaceCulling = true;
+      m.zOffset = -1;
+      return m;
+    };
+    const wallWashLeftMat = mkWallMat(`${carId}_wwL_mat`);
+    const wallWashRightMat = mkWallMat(`${carId}_wwR_mat`);
+    const wallWashLeftMesh = MeshBuilder.CreatePlane(`${carId}_wwL`, { width: 5.0, height: 2.8 }, this.scene);
+    wallWashLeftMesh.material = wallWashLeftMat;
+    wallWashLeftMesh.isPickable = false;
+    wallWashLeftMesh.setEnabled(false);
+    wallWashLeftMesh.parent = this.root;
 
-    const washR = MeshBuilder.CreatePlane(`${carId}_wwR`, { width: 8.5, height: 4.5 }, this.scene);
-    washR.position.set(4.6, 1.85, barZ);
-    washR.rotation.y = -Math.PI / 2;
-    washR.material = wallWashRightMat;
-    washR.isPickable = false;
-    washR.parent = carRoot;
+    const wallWashRightMesh = MeshBuilder.CreatePlane(`${carId}_wwR`, { width: 5.0, height: 2.8 }, this.scene);
+    wallWashRightMesh.material = wallWashRightMat;
+    wallWashRightMesh.isPickable = false;
+    wallWashRightMesh.setEnabled(false);
+    wallWashRightMesh.parent = this.root;
 
-    // Wide red street/ground reflection disc right onto asphalt & curbs!
+    // Tight red asphalt reflection disc clamped dynamically between left & right street walls!
     const groundGlowMat = mkAddMat(`${carId}_gg_mat`);
     groundGlowMat.zOffset = -2;
-    const groundGlowMesh = MeshBuilder.CreateDisc(`${carId}_gg`, { radius: 8.8, tessellation: 24 }, this.scene);
+    const groundGlowMesh = MeshBuilder.CreateDisc(`${carId}_gg`, { radius: 4.5, tessellation: 22 }, this.scene);
     groundGlowMesh.position.set(0, 0.04, 0);
     groundGlowMesh.rotation.x = Math.PI / 2;
     groundGlowMesh.material = groundGlowMat;
@@ -1217,6 +1328,8 @@ export class NpcCity3D {
       beaconRightMat,
       haloLeftMat,
       haloRightMat,
+      wallWashLeftMesh,
+      wallWashRightMesh,
       wallWashLeftMat,
       wallWashRightMat,
       groundGlowMesh,
@@ -1236,6 +1349,7 @@ export class NpcCity3D {
       flashLeftOn: false,
       flashRightOn: false,
       flashIntensity: 0,
+      occlusionFactor: 1.0,
       active: true,
       stoppingForPlayer: false,
     };
@@ -1349,11 +1463,22 @@ export class NpcCity3D {
       }
       car.root.setEnabled(car.active);
       car.groundGlowMesh.setEnabled(car.active);
+      if (!car.active) {
+        car.wallWashLeftMesh.setEnabled(false);
+        car.wallWashRightMesh.setEnabled(false);
+      }
     });
   }
 
-  public update(dt: number, playerPos: Vector3, carPositions: { x: number; z: number }[] = []): void {
+  public update(
+    dt: number,
+    playerPos: Vector3,
+    carPositions: { x: number; z: number }[] = [],
+    cameraPos?: Vector3
+  ): void {
     if (this.disposed) return;
+    const eyePos = cameraPos ?? playerPos;
+    const viewerIndoors = this.isPointIndoors(eyePos.x, eyePos.y, eyePos.z);
 
     // 1. Update PM Police Fleet (realistic triple-burst LED giroflex + lateral wall wash + zero-lag light pool!)
     const activeByDist: { car: PoliceCarEntity; dist: number }[] = [];
@@ -1378,26 +1503,75 @@ export class NpcCity3D {
       car.flashLeftOn = lHot;
       car.flashRightOn = rHot;
 
-      const dim = car.parked ? 0.52 : 1.0;
+      const dim = car.parked ? 0.5 : 1.0;
       car.beaconLeftMat.emissiveColor.set(lHot ? 1.0 : 0.14, 0.02, 0.02);
       car.beaconRightMat.emissiveColor.set(rHot ? 1.0 : 0.14, 0.02, 0.02);
-      car.haloLeftMat.alpha = lHot ? (this.isNight ? 0.95 : 0.62) * dim : 0.03;
-      car.haloRightMat.alpha = rHot ? (this.isNight ? 0.95 : 0.62) * dim : 0.03;
-
-      // Soft crimson wall-wash fans projecting left & right toward nearby houses & walls!
-      const washBoost = this.isNight ? 0.56 : this.isSunset ? 0.34 : 0.12;
-      car.wallWashLeftMat.alpha = lHot ? washBoost * dim : 0.0;
-      car.wallWashRightMat.alpha = rHot ? washBoost * dim : 0.0;
-
-      // Asphalt ground reflection disc painted right under & around the vehicle
-      car.groundGlowMat.alpha =
-        (lHot || rHot ? (this.isNight ? 0.88 : this.isSunset ? 0.55 : 0.25) : 0.04) * dim;
-      car.groundGlowMesh.position.x = lHot ? -1.5 : rHot ? 1.5 : 0;
-
-      const baseLight = this.isNight ? 24.0 : this.isSunset ? 12.0 : 4.5;
-      car.flashIntensity = lHot || rHot ? baseLight * dim : 0.0;
+      car.haloLeftMat.alpha = lHot ? (this.isNight ? 0.82 : 0.5) * dim : 0.02;
+      car.haloRightMat.alpha = rHot ? (this.isNight ? 0.82 : 0.5) * dim : 0.02;
 
       const distPlayer = Math.hypot(playerPos.x - car.x, playerPos.z - car.z);
+      const nearCar = distPlayer < 32;
+
+      // Lateral facade rays: clamp ground glow & snap one-sided red wall-wash flush to REAL exterior walls!
+      let leftClear = 4.5;
+      let rightClear = 4.5;
+      if (nearCar) {
+        const rightX = Math.cos(car.yaw);
+        const rightZ = -Math.sin(car.yaw);
+        const barWorldY = car.y + (car.model === 'pickup' ? 1.72 : 1.5);
+        const hitL = this.castWallRay(car.x, barWorldY, car.z, -rightX, -rightZ, 8.2);
+        const hitR = this.castWallRay(car.x, barWorldY, car.z, rightX, rightZ, 8.2);
+        const washBase = (this.isNight ? 0.42 : this.isSunset ? 0.24 : 0.09) * dim;
+
+        if (hitL) {
+          leftClear = Math.max(1.1, hitL.hitDist);
+          const falloff = Math.max(0, 1 - hitL.hitDist / 9.2);
+          car.wallWashLeftMesh.setEnabled(lHot && !viewerIndoors);
+          if (lHot && !viewerIndoors) {
+            car.wallWashLeftMesh.position.set(hitL.hitX + hitL.nx * 0.08, barWorldY - 0.1, hitL.hitZ + hitL.nz * 0.08);
+            car.wallWashLeftMesh.rotation.y = Math.atan2(-hitL.nx, -hitL.nz);
+            const s = 0.55 + Math.min(0.65, hitL.hitDist * 0.09);
+            car.wallWashLeftMesh.scaling.set(s, s * 0.88, 1);
+            car.wallWashLeftMat.alpha = washBase * falloff;
+          }
+        } else {
+          car.wallWashLeftMesh.setEnabled(false);
+          car.wallWashLeftMat.alpha = 0;
+        }
+
+        if (hitR) {
+          rightClear = Math.max(1.1, hitR.hitDist);
+          const falloff = Math.max(0, 1 - hitR.hitDist / 9.2);
+          car.wallWashRightMesh.setEnabled(rHot && !viewerIndoors);
+          if (rHot && !viewerIndoors) {
+            car.wallWashRightMesh.position.set(hitR.hitX + hitR.nx * 0.08, barWorldY - 0.1, hitR.hitZ + hitR.nz * 0.08);
+            car.wallWashRightMesh.rotation.y = Math.atan2(-hitR.nx, -hitR.nz);
+            const s = 0.55 + Math.min(0.65, hitR.hitDist * 0.09);
+            car.wallWashRightMesh.scaling.set(s, s * 0.88, 1);
+            car.wallWashRightMat.alpha = washBase * falloff;
+          }
+        } else {
+          car.wallWashRightMesh.setEnabled(false);
+          car.wallWashRightMat.alpha = 0;
+        }
+      } else {
+        car.wallWashLeftMesh.setEnabled(false);
+        car.wallWashRightMesh.setEnabled(false);
+      }
+
+      // Clamp asphalt reflection disc strictly between left & right house facades!
+      const halfSpan = (leftClear + rightClear) * 0.5;
+      const centerShift = (rightClear - leftClear) * 0.5;
+      const flashSideBias = lHot ? -0.55 : rHot ? 0.55 : 0;
+      const clampedX = Math.max(-leftClear + 0.6, Math.min(rightClear - 0.6, centerShift + flashSideBias));
+      car.groundGlowMesh.position.x = clampedX * 0.55;
+      car.groundGlowMesh.scaling.set(Math.min(1, halfSpan / 4.2), 1, 1);
+      car.groundGlowMat.alpha =
+        (lHot || rHot ? (this.isNight ? 0.62 : this.isSunset ? 0.36 : 0.14) : 0.03) * dim;
+
+      const baseLight = this.isNight ? 7.6 : this.isSunset ? 3.5 : 1.25;
+      car.flashIntensity = lHot || rHot ? baseLight * dim : 0.0;
+
       activeByDist.push({ car, dist: distPlayer });
 
       // Animate driver looking slightly left/right on patrol
@@ -1482,21 +1656,35 @@ export class NpcCity3D {
       }
     }
 
-    // Bind the 2 ZERO-LAG shared crimson PointLights to the 2 closest active PM patrol cars!
+    // Bind the 2 ZERO-LAG shared crimson PointLights to the 2 closest active PM patrol cars within 30m,
+    // strictly occluded via voxel LOS so red light NEVER passes through solid walls or roofs!
     activeByDist.sort((a, b) => a.dist - b.dist);
     for (let i = 0; i < this.giroPoolLights.length; i++) {
       const pl = this.giroPoolLights[i];
       const pick = activeByDist[i];
-      if (!pick || pick.dist > 64 || pick.car.flashIntensity <= 0.05) {
+      if (!pick || pick.dist > 30 || pick.car.flashIntensity <= 0.05) {
         pl.intensity = 0;
+        if (pick) pick.car.occlusionFactor *= 0.85;
         continue;
       }
       const c = pick.car;
-      const sideOff = c.flashLeftOn ? -1.35 : c.flashRightOn ? 1.35 : 0;
+      const barY = c.y + (c.model === 'pickup' ? 1.85 : 1.62);
+      const sideOff = c.flashLeftOn ? -0.9 : c.flashRightOn ? 0.9 : 0;
       const rx = Math.cos(c.yaw) * sideOff;
       const rz = -Math.sin(c.yaw) * sideOff;
-      pl.position.set(c.x + rx, c.y + 2.65, c.z + rz);
-      pl.intensity = c.flashIntensity;
+      const lx = c.x + rx;
+      const ly = barY;
+      const lz = c.z + rz;
+
+      const los = this.traceLightOcclusion(lx, ly, lz, eyePos.x, eyePos.y, eyePos.z);
+      // If standing indoors under a solid roof, completely cut street giroflex unless visible through glass/door!
+      const targetOcc = viewerIndoors ? Math.min(los, los < 1 ? los : 0.45) : los;
+      c.occlusionFactor += (targetOcc - c.occlusionFactor) * Math.min(1, dt * 14);
+
+      // Smooth distance falloff so light never feels abruptly bright from blocks away
+      const distFade = Math.max(0, 1 - Math.max(0, pick.dist - 8) / 22);
+      pl.position.set(lx, ly + 0.35, lz);
+      pl.intensity = c.flashIntensity * c.occlusionFactor * distFade;
     }
 
     // 2. Update living pedestrians (autonomous free-will AI)

@@ -7,6 +7,7 @@ import {
   Engine,
   FreeCamera,
   HemisphericLight,
+  ImageProcessingConfiguration,
   Matrix,
   Mesh,
   MeshBuilder,
@@ -16,10 +17,15 @@ import {
   ShaderMaterial,
   ShadowGenerator,
   StandardMaterial,
+  Texture,
   Vector3,
   Viewport,
 } from '@babylonjs/core';
+import skyDayUrl from '../assets/images/sky_day_dome_1797947970049.jpg';
+import skySunsetUrl from '../assets/images/sky_sunset_dome_1797947971370.jpg';
+import skyNightUrl from '../assets/images/sky_night_dome_1797947972096.jpg';
 import { BLOCKS, BlockId, BlockIdType, InteractiveType } from './blocks';
+import { IN_GAME_MINUTES_PER_REAL_SECOND } from './gameClock';
 import {
   clearElectricalCircuits,
   ElectricalCircuit,
@@ -252,6 +258,17 @@ export class VoxelEngine {
   private crackTextures: DynamicTexture[];
   private handMesh: Mesh;
   private sunDisc: Mesh;
+  private sunHalo: Mesh;
+  private moonDisc: Mesh;
+  private skyDome: Mesh;
+  private skyDomeMat: ShaderMaterial;
+  private sunShadowGen: ShadowGenerator;
+  private sunShadowPos = new Vector3(9999, 0, 9999);
+  private lastSunShadowAngle = -999;
+  private sunShadowThrottle = 0;
+  private gameHourFloat = 10.0;
+  private skyTime = 0;
+  private lastSkyPeriod: TimeOfDay = 'day';
   private clouds: { mesh: Mesh; offsetX: number; offsetZ: number; y: number; speed: number }[] = [];
   private particles: BreakParticle[] = [];
   private activeTnts: ActiveTnt[] = [];
@@ -467,19 +484,46 @@ export class VoxelEngine {
     this.engine = VoxelEngine.createResilientEngine(canvas);
 
     this.scene = new Scene(this.engine);
-    this.scene.ambientColor = new Color3(0.32, 0.34, 0.36);
+    this.scene.ambientColor = new Color3(0.20, 0.23, 0.28);
     this.scene.fogMode = Scene.FOGMODE_LINEAR;
     this.scene.fogStart = 88;
     this.scene.fogEnd = 195;
 
+    // Zero-cost cinematic ACES filmic tone mapping for crisp, realistic sunlight & night glow
+    this.scene.imageProcessingConfiguration.toneMappingEnabled = true;
+    this.scene.imageProcessingConfiguration.toneMappingType =
+      ImageProcessingConfiguration.TONEMAPPING_ACES;
+    this.scene.imageProcessingConfiguration.contrast = 1.09;
+    this.scene.imageProcessingConfiguration.exposure = 1.04;
+
     this.camera = new FreeCamera('player-cam', this.pos.clone(), this.scene);
     this.camera.minZ = 0.08;
-    this.camera.maxZ = 280;
+    this.camera.maxZ = 320;
     this.camera.fov = BASE_FOV;
 
     this.hemiLight = new HemisphericLight('hemi', new Vector3(0.1, 1, 0.05), this.scene);
     this.dirLight = new DirectionalLight('sun-dir', new Vector3(-0.45, -1, -0.35), this.scene);
     this.dirLight.position = new Vector3(0, 62, 0);
+    this.dirLight.autoUpdateExtends = false;
+    this.dirLight.shadowOrthoScale = 0;
+    this.dirLight.orthoLeft = -34;
+    this.dirLight.orthoRight = 34;
+    this.dirLight.orthoTop = 34;
+    this.dirLight.orthoBottom = -34;
+    this.dirLight.shadowMinZ = 2;
+    this.dirLight.shadowMaxZ = 148;
+
+    // Lightweight smart-cached sun/moon shadow map (renders ONLY when sun/player shifts or blocks change!)
+    this.sunShadowGen = new ShadowGenerator(this.isMobileGpu ? 512 : 1024, this.dirLight);
+    this.sunShadowGen.usePercentageCloserFiltering = !this.isMobileGpu;
+    this.sunShadowGen.filteringQuality = ShadowGenerator.QUALITY_LOW;
+    this.sunShadowGen.bias = 0.003;
+    this.sunShadowGen.normalBias = 0.04;
+    this.sunShadowGen.darkness = 0.34;
+    const initSunSm = this.sunShadowGen.getShadowMap();
+    if (initSunSm) {
+      initSunSm.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+    }
 
     this.callbacks.onLoadProgress?.(0.12, 'Preparando texturas...');
     const grassTuftTex = createGrassTuftTexture(this.scene);
@@ -488,18 +532,19 @@ export class VoxelEngine {
 
     this.opaqueMat = new StandardMaterial('voxel-opaque-mat', this.scene);
     this.opaqueMat.diffuseTexture = atlasTex;
-    this.opaqueMat.specularColor = new Color3(0.03, 0.03, 0.03);
-    this.opaqueMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
+    this.opaqueMat.specularColor = new Color3(0.05, 0.05, 0.055);
+    this.opaqueMat.specularPower = 48;
+    this.opaqueMat.emissiveColor = new Color3(0.05, 0.05, 0.055);
     const maxLights = this.isMobileGpu ? 7 : 10;
-    this.opaqueMat.ambientColor = new Color3(0.55, 0.55, 0.55);
+    this.opaqueMat.ambientColor = new Color3(0.42, 0.44, 0.48);
     this.opaqueMat.maxSimultaneousLights = maxLights;
     this.opaqueMat.backFaceCulling = true;
 
     this.cutoutMat = new StandardMaterial('voxel-cutout-mat', this.scene);
     this.cutoutMat.diffuseTexture = atlasTex;
     this.cutoutMat.specularColor = new Color3(0.02, 0.02, 0.02);
-    this.cutoutMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
-    this.cutoutMat.ambientColor = new Color3(0.55, 0.55, 0.55);
+    this.cutoutMat.emissiveColor = new Color3(0.05, 0.05, 0.055);
+    this.cutoutMat.ambientColor = new Color3(0.42, 0.44, 0.48);
     this.cutoutMat.maxSimultaneousLights = maxLights;
     this.cutoutMat.backFaceCulling = true;
     this.cutoutMat.useAlphaFromDiffuseTexture = true;
@@ -508,9 +553,10 @@ export class VoxelEngine {
 
     this.transparentMat = new StandardMaterial('voxel-trans-mat', this.scene);
     this.transparentMat.diffuseTexture = atlasTex;
-    this.transparentMat.specularColor = new Color3(0.08, 0.08, 0.08);
-    this.transparentMat.emissiveColor = new Color3(0.14, 0.14, 0.14);
-    this.transparentMat.ambientColor = new Color3(0.55, 0.55, 0.55);
+    this.transparentMat.specularColor = new Color3(0.18, 0.2, 0.24);
+    this.transparentMat.specularPower = 64;
+    this.transparentMat.emissiveColor = new Color3(0.04, 0.045, 0.05);
+    this.transparentMat.ambientColor = new Color3(0.42, 0.44, 0.48);
     this.transparentMat.maxSimultaneousLights = maxLights;
     this.transparentMat.backFaceCulling = true;
     this.transparentMat.useAlphaFromDiffuseTexture = true;
@@ -683,13 +729,54 @@ export class VoxelEngine {
     this.crackBox.isPickable = false;
     this.crackBox.setEnabled(false);
 
-    // Sun & Clouds
-    this.sunDisc = MeshBuilder.CreateBox('sun-disc', { width: 9, height: 9, depth: 0.6 }, this.scene);
+    // Seamless 360° AI panoramic sky dome + smooth moving Sun & Moon + soft atmospheric corona
+    const skyBundle = this.createPanoramicSkyDome();
+    this.skyDome = skyBundle.mesh;
+    this.skyDomeMat = skyBundle.mat;
+
+    this.sunDisc = MeshBuilder.CreateDisc('sun-disc', { radius: 6.5, tessellation: 24 }, this.scene);
     const sunMat = new StandardMaterial('sun-mat', this.scene);
-    sunMat.emissiveColor = new Color3(1, 0.94, 0.72);
+    sunMat.emissiveColor = new Color3(1.0, 0.96, 0.84);
+    sunMat.diffuseColor = Color3.White();
     sunMat.disableLighting = true;
+    sunMat.backFaceCulling = false;
     this.sunDisc.material = sunMat;
     this.sunDisc.isPickable = false;
+    this.sunDisc.alphaIndex = 2;
+
+    const haloTex = new DynamicTexture('sun-halo-tex', { width: 128, height: 128 }, this.scene, false);
+    const hctx = haloTex.getContext() as CanvasRenderingContext2D;
+    const grad = hctx.createRadialGradient(64, 64, 6, 64, 64, 64);
+    grad.addColorStop(0.0, 'rgba(255, 248, 214, 0.95)');
+    grad.addColorStop(0.28, 'rgba(255, 224, 150, 0.42)');
+    grad.addColorStop(0.65, 'rgba(255, 198, 120, 0.10)');
+    grad.addColorStop(1.0, 'rgba(255, 190, 110, 0.0)');
+    hctx.clearRect(0, 0, 128, 128);
+    hctx.fillStyle = grad;
+    hctx.fillRect(0, 0, 128, 128);
+    haloTex.update();
+
+    this.sunHalo = MeshBuilder.CreatePlane('sun-halo', { size: 36 }, this.scene);
+    const haloMat = new StandardMaterial('sun-halo-mat', this.scene);
+    haloMat.diffuseTexture = haloTex;
+    haloMat.emissiveTexture = haloTex;
+    haloMat.useAlphaFromDiffuseTexture = true;
+    haloMat.disableLighting = true;
+    haloMat.alphaMode = Engine.ALPHA_ADD;
+    haloMat.backFaceCulling = false;
+    this.sunHalo.material = haloMat;
+    this.sunHalo.isPickable = false;
+    this.sunHalo.alphaIndex = 1;
+
+    this.moonDisc = MeshBuilder.CreateDisc('moon-disc', { radius: 4.8, tessellation: 20 }, this.scene);
+    const moonMat = new StandardMaterial('moon-mat', this.scene);
+    moonMat.emissiveColor = new Color3(0.86, 0.91, 1.0);
+    moonMat.diffuseColor = new Color3(0.86, 0.91, 1.0);
+    moonMat.disableLighting = true;
+    moonMat.backFaceCulling = false;
+    this.moonDisc.material = moonMat;
+    this.moonDisc.isPickable = false;
+    this.moonDisc.alphaIndex = 2;
 
     this.createClouds();
 
@@ -738,6 +825,29 @@ export class VoxelEngine {
       soundManager.playCarBump(intensity, kind);
     });
     this.npcCity3D = new NpcCity3D(this.scene);
+    this.npcCity3D.setWorldBlockQuery((bx, by, bz) => {
+      if (!this.world.inYBounds(by)) return 'empty';
+      const id = this.world.getBlock(bx, by, bz);
+      if (id === BlockId.AIR) return 'empty';
+      const def = BLOCKS[id];
+      if (!def) return 'empty';
+      if (def.specialShape === 'window') return 'glass';
+      if (def.specialShape === 'door') {
+        const doorMeta = unpackMeta(this.world.getBlockMeta(bx, by, bz));
+        // Open door lets light pass through; closed door blocks it cleanly
+        return doorMeta.open ? 'empty' : 'opaque';
+      }
+      if (
+        def.transparent ||
+        def.alphaCutout ||
+        def.specialShape === 'iron_bars' ||
+        def.specialShape === 'ceiling_lamp' ||
+        def.specialShape === 'wall_switch'
+      ) {
+        return id === BlockId.GLASS ? 'glass' : 'empty';
+      }
+      return def.solid ? 'opaque' : 'empty';
+    });
 
     this.applyGraphicsSettings(this.graphicsSettings);
     this.setTimeOfDay('day');
@@ -815,32 +925,127 @@ export class VoxelEngine {
     });
   }
 
+  private createPanoramicSkyDome(): { mesh: Mesh; mat: ShaderMaterial } {
+    Effect.ShadersStore['skyDomeVertexShader'] = `
+      precision highp float;
+      attribute vec3 position;
+      uniform mat4 worldViewProjection;
+      varying vec3 vDir;
+      void main(void) {
+        vDir = normalize(position);
+        gl_Position = worldViewProjection * vec4(position, 1.0);
+      }
+    `;
+
+    Effect.ShadersStore['skyDomeFragmentShader'] = `
+      precision highp float;
+      varying vec3 vDir;
+      uniform sampler2D texDay;
+      uniform sampler2D texSunset;
+      uniform sampler2D texNight;
+      uniform float wDay;
+      uniform float wSunset;
+      uniform float wNight;
+      uniform float cloudOffset;
+      uniform float showClouds;
+      uniform vec3 sunDir;
+      uniform vec3 horizonFog;
+      uniform vec3 sunGlowColor;
+
+      void main(void) {
+        vec3 d = normalize(vDir);
+        float elev = clamp(d.y, 0.0, 1.0);
+        // Equirectangular hemisphere mapping: bottom edge sits at horizon, top edge at zenith
+        float v = clamp(asin(elev) / 1.5707963, 0.008, 0.992);
+        float u = atan(d.x, d.z) / 6.2831853 + 0.5;
+        float uDay = fract(u + cloudOffset * showClouds);
+        float uSun = fract(u + cloudOffset * 0.75 * showClouds);
+        float uNight = fract(u + cloudOffset * 0.12);
+
+        vec3 colDay = texture2D(texDay, vec2(uDay, v)).rgb;
+        vec3 colSunset = texture2D(texSunset, vec2(uSun, v)).rgb;
+        vec3 colNight = texture2D(texNight, vec2(uNight, v)).rgb;
+
+        vec3 skyCol = colDay * wDay + colSunset * wSunset + colNight * wNight;
+
+        // Subtle atmospheric Mie scattering glow around the live moving sun!
+        float sunDot = max(0.0, dot(d, normalize(sunDir)));
+        float glowStrength = (wDay * 0.28 + wSunset * 0.55) * smoothstep(-0.08, 0.12, sunDir.y);
+        skyCol += sunGlowColor * (pow(sunDot, 12.0) * 0.45 + pow(sunDot, 64.0) * 0.85) * glowStrength;
+
+        // Smooth blend right at the horizon so distant fog & sky dome merge seamlessly!
+        float horFade = 1.0 - smoothstep(-0.03, 0.15, d.y);
+        skyCol = mix(skyCol, horizonFog, horFade * 0.82);
+
+        // Below horizon stays softly tinted to match ground fog
+        if (d.y < 0.0) {
+          skyCol = mix(skyCol, horizonFog * 0.88, clamp(-d.y * 5.0, 0.0, 1.0));
+        }
+
+        gl_FragColor = vec4(skyCol, 1.0);
+      }
+    `;
+
+    const mkSkyTex = (url: string, name: string) => {
+      const t = new Texture(url, this.scene, false, true, Texture.BILINEAR_SAMPLINGMODE);
+      t.wrapU = Texture.WRAP_ADDRESSMODE;
+      t.wrapV = Texture.CLAMP_ADDRESSMODE;
+      t.name = name;
+      return t;
+    };
+
+    const mat = new ShaderMaterial(
+      'sky-dome-mat',
+      this.scene,
+      { vertex: 'skyDome', fragment: 'skyDome' },
+      {
+        attributes: ['position'],
+        uniforms: [
+          'worldViewProjection',
+          'wDay',
+          'wSunset',
+          'wNight',
+          'cloudOffset',
+          'showClouds',
+          'sunDir',
+          'horizonFog',
+          'sunGlowColor',
+        ],
+        samplers: ['texDay', 'texSunset', 'texNight'],
+      }
+    );
+    mat.setTexture('texDay', mkSkyTex(skyDayUrl, 'sky_day_tex'));
+    mat.setTexture('texSunset', mkSkyTex(skySunsetUrl, 'sky_sunset_tex'));
+    mat.setTexture('texNight', mkSkyTex(skyNightUrl, 'sky_night_tex'));
+    mat.setFloat('wDay', 1);
+    mat.setFloat('wSunset', 0);
+    mat.setFloat('wNight', 0);
+    mat.setFloat('cloudOffset', 0);
+    mat.setFloat('showClouds', 1);
+    mat.setVector3('sunDir', new Vector3(0.5, 0.8, 0.3));
+    mat.setColor3('horizonFog', new Color3(0.68, 0.84, 0.98));
+    mat.setColor3('sunGlowColor', new Color3(1.0, 0.92, 0.72));
+    mat.backFaceCulling = false;
+    mat.disableDepthWrite = true;
+
+    const mesh = MeshBuilder.CreateSphere(
+      'sky-dome',
+      { diameter: 380, segments: 24, sideOrientation: Mesh.BACKSIDE },
+      this.scene
+    );
+    mesh.material = mat;
+    mesh.infiniteDistance = true;
+    mesh.isPickable = false;
+    mesh.checkCollisions = false;
+    mesh.applyFog = false;
+    mesh.alphaIndex = -10;
+    return { mesh, mat };
+  }
+
   private createClouds(): void {
-    const cloudMat = new StandardMaterial('cloud-mat', this.scene);
-    cloudMat.diffuseColor = new Color3(1, 1, 1);
-    cloudMat.emissiveColor = new Color3(0.85, 0.89, 0.96);
-    cloudMat.specularColor = Color3.Black();
-    cloudMat.alpha = 0.88;
-
-    const specs = [
-      { ox: -42, y: 34, oz: -34, w: 12, d: 6, speed: 0.45 },
-      { ox: -12, y: 36, oz: -22, w: 14, d: 7, speed: 0.35 },
-      { ox: 26, y: 35, oz: -38, w: 11, d: 6, speed: 0.5 },
-      { ox: -28, y: 34, oz: 26, w: 13, d: 6, speed: 0.4 },
-      { ox: 14, y: 36, oz: 34, w: 15, d: 7, speed: 0.36 },
-      { ox: 46, y: 35, oz: 12, w: 11, d: 5, speed: 0.48 },
-      { ox: -48, y: 35, oz: 42, w: 10, d: 5, speed: 0.42 },
-      { ox: 4, y: 37, oz: 4, w: 12, d: 6, speed: 0.38 },
-    ];
-
-    for (let i = 0; i < specs.length; i++) {
-      const s = specs[i];
-      const box = MeshBuilder.CreateBox(`cloud_${i}`, { width: s.w, height: 1.1, depth: s.d }, this.scene);
-      box.position.set(this.pos.x + s.ox, s.y, this.pos.z + s.oz);
-      box.material = cloudMat;
-      box.isPickable = false;
-      this.clouds.push({ mesh: box, offsetX: s.ox, offsetZ: s.oz, y: s.y, speed: s.speed });
-    }
+    // Photorealistic clouds are now seamlessly baked into the 360° panoramic AI sky dome;
+    // keep this array empty to avoid flat blocky boxes clashing with the real sky and save draw calls!
+    this.clouds = [];
   }
 
   private createHandBlockMesh(): Mesh {
@@ -1176,69 +1381,31 @@ export class VoxelEngine {
 
   public setTimeOfDay(tod: TimeOfDay): void {
     this.timeOfDay = tod;
-    if (tod === 'day') {
-      const sky = new Color4(0.58, 0.82, 1.0, 1);
-      this.scene.clearColor = sky;
-      this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
-      this.hemiLight.diffuse = new Color3(1.0, 1.0, 1.0);
-      this.hemiLight.groundColor = new Color3(0.72, 0.76, 0.70);
-      this.hemiLight.intensity = 1.12;
-      this.dirLight.diffuse = new Color3(1.0, 0.98, 0.92);
-      this.dirLight.intensity = 0.92;
-      this.dirLight.direction = new Vector3(-0.45, -1, -0.35);
-      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.96, 0.76);
-      this.opaqueMat.emissiveColor = new Color3(0.09, 0.09, 0.09);
-      this.cutoutMat.emissiveColor = new Color3(0.09, 0.09, 0.09);
-      this.transparentMat.emissiveColor = new Color3(0.09, 0.09, 0.09);
-    } else if (tod === 'sunset') {
-      const sky = new Color4(0.88, 0.54, 0.42, 1);
-      this.scene.clearColor = sky;
-      this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
-      this.hemiLight.diffuse = new Color3(1.0, 0.80, 0.64);
-      this.hemiLight.groundColor = new Color3(0.48, 0.36, 0.38);
-      this.hemiLight.intensity = 0.62;
-      this.dirLight.diffuse = new Color3(1.0, 0.68, 0.38);
-      this.dirLight.intensity = 0.72;
-      this.dirLight.direction = new Vector3(-0.85, -0.35, -0.25);
-      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(1, 0.58, 0.28);
-      this.opaqueMat.emissiveColor = new Color3(0.04, 0.035, 0.04);
-      this.cutoutMat.emissiveColor = new Color3(0.04, 0.035, 0.04);
-      this.transparentMat.emissiveColor = new Color3(0.04, 0.035, 0.04);
-    } else {
-      const sky = new Color4(0.04, 0.06, 0.13, 1);
-      this.scene.clearColor = sky;
-      this.scene.fogColor = new Color3(sky.r, sky.g, sky.b);
-      this.hemiLight.diffuse = new Color3(0.28, 0.36, 0.58);
-      this.hemiLight.groundColor = new Color3(0.08, 0.10, 0.16);
-      this.hemiLight.intensity = 0.30;
-      this.dirLight.diffuse = new Color3(0.48, 0.60, 0.88);
-      this.dirLight.intensity = 0.24;
-      this.dirLight.direction = new Vector3(0.4, -0.8, 0.3);
-      (this.sunDisc.material as StandardMaterial).emissiveColor = new Color3(0.90, 0.94, 1);
-      this.opaqueMat.emissiveColor = new Color3(0.015, 0.015, 0.025);
-      this.cutoutMat.emissiveColor = new Color3(0.015, 0.015, 0.025);
-      this.transparentMat.emissiveColor = new Color3(0.015, 0.015, 0.025);
+    if (tod === 'day' && (this.gameHourFloat < 6.8 || this.gameHourFloat > 16.5)) {
+      this.gameHourFloat = 10.5;
+    } else if (tod === 'sunset' && (this.gameHourFloat < 16.2 || this.gameHourFloat > 19.2)) {
+      this.gameHourFloat = 17.6;
+    } else if (tod === 'night' && this.gameHourFloat >= 5.8 && this.gameHourFloat < 19.0) {
+      this.gameHourFloat = 22.5;
     }
-    this.grassMat.setColor3('hemiDiffuse', this.hemiLight.diffuse.scale(this.hemiLight.intensity));
-    this.grassMat.setColor3('hemiGround', this.hemiLight.groundColor.scale(this.hemiLight.intensity));
-    this.grassMat.setColor3('dirDiffuse', this.dirLight.diffuse.scale(this.dirLight.intensity));
-    this.grassMat.setColor3('fogColor', this.scene.fogColor);
+    this.lastSkyPeriod = tod;
     this.applyFogAndCameraDistance();
+    this.updateSkyAndSun(0, true);
     this.furnitureManager?.setTimeOfDayLighting(tod);
     this.powerGrid3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.vehicles3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.npcCity3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.syncLampLights(false);
-    this.updateSunPosition();
   }
 
   private applyFogAndCameraDistance(): void {
     const viewDist = this.graphicsSettings.renderRadius * CHUNK_SIZE;
-    this.camera.maxZ = Math.max(96, viewDist + CHUNK_SIZE * 2.5);
+    // Keep camera.maxZ roomy enough so the 380m panoramic sky dome & sun/moon never clip
+    this.camera.maxZ = Math.max(240, viewDist + 140);
     if (this.graphicsSettings.fogEnabled) {
       this.scene.fogMode = Scene.FOGMODE_LINEAR;
-      this.scene.fogStart = Math.max(18, Math.round(viewDist * 0.56));
-      this.scene.fogEnd = Math.max(36, Math.round(viewDist * 0.98));
+      this.scene.fogStart = Math.max(24, Math.round(viewDist * 0.62));
+      this.scene.fogEnd = Math.max(52, Math.round(viewDist * 1.15));
       this.grassMat.setFloat('fogStart', this.scene.fogStart);
       this.grassMat.setFloat('fogEnd', this.scene.fogEnd);
     } else {
@@ -1283,10 +1450,8 @@ export class VoxelEngine {
     // 3. Camera far plane & distance fog tuned to chunk radius
     this.applyFogAndCameraDistance();
 
-    // 4. Clouds visibility
-    for (const c of this.clouds) {
-      c.mesh.setEnabled(next.cloudsEnabled);
-    }
+    // 4. Clouds visibility (controls panoramic sky dome cloud drift)
+    this.skyDomeMat?.setFloat('showClouds', next.cloudsEnabled ? 1 : 0);
 
     // 5. Furniture distance culling
     this.furnitureManager?.updateDistanceCulling(
@@ -1304,9 +1469,9 @@ export class VoxelEngine {
   }
 
   private getLampLightIntensity(): number {
-    if (this.timeOfDay === 'night') return 3.8;
-    if (this.timeOfDay === 'sunset') return 2.9;
-    return 2.3;
+    if (this.timeOfDay === 'night') return 3.0;
+    if (this.timeOfDay === 'sunset') return 2.1;
+    return 1.35;
   }
 
   private getLampGlowMaterial(): StandardMaterial {
@@ -1456,15 +1621,169 @@ export class VoxelEngine {
     this.callbacks.onToast?.('Fiação concluída! Lâmpada acesa!');
   }
 
-  private updateSunPosition(): void {
-    if (this.timeOfDay === 'day') {
-      this.sunDisc.position.set(this.pos.x + 42, 64, this.pos.z + 32);
-    } else if (this.timeOfDay === 'sunset') {
-      this.sunDisc.position.set(this.pos.x + 62, 24, this.pos.z + 18);
-    } else {
-      this.sunDisc.position.set(this.pos.x - 42, 60, this.pos.z - 32);
+  private refreshSunShadowMap(): void {
+    const sm = this.sunShadowGen?.getShadowMap();
+    if (!sm) return;
+    sm.renderList = this.world.getShadowCasterMeshesNear(this.pos.x, this.pos.z, 44);
+    sm.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+    sm.resetRefreshCounter();
+    this.sunShadowPos.copyFrom(this.pos);
+    this.lastSunShadowAngle = this.gameHourFloat;
+  }
+
+  private updateSkyAndSun(dt: number, forceShadowRefresh = false): void {
+    if (this.started && !this.modalOpen && dt > 0) {
+      this.gameHourFloat = (this.gameHourFloat + dt * (IN_GAME_MINUTES_PER_REAL_SECOND / 60)) % 24;
     }
-    this.sunDisc.lookAt(new Vector3(this.pos.x, 5, this.pos.z));
+    this.skyTime += dt;
+
+    // Astronomical sun arc: 06:00 rises East (+X), 12:00 zenith overhead, 18:00 sets West (-X)
+    const sunArc = ((this.gameHourFloat - 6.0) / 12.0) * Math.PI;
+    const rawSunY = Math.sin(sunArc);
+    const sunDir = new Vector3(Math.cos(sunArc) * 0.92, rawSunY, -0.34).normalize();
+    const moonDir = sunDir.scale(-1);
+
+    // Smooth crossfade weights for panoramic Day / Sunset / Night sky textures
+    const sunElev = sunDir.y;
+    const wDay = Math.max(0, Math.min(1, (sunElev - 0.06) / 0.34));
+    const wNight = Math.max(0, Math.min(1, (-sunElev + 0.02) / 0.28));
+    const wSunsetRaw = Math.max(0, Math.min(1, 1 - Math.abs(sunElev - 0.05) / 0.32));
+    const wSum = Math.max(0.001, wDay + wSunsetRaw + wNight);
+    const nd = wDay / wSum;
+    const ns = wSunsetRaw / wSum;
+    const nn = wNight / wSum;
+
+    // Update sky dome shader uniforms
+    if (this.skyDomeMat) {
+      this.skyDomeMat.setFloat('wDay', nd);
+      this.skyDomeMat.setFloat('wSunset', ns);
+      this.skyDomeMat.setFloat('wNight', nn);
+      this.skyDomeMat.setFloat('cloudOffset', this.skyTime * 0.0022);
+      this.skyDomeMat.setVector3('sunDir', sunDir);
+    }
+
+    // Place moving glowing Sun disc + corona + Moon disc right in front of the sky dome
+    const camPos = this.camera.position;
+    const celDist = 165;
+    const sunVisible = sunDir.y > -0.14;
+    this.sunDisc.setEnabled(sunVisible);
+    this.sunHalo.setEnabled(sunVisible);
+    if (sunVisible) {
+      this.sunDisc.position.set(
+        camPos.x + sunDir.x * celDist,
+        camPos.y + sunDir.y * celDist,
+        camPos.z + sunDir.z * celDist
+      );
+      this.sunDisc.lookAt(camPos);
+      this.sunHalo.position.copyFrom(this.sunDisc.position);
+      this.sunHalo.lookAt(camPos);
+      const sunMat = this.sunDisc.material as StandardMaterial;
+      const haloMat = this.sunHalo.material as StandardMaterial;
+      const warmMix = ns;
+      sunMat.emissiveColor.set(1.0, 0.96 - warmMix * 0.34, 0.86 - warmMix * 0.56);
+      haloMat.alpha = Math.max(0, Math.min(1, (sunDir.y + 0.12) / 0.3)) * (0.72 + warmMix * 0.25);
+    }
+
+    const moonVisible = moonDir.y > -0.05;
+    this.moonDisc.setEnabled(moonVisible);
+    if (moonVisible) {
+      this.moonDisc.position.set(
+        camPos.x + moonDir.x * celDist,
+        camPos.y + moonDir.y * celDist,
+        camPos.z + moonDir.z * celDist
+      );
+      this.moonDisc.lookAt(camPos);
+    }
+
+    // Dynamically blend sky fog, hemisphere fill, sun/moon key light, and exposure
+    const skyR = 0.54 * nd + 0.86 * ns + 0.03 * nn;
+    const skyG = 0.78 * nd + 0.50 * ns + 0.05 * nn;
+    const skyB = 0.98 * nd + 0.34 * ns + 0.12 * nn;
+    this.scene.clearColor.set(skyR, skyG, skyB, 1);
+    this.scene.fogColor.set(
+      0.68 * nd + 0.86 * ns + 0.042 * nn,
+      0.84 * nd + 0.52 * ns + 0.064 * nn,
+      0.98 * nd + 0.38 * ns + 0.135 * nn
+    );
+    if (this.skyDomeMat) {
+      this.skyDomeMat.setColor3('horizonFog', this.scene.fogColor);
+      this.skyDomeMat.setColor3(
+        'sunGlowColor',
+        new Color3(1.0, 0.92 * nd + 0.58 * ns + 0.4 * nn, 0.72 * nd + 0.28 * ns + 0.4 * nn)
+      );
+    }
+
+    this.hemiLight.diffuse.set(
+      0.76 * nd + 0.68 * ns + 0.20 * nn,
+      0.88 * nd + 0.56 * ns + 0.28 * nn,
+      1.0 * nd + 0.74 * ns + 0.48 * nn
+    );
+    this.hemiLight.groundColor.set(
+      0.42 * nd + 0.36 * ns + 0.05 * nn,
+      0.44 * nd + 0.24 * ns + 0.07 * nn,
+      0.36 * nd + 0.20 * ns + 0.12 * nn
+    );
+    this.hemiLight.intensity = 0.68 * nd + 0.48 * ns + 0.22 * nn;
+
+    // Select active key light (sun during day/golden hour, moon at night) and prevent grazing zero-elevation light
+    const useSun = sunDir.y >= -0.02;
+    const activeDir = useSun
+      ? new Vector3(sunDir.x, Math.max(0.24, sunDir.y), sunDir.z).normalize()
+      : new Vector3(moonDir.x, Math.max(0.32, moonDir.y), moonDir.z).normalize();
+
+    this.dirLight.diffuse.set(
+      1.0 * nd + 1.0 * ns + 0.52 * nn,
+      0.95 * nd + 0.62 * ns + 0.66 * nn,
+      0.84 * nd + 0.28 * ns + 0.96 * nn
+    );
+    this.dirLight.intensity = 1.42 * nd + 1.24 * ns + 0.44 * nn;
+    this.sunShadowGen.darkness = 0.32 * nd + 0.42 * ns + 0.48 * nn;
+
+    // Snap directional shadow camera center to 2m grid so shadows stay razor-stable with zero shimmer
+    const snapX = Math.round(this.pos.x / 2) * 2;
+    const snapZ = Math.round(this.pos.z / 2) * 2;
+    this.dirLight.position.set(snapX + activeDir.x * 68, 6 + activeDir.y * 68, snapZ + activeDir.z * 68);
+    this.dirLight.direction.set(-activeDir.x, -activeDir.y, -activeDir.z);
+
+    const em = 0.035 * nd + 0.02 * ns + 0.008 * nn;
+    const emB = 0.042 * nd + 0.026 * ns + 0.016 * nn;
+    this.opaqueMat.emissiveColor.set(em, em * 1.04, emB);
+    this.cutoutMat.emissiveColor.set(em, em * 1.04, emB);
+    this.transparentMat.emissiveColor.set(em * 0.9, em, emB * 0.95);
+
+    this.scene.imageProcessingConfiguration.exposure = 1.02 * nd + 1.06 * ns + 1.18 * nn;
+    this.scene.imageProcessingConfiguration.contrast = 1.08 * nd + 1.12 * ns + 1.14 * nn;
+
+    this.grassMat.setColor3('hemiDiffuse', this.hemiLight.diffuse.scale(this.hemiLight.intensity));
+    this.grassMat.setColor3('hemiGround', this.hemiLight.groundColor.scale(this.hemiLight.intensity));
+    this.grassMat.setColor3('dirDiffuse', this.dirLight.diffuse.scale(this.dirLight.intensity));
+    this.grassMat.setColor3('fogColor', this.scene.fogColor);
+
+    // Sync streetlamps, vehicle headlights, interior lamps & NPCs automatically when twilight crosses
+    const livePeriod: TimeOfDay = nn > 0.55 ? 'night' : ns > 0.36 ? 'sunset' : 'day';
+    if (livePeriod !== this.lastSkyPeriod) {
+      this.lastSkyPeriod = livePeriod;
+      this.timeOfDay = livePeriod;
+      this.furnitureManager?.setTimeOfDayLighting(livePeriod);
+      this.powerGrid3D?.setTimeOfDay(livePeriod === 'night', livePeriod === 'sunset');
+      this.vehicles3D?.setTimeOfDay(livePeriod === 'night', livePeriod === 'sunset');
+      this.npcCity3D?.setTimeOfDay(livePeriod === 'night', livePeriod === 'sunset');
+      this.syncLampLights(false);
+    }
+
+    // Smart zero-lag shadow map refresh (re-bakes ONLY when sun moved, player walked >= 6m, or blocks changed)
+    this.sunShadowThrottle += dt;
+    const movedDist = Math.hypot(this.pos.x - this.sunShadowPos.x, this.pos.z - this.sunShadowPos.z);
+    const hourMoved = Math.abs(this.gameHourFloat - this.lastSunShadowAngle);
+    if (
+      forceShadowRefresh ||
+      this.shadowCastersDirty ||
+      movedDist >= 6.0 ||
+      (hourMoved >= 0.02 && this.sunShadowThrottle >= 0.9)
+    ) {
+      this.sunShadowThrottle = 0;
+      this.refreshSunShadowMap();
+    }
   }
 
   private persistPlayerNow(): void {
@@ -5914,17 +6233,8 @@ export class VoxelEngine {
       }
     }
 
-    // Drift clouds gently relative to player
-    if (this.graphicsSettings.cloudsEnabled) {
-      for (const c of this.clouds) {
-        c.offsetX += c.speed * dt;
-        if (c.offsetX > 72) {
-          c.offsetX = -72;
-        }
-        c.mesh.position.set(this.pos.x + c.offsetX, c.y, this.pos.z + c.offsetZ);
-      }
-    }
-    this.updateSunPosition();
+    // Continuous smooth sun/moon arc, crossfading panoramic sky dome & smart-cached shadows
+    this.updateSkyAndSun(dt, false);
 
     this.updateParticles(dt);
     this.updateActiveTnts(dt);
@@ -5994,7 +6304,12 @@ export class VoxelEngine {
     this.grassMat.setVector3('cameraPos', this.camera.position);
 
     this.cityInteriors3D.update(dt);
-    this.npcCity3D.update(dt, this.pos, this.vehicles3D.getCarWorldPositions());
+    this.npcCity3D.update(
+      dt,
+      this.pos,
+      this.vehicles3D.getCarWorldPositions(),
+      this.camera.position
+    );
     const nearbyCommerce = this.cityInteriors3D.findNearestInteractive(
       this.pos.x,
       this.pos.y,
@@ -6054,7 +6369,14 @@ export class VoxelEngine {
     this.engine.dispose();
   }
 
-  public setGameHour(hour: number): void {
+  public setGameHour(hour: number, minute = 0): void {
+    const exact = ((hour + minute / 60) % 24 + 24) % 24;
+    if (Math.abs(exact - this.gameHourFloat) > 0.35 && Math.abs(exact - this.gameHourFloat) < 23.65) {
+      this.gameHourFloat = exact;
+      this.updateSkyAndSun(0, true);
+    } else {
+      this.gameHourFloat = exact;
+    }
     this.npcCity3D?.setGameHour(hour);
   }
 
