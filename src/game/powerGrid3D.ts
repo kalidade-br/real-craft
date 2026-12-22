@@ -1,6 +1,7 @@
 import {
   Color3,
   DynamicTexture,
+  Engine,
   Mesh,
   MeshBuilder,
   PointLight,
@@ -63,6 +64,15 @@ export class PowerGrid3D {
   private root: TransformNode;
   private lampBulbMat: StandardMaterial;
   private lampLights: PointLight[] = [];
+  private lampHeads: Array<{ x: number; y: number; z: number }> = [];
+  private lampGroundPools: Mesh | null = null;
+  private lampGroundMat: StandardMaterial;
+  private lampHaloMesh: Mesh | null = null;
+  private lampHaloMat: StandardMaterial;
+  private lampTex: DynamicTexture;
+  private isNight = false;
+  private isSunset = false;
+  private lightSnapThrottle = 1.0;
   private disposed = false;
 
   constructor(private scene: Scene) {
@@ -110,9 +120,54 @@ export class PowerGrid3D {
     lampHousingMat.specularColor = new Color3(0.35, 0.35, 0.38);
 
     this.lampBulbMat = new StandardMaterial('pg-lamp-bulb', scene);
-    this.lampBulbMat.diffuseColor = new Color3(1.0, 0.92, 0.72);
-    this.lampBulbMat.emissiveColor = new Color3(0.35, 0.30, 0.18);
+    this.lampBulbMat.diffuseColor = new Color3(1.0, 0.94, 0.78);
+    this.lampBulbMat.emissiveColor = new Color3(0.32, 0.28, 0.18);
     this.lampBulbMat.specularColor = Color3.Black();
+
+    // Soft radial warm sodium/LED texture for zero-lag street light pools & bulb halos
+    this.lampTex = new DynamicTexture('pg-lamp-pool-tex', { width: 128, height: 128 }, scene, false);
+    const lctx = this.lampTex.getContext() as CanvasRenderingContext2D;
+    lctx.clearRect(0, 0, 128, 128);
+    const grad = lctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    grad.addColorStop(0.0, 'rgba(255, 240, 195, 0.95)');
+    grad.addColorStop(0.28, 'rgba(255, 214, 130, 0.58)');
+    grad.addColorStop(0.62, 'rgba(255, 186, 86, 0.20)');
+    grad.addColorStop(1.0, 'rgba(255, 170, 65, 0.0)');
+    lctx.fillStyle = grad;
+    lctx.fillRect(0, 0, 128, 128);
+    this.lampTex.hasAlpha = true;
+    this.lampTex.update();
+
+    this.lampGroundMat = new StandardMaterial('pg-lamp-ground-mat', scene);
+    this.lampGroundMat.diffuseTexture = this.lampTex;
+    this.lampGroundMat.emissiveTexture = this.lampTex;
+    this.lampGroundMat.useAlphaFromDiffuseTexture = true;
+    this.lampGroundMat.disableLighting = true;
+    this.lampGroundMat.alphaMode = Engine.ALPHA_ADD;
+    this.lampGroundMat.backFaceCulling = true;
+    this.lampGroundMat.zOffset = -2;
+    this.lampGroundMat.alpha = 0;
+
+    const coneTex = new DynamicTexture('pg-lamp-cone-tex', { width: 64, height: 128 }, scene, false);
+    const cctx = coneTex.getContext() as CanvasRenderingContext2D;
+    cctx.clearRect(0, 0, 64, 128);
+    const cgrad = cctx.createLinearGradient(0, 0, 0, 128);
+    cgrad.addColorStop(0.0, 'rgba(255, 240, 190, 0.85)');
+    cgrad.addColorStop(0.35, 'rgba(255, 212, 125, 0.32)');
+    cgrad.addColorStop(1.0, 'rgba(255, 190, 90, 0.0)');
+    cctx.fillStyle = cgrad;
+    cctx.fillRect(0, 0, 64, 128);
+    coneTex.hasAlpha = true;
+    coneTex.update();
+
+    this.lampHaloMat = new StandardMaterial('pg-lamp-halo-mat', scene);
+    this.lampHaloMat.diffuseTexture = coneTex;
+    this.lampHaloMat.emissiveTexture = coneTex;
+    this.lampHaloMat.useAlphaFromDiffuseTexture = true;
+    this.lampHaloMat.disableLighting = true;
+    this.lampHaloMat.alphaMode = Engine.ALPHA_ADD;
+    this.lampHaloMat.backFaceCulling = false;
+    this.lampHaloMat.alpha = 0;
 
     const baseY = 6.0; // Top of ground voxel block y=5
 
@@ -242,8 +297,12 @@ export class PowerGrid3D {
 
       const hw = dirX !== 0 ? 0.62 : 0.30;
       const hd = dirZ !== 0 ? 0.62 : 0.30;
-      addBox(housingMeshes, 'pg-lamp-head', hw, 0.16, hd, tipX + dirX * 0.18, yStart + 0.82, tipZ + dirZ * 0.18);
-      addBox(bulbMeshes, 'pg-lamp-bulb', hw * 0.78, 0.06, hd * 0.78, tipX + dirX * 0.18, yStart + 0.73, tipZ + dirZ * 0.18);
+      const headX = tipX + dirX * 0.18;
+      const headY = yStart + 0.73;
+      const headZ = tipZ + dirZ * 0.18;
+      addBox(housingMeshes, 'pg-lamp-head', hw, 0.16, hd, headX, yStart + 0.82, headZ);
+      addBox(bulbMeshes, 'pg-lamp-bulb', hw * 0.78, 0.06, hd * 0.78, headX, headY, headZ);
+      this.lampHeads.push({ x: headX, y: headY, z: headZ });
     };
 
     const groups = new Map<string, PoleSpec[]>();
@@ -710,20 +769,57 @@ export class PowerGrid3D {
     finalizeGroup(hvWireMeshes, 'pg-merged-wires-hv', wireMat);
     finalizeGroup(lvWireMeshes, 'pg-merged-wires-lv', wireBundleMat);
 
-    // Key warm streetlamps lighting pools (kept lean so WebGL2 shader light limit stays happy!)
-    const lightSpots: Array<[number, number, number]> = [
-      [-6, 12.2, 11],
-      [41, 14.2, 8],
-      [41, 14.2, -24],
-    ];
-    lightSpots.forEach(([lx, ly, lz], i) => {
-      const pl = new PointLight(`pg-street-light-${i}`, new Vector3(lx, ly, lz), scene);
-      pl.diffuse = new Color3(1.0, 0.80, 0.46);
-      pl.specular = new Color3(0.45, 0.34, 0.20);
-      pl.intensity = 0.0; // turns on automatically at sunset/night
-      pl.range = 16;
+    // Build ONE merged ground-glow pool + ONE merged bulb-halo mesh covering EVERY streetlamp in the city!
+    const poolDiscs: Mesh[] = [];
+    const haloPlanes: Mesh[] = [];
+    for (const h of this.lampHeads) {
+      const disc = MeshBuilder.CreateDisc('pg-lpool', { radius: 8.6, tessellation: 14 }, scene);
+      disc.position.set(h.x, baseY + 0.125, h.z);
+      disc.rotation.x = Math.PI / 2;
+      poolDiscs.push(disc);
+
+      // Soft crossed vertical volumetric light shafts under every lamp bulb
+      const cone = MeshBuilder.CreateCylinder(
+        'pg-lhalo',
+        { height: h.y - (baseY + 0.15), diameterTop: 0.9, diameterBottom: 7.2, tessellation: 8, openEnded: true } as any,
+        scene
+      );
+      cone.position.set(h.x, (h.y + baseY + 0.15) * 0.5, h.z);
+      haloPlanes.push(cone);
+    }
+    if (poolDiscs.length > 0) {
+      this.lampGroundPools = Mesh.MergeMeshes(poolDiscs, true, true, undefined, false, false);
+      if (this.lampGroundPools) {
+        this.lampGroundPools.name = 'pg-merged-lamp-pools';
+        this.lampGroundPools.material = this.lampGroundMat;
+        this.lampGroundPools.isPickable = false;
+        this.lampGroundPools.freezeWorldMatrix();
+        this.lampGroundPools.setEnabled(false);
+        this.lampGroundPools.parent = this.root;
+      }
+    }
+    if (haloPlanes.length > 0) {
+      this.lampHaloMesh = Mesh.MergeMeshes(haloPlanes, true, true, undefined, false, false);
+      if (this.lampHaloMesh) {
+        this.lampHaloMesh.name = 'pg-merged-lamp-halos';
+        this.lampHaloMesh.material = this.lampHaloMat;
+        this.lampHaloMesh.isPickable = false;
+        this.lampHaloMesh.freezeWorldMatrix();
+        this.lampHaloMesh.setEnabled(false);
+        this.lampHaloMesh.parent = this.root;
+      }
+    }
+
+    // 2 bright high-range pooled streetlamp PointLights that follow the player to the 2 closest poles!
+    // Keeps WebGL2 light count lean while lighting EVERY street & sidewalk strongly wherever you walk/drive!
+    for (let i = 0; i < 2; i++) {
+      const pl = new PointLight(`pg-street-light-${i}`, new Vector3(-6, 12.2, 11 + i * 16), scene);
+      pl.diffuse = new Color3(1.0, 0.85, 0.52);
+      pl.specular = new Color3(0.6, 0.48, 0.28);
+      pl.intensity = 0.0; // turns on automatically whenever sun is absent/low
+      pl.range = 34;
       this.lampLights.push(pl);
-    });
+    }
 
     // Crisp blue Brazilian street-name plaques mounted at main corners!
     const streetSigns: Array<{ x: number; z: number; rotY: number; line1: string; line2: string }> = [
@@ -767,21 +863,72 @@ export class PowerGrid3D {
 
   public setTimeOfDay(isNight: boolean, isSunset: boolean): void {
     if (this.disposed) return;
+    this.isNight = isNight;
+    this.isSunset = isSunset;
     if (isNight) {
-      this.lampBulbMat.emissiveColor = new Color3(1.0, 0.84, 0.44);
+      this.lampBulbMat.emissiveColor = new Color3(1.0, 0.88, 0.52);
+      this.lampGroundMat.alpha = 0.72;
+      this.lampHaloMat.alpha = 0.14;
+      this.lampGroundPools?.setEnabled(true);
+      this.lampHaloMesh?.setEnabled(true);
       this.lampLights.forEach((l) => {
-        l.intensity = 1.45;
+        l.intensity = 5.2;
       });
     } else if (isSunset) {
-      this.lampBulbMat.emissiveColor = new Color3(0.96, 0.70, 0.32);
+      this.lampBulbMat.emissiveColor = new Color3(0.98, 0.76, 0.36);
+      this.lampGroundMat.alpha = 0.38;
+      this.lampHaloMat.alpha = 0.07;
+      this.lampGroundPools?.setEnabled(true);
+      this.lampHaloMesh?.setEnabled(true);
       this.lampLights.forEach((l) => {
-        l.intensity = 0.72;
+        l.intensity = 2.4;
       });
     } else {
       this.lampBulbMat.emissiveColor = new Color3(0.28, 0.25, 0.18);
+      this.lampGroundMat.alpha = 0;
+      this.lampHaloMat.alpha = 0;
+      this.lampGroundPools?.setEnabled(false);
+      this.lampHaloMesh?.setEnabled(false);
       this.lampLights.forEach((l) => {
         l.intensity = 0.0;
       });
+    }
+    this.lightSnapThrottle = 1.0;
+  }
+
+  public update(dt: number, playerPos: Vector3): void {
+    if (this.disposed || (!this.isNight && !this.isSunset) || this.lampHeads.length === 0) return;
+    this.lightSnapThrottle += dt;
+    if (this.lightSnapThrottle < 0.35) return;
+    this.lightSnapThrottle = 0;
+
+    // Move the 2 bright high-range PointLights to the 2 closest streetlamp heads around the player
+    let b1 = -1;
+    let d1 = Infinity;
+    let b2 = -1;
+    let d2 = Infinity;
+    for (let i = 0; i < this.lampHeads.length; i++) {
+      const h = this.lampHeads[i];
+      const dx = h.x - playerPos.x;
+      const dz = h.z - playerPos.z;
+      const d2Sq = dx * dx + dz * dz;
+      if (d2Sq < d1) {
+        d2 = d1;
+        b2 = b1;
+        d1 = d2Sq;
+        b1 = i;
+      } else if (d2Sq < d2) {
+        d2 = d2Sq;
+        b2 = i;
+      }
+    }
+    const picks = [b1, b2];
+    for (let i = 0; i < this.lampLights.length; i++) {
+      const idx = picks[i];
+      if (idx >= 0) {
+        const h = this.lampHeads[idx];
+        this.lampLights[i].position.set(h.x, h.y - 0.35, h.z);
+      }
     }
   }
 
@@ -789,6 +936,7 @@ export class PowerGrid3D {
     this.disposed = true;
     this.lampLights.forEach((l) => l.dispose());
     this.lampLights = [];
+    this.lampTex.dispose();
     this.root.dispose(false, true);
   }
 }

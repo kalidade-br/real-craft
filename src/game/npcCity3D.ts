@@ -43,7 +43,42 @@ export interface NearbyNpcInfo {
   dist: number;
 }
 
-type NpcBehavior = 'walk' | 'idle_look' | 'chat_npc' | 'react' | 'flee' | 'follow' | 'dialog';
+export type PoliceCallStatus =
+  | 'idle'
+  | 'en_route'
+  | 'questioning'
+  | 'arresting'
+  | 'transporting'
+  | 'jailed';
+
+export interface PoliceCallSnapshot {
+  status: PoliceCallStatus;
+  reason: string;
+  unitNumber: string;
+  distance: number;
+  suspectName?: string;
+  message: string;
+}
+
+export interface NearbyCitizenOption {
+  id: string;
+  name: string;
+  dist: number;
+  personalityLabel: string;
+  faceUrl: string;
+}
+
+type NpcBehavior =
+  | 'walk'
+  | 'idle_look'
+  | 'chat_npc'
+  | 'react'
+  | 'flee'
+  | 'follow'
+  | 'dialog'
+  | 'stopped'
+  | 'arrested'
+  | 'jailed';
 
 interface PedestrianEntity {
   id: string;
@@ -73,6 +108,7 @@ interface PedestrianEntity {
   reactionType: NpcReactionType;
   thoughtTimer: number;
   greetCooldown: number;
+  greetedPeriod: string | null;
   bubbleTimer: number;
   bubbleText: string;
   bubbleShown: boolean;
@@ -86,6 +122,7 @@ interface PedestrianEntity {
   policeCarId?: string;
   stationed?: boolean;
   homeYaw?: number;
+  jailTimer?: number;
 }
 
 interface PatrolWaypoint {
@@ -245,19 +282,45 @@ export class NpcCity3D {
   private activeDialogNpcId: string | null = null;
   private disposed = false;
   private worldBlockQuery: ((bx: number, by: number, bz: number) => VoxelLightOpacity) | null = null;
+  private onToast: ((msg: string) => void) | null = null;
+  private onPoliceCallChange: ((snap: PoliceCallSnapshot) => void) | null = null;
+  private onForceDialogOpen: ((snap: NpcDialogSnapshot) => void) | null = null;
+  // Armed foot officers reused cleanly for autonomous night stops/searches & 190 dispatch calls!
+  private footOffA!: PedestrianEntity;
+  private footOffB!: PedestrianEntity;
+  private autoStopCooldown = 14;
+  private activeStop: {
+    carId: string;
+    targetNpcId: string;
+    phase: 'approach' | 'question' | 'search' | 'release' | 'return';
+    timer: number;
+    stepIdx: number;
+    willDetain: boolean;
+  } | null = null;
+  private activeCall: {
+    status: PoliceCallStatus;
+    carId: string;
+    reason: string;
+    customText: string;
+    suspectNpcId: string | null;
+    targetX: number;
+    targetZ: number;
+    phaseTimer: number;
+    lastEmit: number;
+  } | null = null;
 
   constructor(scene: Scene) {
     this.scene = scene;
     this.root = new TransformNode('npc_city_root', scene);
 
     // Create 2 shared ZERO-LAG crimson PointLights pooled across the 2 closest PM patrol cars!
-    // Pinned right after sun/sky lights in scene.lights with tight realistic range (15m) +
-    // fast voxel LOS occlusion so red light illuminates the street & facades WITHOUT bleeding through walls!
+    // Pinned right after sun/sky lights in scene.lights with wider realistic range (28m) +
+    // fast voxel LOS occlusion so red light illuminates the street & facades far WITHOUT bleeding through walls!
     for (let i = 0; i < 2; i++) {
       const pl = new PointLight(`pm_giro_pool_${i}`, new Vector3(0, -100, 0), scene);
-      pl.diffuse = new Color3(1.0, 0.05, 0.05);
-      pl.specular = new Color3(0.9, 0.14, 0.14);
-      pl.range = 15;
+      pl.diffuse = new Color3(1.0, 0.04, 0.04);
+      pl.specular = new Color3(0.95, 0.14, 0.14);
+      pl.range = 28;
       pl.intensity = 0;
       this.giroPoolLights.push(pl);
     }
@@ -316,11 +379,141 @@ export class NpcCity3D {
     );
 
     // Build 3 stationed interactive Minecraft PM officers right at the Delegacia (7º BPM - Nova Serra)!
-    this.spawnStationedOfficer('dp_recep', 11.2, 6.0, -2.2, -Math.PI / 2, 'Atendendo no balcão da Delegacia');
-    this.spawnStationedOfficer('dp_guard', 4.6, 6.082, -4.6, -Math.PI / 2, 'Fazendo guarda na entrada');
-    this.spawnStationedOfficer('dp_patio', 2.8, 6.082, 4.6, -Math.PI / 2, 'Vistoriando a viatura no pátio');
+    // Armed with realistic tactical weapons (rifle on guard/patio, sidearm pistol on reception)!
+    this.spawnStationedOfficer('dp_recep', 11.2, 6.02, -2.2, -Math.PI / 2, 'Atendendo no balcão da Delegacia', 'pistol');
+    this.spawnStationedOfficer('dp_guard', 4.6, 6.082, -4.6, -Math.PI / 2, 'Fazendo guarda na entrada', 'rifle');
+    this.spawnStationedOfficer('dp_patio', 2.8, 6.082, 4.6, -Math.PI / 2, 'Vistoriando a viatura no pátio', 'rifle');
+
+    // Create 2 reusable armed foot officers for dynamic street stops/searches & 190 dispatches!
+    this.footOffA = this.createPedestrian('pm_stop_off_a', 'police');
+    this.footOffA.stationed = true;
+    this.footOffA.visible = false;
+    this.footOffA.root.setEnabled(false);
+    this.attachRealisticWeapon(this.footOffA.armR, 'rifle', this.footOffA.ownMaterials, 'pm_stop_a_w');
+    this.pedestrians.push(this.footOffA);
+
+    this.footOffB = this.createPedestrian('pm_stop_off_b', 'police');
+    this.footOffB.stationed = true;
+    this.footOffB.visible = false;
+    this.footOffB.root.setEnabled(false);
+    this.attachRealisticWeapon(this.footOffB.armR, 'pistol', this.footOffB.ownMaterials, 'pm_stop_b_w');
+    this.pedestrians.push(this.footOffB);
 
     this.setGameHour(10);
+  }
+
+  public setEventCallbacks(opts: {
+    onToast?: (msg: string) => void;
+    onPoliceCallChange?: (snap: PoliceCallSnapshot) => void;
+    onForceDialogOpen?: (snap: NpcDialogSnapshot) => void;
+  }): void {
+    this.onToast = opts.onToast ?? null;
+    this.onPoliceCallChange = opts.onPoliceCallChange ?? null;
+    this.onForceDialogOpen = opts.onForceDialogOpen ?? null;
+  }
+
+  private getDayPeriodKey(): string {
+    const h = this.currentHour;
+    if (h >= 5 && h < 12) return 'morning';
+    if (h >= 12 && h < 18) return 'afternoon';
+    if (h >= 18 && h < 22) return 'evening';
+    return 'night';
+  }
+
+  /** Build a crisp realistic 3D tactical pistol (.40) or carbine rifle (5.56) mounted in an officer's hand. */
+  private attachRealisticWeapon(
+    armNode: TransformNode,
+    kind: 'pistol' | 'rifle',
+    ownMats: StandardMaterial[],
+    prefix: string
+  ): TransformNode {
+    const wRoot = new TransformNode(`${prefix}_root`, this.scene);
+    // Positioned right in the lower grip of the right arm
+    wRoot.parent = armNode;
+
+    const steelMat = this.makeColorMat(`${prefix}_steel`, '#1f242d', ownMats, 0.55);
+    const darkMetalMat = this.makeColorMat(`${prefix}_dark`, '#0f1318', ownMats, 0.42);
+    const polymerMat = this.makeColorMat(`${prefix}_poly`, '#181a1f', ownMats, 0.18);
+    const sightMat = new StandardMaterial(`${prefix}_sight`, this.scene);
+    sightMat.diffuseColor = Color3.FromHexString('#22c55e');
+    sightMat.emissiveColor = new Color3(0.18, 0.9, 0.35);
+    ownMats.push(sightMat);
+
+    const mk = (n: string, w: number, h: number, d: number, x: number, y: number, z: number, mat: StandardMaterial, rx = 0) => {
+      const m = MeshBuilder.CreateBox(`${prefix}_${n}`, { width: w, height: h, depth: d }, this.scene);
+      m.position.set(x, y, z);
+      if (rx !== 0) m.rotation.x = rx;
+      m.material = mat;
+      m.isPickable = false;
+      m.parent = wRoot;
+      return m;
+    };
+
+    if (kind === 'pistol') {
+      wRoot.position.set(0.01, -0.5, 0.12);
+      // Slide & beveled upper frame
+      mk('slide', 0.048, 0.056, 0.25, 0, 0.04, 0.11, steelMat);
+      mk('frame', 0.044, 0.032, 0.22, 0, 0.0, 0.1, polymerMat);
+      // Barrel tip extending slightly forward
+      const barrel = MeshBuilder.CreateCylinder(`${prefix}_brl`, { height: 0.07, diameter: 0.024, tessellation: 8 }, this.scene);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0.042, 0.255);
+      barrel.material = darkMetalMat;
+      barrel.isPickable = false;
+      barrel.parent = wRoot;
+      // Ergonomic angled grip + magazine baseplate
+      mk('grip', 0.042, 0.125, 0.068, 0, -0.065, 0.015, polymerMat, -0.2);
+      mk('magb', 0.045, 0.018, 0.074, 0, -0.128, 0.002, darkMetalMat, -0.2);
+      // Trigger guard
+      mk('tgrd', 0.016, 0.04, 0.06, 0, -0.028, 0.082, polymerMat);
+      // Under-barrel tactical flashlight
+      mk('light', 0.038, 0.03, 0.085, 0, -0.024, 0.19, darkMetalMat);
+      // Crisp illuminated front/rear iron sights
+      mk('sr', 0.036, 0.014, 0.016, 0, 0.074, 0.01, sightMat);
+      mk('sf', 0.014, 0.016, 0.014, 0, 0.074, 0.22, sightMat);
+    } else {
+      // Tactical 5.56 Carbine / Rifle held across chest/side in low-ready!
+      wRoot.position.set(-0.04, -0.44, 0.16);
+      wRoot.rotation.set(0.18, -0.12, 0);
+      // Lower & upper receiver
+      mk('recv', 0.064, 0.088, 0.34, 0, 0.02, 0.08, darkMetalMat);
+      mk('uppr', 0.056, 0.042, 0.32, 0, 0.072, 0.08, steelMat);
+      // Perforated tactical handguard rail
+      mk('hgrd', 0.058, 0.062, 0.32, 0, 0.036, 0.39, darkMetalMat);
+      // Extended barrel + muzzle flash hider
+      const brl = MeshBuilder.CreateCylinder(`${prefix}_brl`, { height: 0.28, diameter: 0.026, tessellation: 8 }, this.scene);
+      brl.rotation.x = Math.PI / 2;
+      brl.position.set(0, 0.042, 0.66);
+      brl.material = steelMat;
+      brl.isPickable = false;
+      brl.parent = wRoot;
+      const muzzle = MeshBuilder.CreateCylinder(`${prefix}_muz`, { height: 0.06, diameter: 0.036, tessellation: 8 }, this.scene);
+      muzzle.rotation.x = Math.PI / 2;
+      muzzle.position.set(0, 0.042, 0.79);
+      muzzle.material = darkMetalMat;
+      muzzle.isPickable = false;
+      muzzle.parent = wRoot;
+      // Curved 30-round magazine
+      mk('mag1', 0.044, 0.13, 0.072, 0, -0.075, 0.18, polymerMat, 0.12);
+      mk('mag2', 0.044, 0.09, 0.07, 0, -0.165, 0.205, polymerMat, 0.26);
+      // Pistol grip & vertical foregrip
+      mk('grip', 0.042, 0.12, 0.062, 0, -0.065, -0.015, polymerMat, -0.22);
+      mk('fgrip', 0.036, 0.1, 0.042, 0, -0.045, 0.36, polymerMat);
+      // Telescoping stock & buttpad
+      mk('stkt', 0.038, 0.038, 0.24, 0, 0.032, -0.2, steelMat);
+      mk('stkb', 0.056, 0.14, 0.065, 0, -0.005, -0.32, polymerMat);
+      // Red-dot optic sight on top rail
+      mk('rdot_body', 0.048, 0.056, 0.088, 0, 0.12, 0.09, darkMetalMat);
+      const redDotMat = new StandardMaterial(`${prefix}_rdot`, this.scene);
+      redDotMat.diffuseColor = new Color3(1, 0.1, 0.1);
+      redDotMat.emissiveColor = new Color3(1, 0.12, 0.12);
+      ownMats.push(redDotMat);
+      mk('rdot_lens', 0.022, 0.022, 0.01, 0, 0.12, 0.136, redDotMat);
+      // Tactical weapon flashlight on side rail
+      mk('taclight', 0.03, 0.03, 0.095, 0.045, 0.035, 0.44, steelMat);
+    }
+
+    return wRoot;
   }
 
   private pinGiroLightsToFront(): void {
@@ -438,7 +631,8 @@ export class NpcCity3D {
     y: number,
     z: number,
     yaw: number,
-    thought: string
+    thought: string,
+    weapon: 'pistol' | 'rifle' = 'pistol'
   ): void {
     const ent = this.createPedestrian(id, 'police');
     ent.x = x;
@@ -453,6 +647,7 @@ export class NpcCity3D {
     ent.root.position.set(x, y, z);
     ent.root.rotation.y = yaw;
     ent.root.setEnabled(true);
+    this.attachRealisticWeapon(ent.armR, weapon, ent.ownMaterials, `${id}_wpn`);
     this.pedestrians.push(ent);
   }
 
@@ -849,6 +1044,7 @@ export class NpcCity3D {
       reactionType: 'none',
       thoughtTimer: 6 + Math.random() * 8,
       greetCooldown: 0,
+      greetedPeriod: null,
       bubbleTimer: 0,
       bubbleText: '',
       bubbleShown: false,
@@ -1228,14 +1424,14 @@ export class NpcCity3D {
 
     const haloLeftMat = mkAddMat(`${carId}_hL_mat`);
     const haloRightMat = mkAddMat(`${carId}_hR_mat`);
-    const haloL = MeshBuilder.CreatePlane(`${carId}_hL`, { size: 1.75 }, this.scene);
+    const haloL = MeshBuilder.CreatePlane(`${carId}_hL`, { size: 2.35 }, this.scene);
     haloL.position.set(-0.4, barY + 0.08, barZ);
     haloL.billboardMode = Mesh.BILLBOARDMODE_ALL;
     haloL.material = haloLeftMat;
     haloL.isPickable = false;
     haloL.parent = carRoot;
 
-    const haloR = MeshBuilder.CreatePlane(`${carId}_hR`, { size: 1.75 }, this.scene);
+    const haloR = MeshBuilder.CreatePlane(`${carId}_hR`, { size: 2.35 }, this.scene);
     haloR.position.set(0.4, barY + 0.08, barZ);
     haloR.billboardMode = Mesh.BILLBOARDMODE_ALL;
     haloR.material = haloRightMat;
@@ -1257,22 +1453,22 @@ export class NpcCity3D {
     };
     const wallWashLeftMat = mkWallMat(`${carId}_wwL_mat`);
     const wallWashRightMat = mkWallMat(`${carId}_wwR_mat`);
-    const wallWashLeftMesh = MeshBuilder.CreatePlane(`${carId}_wwL`, { width: 5.0, height: 2.8 }, this.scene);
+    const wallWashLeftMesh = MeshBuilder.CreatePlane(`${carId}_wwL`, { width: 8.5, height: 4.6 }, this.scene);
     wallWashLeftMesh.material = wallWashLeftMat;
     wallWashLeftMesh.isPickable = false;
     wallWashLeftMesh.setEnabled(false);
     wallWashLeftMesh.parent = this.root;
 
-    const wallWashRightMesh = MeshBuilder.CreatePlane(`${carId}_wwR`, { width: 5.0, height: 2.8 }, this.scene);
+    const wallWashRightMesh = MeshBuilder.CreatePlane(`${carId}_wwR`, { width: 8.5, height: 4.6 }, this.scene);
     wallWashRightMesh.material = wallWashRightMat;
     wallWashRightMesh.isPickable = false;
     wallWashRightMesh.setEnabled(false);
     wallWashRightMesh.parent = this.root;
 
-    // Tight red asphalt reflection disc clamped dynamically between left & right street walls!
+    // Wide red asphalt reflection disc clamped dynamically between left & right street walls!
     const groundGlowMat = mkAddMat(`${carId}_gg_mat`);
     groundGlowMat.zOffset = -2;
-    const groundGlowMesh = MeshBuilder.CreateDisc(`${carId}_gg`, { radius: 4.5, tessellation: 22 }, this.scene);
+    const groundGlowMesh = MeshBuilder.CreateDisc(`${carId}_gg`, { radius: 7.5, tessellation: 24 }, this.scene);
     groundGlowMesh.position.set(0, 0.04, 0);
     groundGlowMesh.rotation.x = Math.PI / 2;
     groundGlowMesh.material = groundGlowMat;
@@ -1510,28 +1706,28 @@ export class NpcCity3D {
       car.haloRightMat.alpha = rHot ? (this.isNight ? 0.82 : 0.5) * dim : 0.02;
 
       const distPlayer = Math.hypot(playerPos.x - car.x, playerPos.z - car.z);
-      const nearCar = distPlayer < 32;
+      const nearCar = distPlayer < 52;
 
       // Lateral facade rays: clamp ground glow & snap one-sided red wall-wash flush to REAL exterior walls!
-      let leftClear = 4.5;
-      let rightClear = 4.5;
+      let leftClear = 7.5;
+      let rightClear = 7.5;
       if (nearCar) {
         const rightX = Math.cos(car.yaw);
         const rightZ = -Math.sin(car.yaw);
         const barWorldY = car.y + (car.model === 'pickup' ? 1.72 : 1.5);
-        const hitL = this.castWallRay(car.x, barWorldY, car.z, -rightX, -rightZ, 8.2);
-        const hitR = this.castWallRay(car.x, barWorldY, car.z, rightX, rightZ, 8.2);
-        const washBase = (this.isNight ? 0.42 : this.isSunset ? 0.24 : 0.09) * dim;
+        const hitL = this.castWallRay(car.x, barWorldY, car.z, -rightX, -rightZ, 15.0);
+        const hitR = this.castWallRay(car.x, barWorldY, car.z, rightX, rightZ, 15.0);
+        const washBase = (this.isNight ? 0.68 : this.isSunset ? 0.38 : 0.14) * dim;
 
         if (hitL) {
-          leftClear = Math.max(1.1, hitL.hitDist);
-          const falloff = Math.max(0, 1 - hitL.hitDist / 9.2);
+          leftClear = Math.max(1.2, hitL.hitDist);
+          const falloff = Math.max(0, 1 - hitL.hitDist / 16.5);
           car.wallWashLeftMesh.setEnabled(lHot && !viewerIndoors);
           if (lHot && !viewerIndoors) {
             car.wallWashLeftMesh.position.set(hitL.hitX + hitL.nx * 0.08, barWorldY - 0.1, hitL.hitZ + hitL.nz * 0.08);
             car.wallWashLeftMesh.rotation.y = Math.atan2(-hitL.nx, -hitL.nz);
-            const s = 0.55 + Math.min(0.65, hitL.hitDist * 0.09);
-            car.wallWashLeftMesh.scaling.set(s, s * 0.88, 1);
+            const s = 0.72 + Math.min(0.85, hitL.hitDist * 0.08);
+            car.wallWashLeftMesh.scaling.set(s, s * 0.9, 1);
             car.wallWashLeftMat.alpha = washBase * falloff;
           }
         } else {
@@ -1540,14 +1736,14 @@ export class NpcCity3D {
         }
 
         if (hitR) {
-          rightClear = Math.max(1.1, hitR.hitDist);
-          const falloff = Math.max(0, 1 - hitR.hitDist / 9.2);
+          rightClear = Math.max(1.2, hitR.hitDist);
+          const falloff = Math.max(0, 1 - hitR.hitDist / 16.5);
           car.wallWashRightMesh.setEnabled(rHot && !viewerIndoors);
           if (rHot && !viewerIndoors) {
             car.wallWashRightMesh.position.set(hitR.hitX + hitR.nx * 0.08, barWorldY - 0.1, hitR.hitZ + hitR.nz * 0.08);
             car.wallWashRightMesh.rotation.y = Math.atan2(-hitR.nx, -hitR.nz);
-            const s = 0.55 + Math.min(0.65, hitR.hitDist * 0.09);
-            car.wallWashRightMesh.scaling.set(s, s * 0.88, 1);
+            const s = 0.72 + Math.min(0.85, hitR.hitDist * 0.08);
+            car.wallWashRightMesh.scaling.set(s, s * 0.9, 1);
             car.wallWashRightMat.alpha = washBase * falloff;
           }
         } else {
@@ -1562,14 +1758,14 @@ export class NpcCity3D {
       // Clamp asphalt reflection disc strictly between left & right house facades!
       const halfSpan = (leftClear + rightClear) * 0.5;
       const centerShift = (rightClear - leftClear) * 0.5;
-      const flashSideBias = lHot ? -0.55 : rHot ? 0.55 : 0;
-      const clampedX = Math.max(-leftClear + 0.6, Math.min(rightClear - 0.6, centerShift + flashSideBias));
+      const flashSideBias = lHot ? -0.85 : rHot ? 0.85 : 0;
+      const clampedX = Math.max(-leftClear + 0.7, Math.min(rightClear - 0.7, centerShift + flashSideBias));
       car.groundGlowMesh.position.x = clampedX * 0.55;
-      car.groundGlowMesh.scaling.set(Math.min(1, halfSpan / 4.2), 1, 1);
+      car.groundGlowMesh.scaling.set(Math.min(1, halfSpan / 6.8), 1, 1);
       car.groundGlowMat.alpha =
-        (lHot || rHot ? (this.isNight ? 0.62 : this.isSunset ? 0.36 : 0.14) : 0.03) * dim;
+        (lHot || rHot ? (this.isNight ? 0.78 : this.isSunset ? 0.48 : 0.2) : 0.04) * dim;
 
-      const baseLight = this.isNight ? 7.6 : this.isSunset ? 3.5 : 1.25;
+      const baseLight = this.isNight ? 13.5 : this.isSunset ? 6.2 : 2.2;
       car.flashIntensity = lHot || rHot ? baseLight * dim : 0.0;
 
       activeByDist.push({ car, dist: distPlayer });
@@ -1625,21 +1821,49 @@ export class NpcCity3D {
         }
       }
 
-      car.stoppingForPlayer = shouldStop;
-      const targetSpeed = shouldStop ? 0 : car.baseSpeed;
-      car.speed += (targetSpeed - car.speed) * Math.min(1, dt * 3.5);
+      // Hold position while assigned to an active street stop or 190 questioning/arrest scene!
+      const isHeldForStop = this.activeStop?.carId === car.id;
+      const isCallCar = this.activeCall?.carId === car.id;
+      if (isHeldForStop) {
+        shouldStop = true;
+      }
+      if (isCallCar && this.activeCall) {
+        if (this.activeCall.status === 'questioning' || this.activeCall.status === 'arresting') {
+          shouldStop = true;
+        }
+      }
 
-      // Navigate along patrol loop waypoints
-      const wp = car.waypoints[car.wpIdx];
-      const dx = wp.x - car.x;
-      const dz = wp.z - car.z;
-      const distWp = Math.hypot(dx, dz);
-      if (distWp < 2.2) {
-        car.wpIdx = (car.wpIdx + 1) % car.waypoints.length;
+      car.stoppingForPlayer = shouldStop;
+      const targetSpeed = shouldStop ? 0 : isCallCar ? 7.2 : car.baseSpeed;
+      car.speed += (targetSpeed - car.speed) * Math.min(1, dt * 3.8);
+
+      // Navigate along 190 call target, Delegacia jail dropoff, OR normal patrol loop
+      let goalX: number;
+      let goalZ: number;
+      let isPatrolWp = true;
+      if (isCallCar && this.activeCall && this.activeCall.status === 'en_route') {
+        goalX = this.activeCall.targetX;
+        goalZ = this.activeCall.targetZ;
+        isPatrolWp = false;
+      } else if (isCallCar && this.activeCall && this.activeCall.status === 'transporting') {
+        goalX = -2.2;
+        goalZ = 8.6;
+        isPatrolWp = false;
       } else {
+        const wp = car.waypoints[car.wpIdx];
+        goalX = wp.x;
+        goalZ = wp.z;
+      }
+
+      const dx = goalX - car.x;
+      const dz = goalZ - car.z;
+      const distWp = Math.hypot(dx, dz);
+      if (isPatrolWp && distWp < 2.2) {
+        car.wpIdx = (car.wpIdx + 1) % car.waypoints.length;
+      } else if (distWp > 0.6) {
         const desiredYaw = Math.atan2(dx, dz);
         const turnDelta = wrapAngle(desiredYaw - car.yaw);
-        car.yaw = lerpAngle(car.yaw, desiredYaw, dt * (1.8 + car.speed * 0.25));
+        car.yaw = lerpAngle(car.yaw, desiredYaw, dt * (2.2 + car.speed * 0.25));
         if (car.steeringWheel) {
           car.steeringWheel.rotation.z = Math.max(-0.85, Math.min(0.85, -turnDelta * 2.2));
         }
@@ -1656,13 +1880,13 @@ export class NpcCity3D {
       }
     }
 
-    // Bind the 2 ZERO-LAG shared crimson PointLights to the 2 closest active PM patrol cars within 30m,
+    // Bind the 2 ZERO-LAG shared crimson PointLights to the 2 closest active PM patrol cars within 52m,
     // strictly occluded via voxel LOS so red light NEVER passes through solid walls or roofs!
     activeByDist.sort((a, b) => a.dist - b.dist);
     for (let i = 0; i < this.giroPoolLights.length; i++) {
       const pl = this.giroPoolLights[i];
       const pick = activeByDist[i];
-      if (!pick || pick.dist > 30 || pick.car.flashIntensity <= 0.05) {
+      if (!pick || pick.dist > 52 || pick.car.flashIntensity <= 0.05) {
         pl.intensity = 0;
         if (pick) pick.car.occlusionFactor *= 0.85;
         continue;
@@ -1681,10 +1905,16 @@ export class NpcCity3D {
       const targetOcc = viewerIndoors ? Math.min(los, los < 1 ? los : 0.45) : los;
       c.occlusionFactor += (targetOcc - c.occlusionFactor) * Math.min(1, dt * 14);
 
-      // Smooth distance falloff so light never feels abruptly bright from blocks away
-      const distFade = Math.max(0, 1 - Math.max(0, pick.dist - 8) / 22);
+      // Smooth long-range falloff so giroflex reaches further down streets & facades!
+      const distFade = Math.max(0, 1 - Math.max(0, pick.dist - 14) / 38);
       pl.position.set(lx, ly + 0.35, lz);
       pl.intensity = c.flashIntensity * c.occlusionFactor * distFade;
+    }
+
+    // 1b. Update active 190 call & autonomous night police stops/searches!
+    this.updateActiveCall(dt, playerPos);
+    if (!this.activeCall) {
+      this.updateAutoStop(dt, playerPos);
     }
 
     // 2. Update living pedestrians (autonomous free-will AI)
@@ -1711,23 +1941,30 @@ export class NpcCity3D {
         ent.bubbleMesh.setEnabled(wantBubble);
       }
 
-      // Spontaneous greeting when player walks near (unless busy in dialog/fleeing)
+      // Calm, NON-REPETITIVE greeting: speak at most ONCE per day period (and sometimes stay silently watchful!),
+      // with NO spamming raised-hand wave animation!
+      const periodKey = this.getDayPeriodKey();
       if (
-        distPlayer < 4.4 &&
+        distPlayer < 4.2 &&
         ent.greetCooldown <= 0 &&
+        ent.greetedPeriod !== periodKey &&
         ent.behavior !== 'dialog' &&
         ent.behavior !== 'flee' &&
-        ent.behavior !== 'chat_npc'
+        ent.behavior !== 'chat_npc' &&
+        ent.behavior !== 'stopped' &&
+        ent.behavior !== 'arrested' &&
+        ent.behavior !== 'jailed' &&
+        ent.id !== 'pm_stop_off_a' &&
+        ent.id !== 'pm_stop_off_b'
       ) {
-        ent.greetCooldown = 28 + Math.random() * 14;
-        const greet = getNpcGreeting(ent.profile, this.currentHour);
-        ent.lastSpokenText = greet;
-        this.showBubble(ent, greet, 4.0);
-        if (ent.profile.personality !== 'malhumorado') {
-          ent.behavior = 'react';
-          ent.reactionType = 'wave';
-          ent.behaviorTimer = 1.8;
-          ent.yaw = lerpAngle(ent.yaw, Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z), 0.7);
+        ent.greetedPeriod = periodKey;
+        ent.greetCooldown = 90 + Math.random() * 60;
+        const speakChance = ent.profile.ageGroup === 'police' ? 0.48 : 0.56;
+        if (Math.random() < speakChance) {
+          const greet = getNpcGreeting(ent.profile, this.currentHour);
+          ent.lastSpokenText = greet;
+          this.showBubble(ent, greet, 3.6);
+          ent.yaw = lerpAngle(ent.yaw, Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z), 0.5);
         }
       }
 
@@ -1743,12 +1980,27 @@ export class NpcCity3D {
       let moving = false;
       let speedMult = 1;
 
-      if (ent.behavior === 'dialog') {
-        const faceYaw = Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z);
-        ent.yaw = lerpAngle(ent.yaw, faceYaw, dt * 6);
+      if (ent.behavior === 'dialog' || ent.behavior === 'stopped' || ent.behavior === 'arrested') {
+        if (ent.behavior === 'dialog') {
+          const faceYaw = Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z);
+          ent.yaw = lerpAngle(ent.yaw, faceYaw, dt * 6);
+        }
+      } else if (ent.behavior === 'jailed') {
+        ent.jailTimer = (ent.jailTimer ?? 45) - dt;
+        if (ent.jailTimer <= 0) {
+          // Released after serving brief time so neighborhood stays populated!
+          const spawnKey = this.pickSpawnCellKey();
+          const sc = this.sidewalkMap.get(spawnKey) ?? { x: 10, z: 42 };
+          ent.x = sc.x + 0.5;
+          ent.y = SIDEWALK_SURFACE_Y;
+          ent.z = sc.z + 0.5;
+          ent.behavior = 'walk';
+          ent.reactionType = 'none';
+          ent.jailTimer = undefined;
+        }
       } else if (ent.stationed) {
-        // Delegacia officers hold their post smoothly, turning subtly to watch the street!
-        ent.yaw = lerpAngle(ent.yaw, (ent.homeYaw ?? ent.yaw) + Math.sin(performance.now() * 0.0008 + ent.x) * 0.25, dt * 2.5);
+        // Delegacia officers hold their post smoothly, watching the street calmly (no waving!)
+        ent.yaw = lerpAngle(ent.yaw, (ent.homeYaw ?? ent.yaw) + Math.sin(performance.now() * 0.0005 + ent.x) * 0.16, dt * 2.0);
       } else if (ent.behavior === 'flee') {
         ent.behaviorTimer -= dt;
         const awayYaw = Math.atan2(ent.x - playerPos.x, ent.z - playerPos.z);
@@ -1881,8 +2133,23 @@ export class NpcCity3D {
           ent.headPivot.rotation.y = Math.sin(t * 2.5) * 0.22;
           ent.armL.rotation.x = -0.7;
           ent.armR.rotation.x = -0.7;
+        } else if (rType === 'hands_up') {
+          ent.armL.rotation.x = -2.85;
+          ent.armR.rotation.x = -2.85;
+          ent.armL.rotation.z = -0.22;
+          ent.armR.rotation.z = 0.22;
+        } else if (rType === 'search') {
+          ent.armL.rotation.x = -1.35 + Math.sin(t * 3.2) * 0.28;
+          ent.armR.rotation.x = -1.35 - Math.sin(t * 3.2) * 0.28;
+          ent.armL.rotation.z = 0.18;
+          ent.armR.rotation.z = -0.18;
+        } else if (rType === 'aim') {
+          ent.armR.rotation.x = -1.45;
+          ent.armR.rotation.z = -0.05;
+          ent.armL.rotation.x = -1.1;
+          ent.armL.rotation.z = 0.32;
         } else if (ent.behavior === 'idle_look' || rType === 'think') {
-          ent.headPivot.rotation.y = Math.sin(t * 0.6) * 0.38;
+          ent.headPivot.rotation.y = Math.sin(t * 0.6) * 0.28;
         } else {
           ent.headPivot.rotation.y *= 0.88;
         }
@@ -1891,6 +2158,490 @@ export class NpcCity3D {
       ent.root.position.set(ent.x, ent.y + yOffset, ent.z);
       ent.root.rotation.y = ent.yaw;
     }
+  }
+
+  private walkEntityToward(ent: PedestrianEntity, tx: number, tz: number, speed: number, dt: number): boolean {
+    const dx = tx - ent.x;
+    const dz = tz - ent.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.35) {
+      ent.legL.rotation.x *= 0.8;
+      ent.legR.rotation.x *= 0.8;
+      return true;
+    }
+    const desiredYaw = Math.atan2(dx, dz);
+    ent.yaw = lerpAngle(ent.yaw, desiredYaw, dt * 6.5);
+    const step = Math.min(d, speed * dt);
+    ent.x += Math.sin(ent.yaw) * step;
+    ent.z += Math.cos(ent.yaw) * step;
+    ent.walkPhase += dt * 8.2;
+    const sw = Math.sin(ent.walkPhase) * 0.52;
+    ent.legL.rotation.x = sw;
+    ent.legR.rotation.x = -sw;
+    ent.root.position.set(ent.x, ent.y, ent.z);
+    ent.root.rotation.y = ent.yaw;
+    return false;
+  }
+
+  private emitCallSnapshot(force = false): void {
+    if (!this.onPoliceCallChange) return;
+    if (!this.activeCall) {
+      this.onPoliceCallChange({
+        status: 'idle',
+        reason: '',
+        unitNumber: '',
+        distance: 0,
+        message: 'Central 190 pronta para atendimento.',
+      });
+      return;
+    }
+    const now = performance.now();
+    if (!force && now - this.activeCall.lastEmit < 350) return;
+    this.activeCall.lastEmit = now;
+    const car = this.policeCars.find((c) => c.id === this.activeCall!.carId);
+    const suspect = this.activeCall.suspectNpcId
+      ? this.pedestrians.find((p) => p.id === this.activeCall!.suspectNpcId)
+      : undefined;
+    const tx = this.activeCall.status === 'transporting' ? -2.2 : this.activeCall.targetX;
+    const tz = this.activeCall.status === 'transporting' ? 8.6 : this.activeCall.targetZ;
+    const dist = car ? Math.round(Math.hypot(car.x - tx, car.z - tz)) : 0;
+    const msgMap: Record<PoliceCallStatus, string> = {
+      idle: 'Central 190 pronta para atendimento.',
+      en_route: `Viatura ${car?.unitNumber ?? 'PM'} a caminho (${dist}m)!`,
+      questioning: 'Policial no local! Explique o que aconteceu.',
+      arresting: `Abordando e prendendo ${suspect?.profile.name ?? 'o suspeito'}...`,
+      transporting: `Levando ${suspect?.profile.name ?? 'o suspeito'} para a Delegacia (7º BPM)!`,
+      jailed: `${suspect?.profile.name ?? 'Suspeito'} foi entregue no Xadrez da Delegacia!`,
+    };
+    this.onPoliceCallChange({
+      status: this.activeCall.status,
+      reason: this.activeCall.reason,
+      unitNumber: car?.unitNumber ?? '0942',
+      distance: dist,
+      suspectName: suspect?.profile.name,
+      message: msgMap[this.activeCall.status],
+    });
+  }
+
+  private hideStopOfficers(): void {
+    this.footOffA.visible = false;
+    this.footOffA.root.setEnabled(false);
+    this.footOffA.reactionType = 'none';
+    this.footOffB.visible = false;
+    this.footOffB.root.setEnabled(false);
+    this.footOffB.reactionType = 'none';
+  }
+
+  private updateAutoStop(dt: number, playerPos: Vector3): void {
+    // Autonomous street stops & searches happen most frequently at night/evening (and occasionally day)
+    if (!this.activeStop) {
+      this.autoStopCooldown -= dt;
+      if (this.autoStopCooldown > 0) return;
+      const isNightNow = this.isNight || this.currentHour >= 19 || this.currentHour < 6;
+      this.autoStopCooldown = isNightNow ? 28 + Math.random() * 18 : 55 + Math.random() * 30;
+
+      // Pick a moving active patrol car reasonably near the player & a nearby visible civilian!
+      const candidates = this.policeCars.filter(
+        (c) => c.active && !c.parked && Math.hypot(c.x - playerPos.x, c.z - playerPos.z) < 55
+      );
+      if (candidates.length === 0) return;
+      const car = candidates[0];
+      const civilian = this.pedestrians.find(
+        (p) =>
+          p.visible &&
+          !p.policeCarId &&
+          !p.stationed &&
+          p.profile.ageGroup === 'adult' &&
+          p.behavior === 'walk' &&
+          Math.hypot(p.x - car.x, p.z - car.z) < 11.5
+      );
+      if (!civilian) return;
+
+      // Deploy 2 armed PM officers beside the stopped viatura!
+      civilian.behavior = 'stopped';
+      civilian.reactionType = 'hands_up';
+      const rightX = Math.cos(car.yaw);
+      const rightZ = -Math.sin(car.yaw);
+      this.footOffA.x = car.x - rightX * 1.45;
+      this.footOffA.z = car.z - rightZ * 1.45;
+      this.footOffA.y = ROAD_SURFACE_Y;
+      this.footOffA.yaw = Math.atan2(civilian.x - this.footOffA.x, civilian.z - this.footOffA.z);
+      this.footOffA.visible = true;
+      this.footOffA.root.setEnabled(true);
+      this.footOffA.reactionType = 'aim';
+
+      this.footOffB.x = car.x + rightX * 1.45;
+      this.footOffB.z = car.z + rightZ * 1.45;
+      this.footOffB.y = ROAD_SURFACE_Y;
+      this.footOffB.yaw = Math.atan2(civilian.x - this.footOffB.x, civilian.z - this.footOffB.z);
+      this.footOffB.visible = true;
+      this.footOffB.root.setEnabled(true);
+      this.footOffB.reactionType = 'aim';
+
+      this.showBubble(this.footOffA, 'Parado! Mãos pra cima, abordagem!', 4.2);
+      this.activeStop = {
+        carId: car.id,
+        targetNpcId: civilian.id,
+        phase: 'approach',
+        timer: 3.5,
+        stepIdx: 0,
+        willDetain: Math.random() < 0.25,
+      };
+      if (Math.hypot(car.x - playerPos.x, car.z - playerPos.z) < 28) {
+        this.onToast?.(`🚔 PM abordando ${civilian.profile.name} na rua!`);
+      }
+      return;
+    }
+
+    const st = this.activeStop;
+    const car = this.policeCars.find((c) => c.id === st.carId);
+    const target = this.pedestrians.find((p) => p.id === st.targetNpcId);
+    if (!car || !target || !target.visible) {
+      this.hideStopOfficers();
+      this.activeStop = null;
+      return;
+    }
+
+    // Face target
+    target.yaw = lerpAngle(target.yaw, Math.atan2(this.footOffA.x - target.x, this.footOffA.z - target.z), dt * 6);
+    this.footOffB.yaw = lerpAngle(this.footOffB.yaw, Math.atan2(target.x - this.footOffB.x, target.z - this.footOffB.z), dt * 5);
+
+    if (st.phase === 'approach') {
+      const standX = target.x + Math.sin(target.yaw) * 1.5;
+      const standZ = target.z + Math.cos(target.yaw) * 1.5;
+      const arrived = this.walkEntityToward(this.footOffA, standX, standZ, 2.2, dt);
+      st.timer -= dt;
+      if (arrived || st.timer <= 0) {
+        st.phase = 'question';
+        st.timer = 4.5;
+        st.stepIdx = 0;
+        this.showBubble(this.footOffA, 'Boa noite. De onde tá vindo essa hora?', 4.0);
+        this.showBubble(target, 'Tô voltando pra casa, seu policial!', 4.0);
+      }
+    } else if (st.phase === 'question') {
+      st.timer -= dt;
+      if (st.timer <= 0) {
+        if (st.stepIdx === 0) {
+          st.stepIdx = 1;
+          st.timer = 4.2;
+          this.showBubble(this.footOffA, 'Tem algo ilícito? Vou revistar.', 3.8);
+          this.showBubble(target, 'Nada não, pode olhar tranquilo.', 3.8);
+        } else {
+          st.phase = 'search';
+          st.timer = 4.4;
+          this.footOffA.reactionType = 'search';
+        }
+      }
+    } else if (st.phase === 'search') {
+      const nearX = target.x + Math.sin(target.yaw) * 0.92;
+      const nearZ = target.z + Math.cos(target.yaw) * 0.92;
+      this.walkEntityToward(this.footOffA, nearX, nearZ, 1.6, dt);
+      this.footOffA.yaw = lerpAngle(this.footOffA.yaw, Math.atan2(target.x - this.footOffA.x, target.z - this.footOffA.z), dt * 6);
+      st.timer -= dt;
+      if (st.timer <= 0) {
+        this.footOffA.reactionType = 'none';
+        st.phase = 'release';
+        st.timer = 3.2;
+        this.showBubble(this.footOffA, 'Certo, liberado. Siga com cuidado.', 3.2);
+        target.reactionType = 'none';
+        target.behavior = 'walk';
+      }
+    } else if (st.phase === 'release') {
+      const backA = this.walkEntityToward(this.footOffA, car.x, car.z, 2.2, dt);
+      st.timer -= dt;
+      if (backA || st.timer <= 0) {
+        this.hideStopOfficers();
+        this.activeStop = null;
+      }
+    }
+  }
+
+  private updateActiveCall(dt: number, playerPos: Vector3): void {
+    const call = this.activeCall;
+    if (!call) return;
+    const car = this.policeCars.find((c) => c.id === call.carId);
+    if (!car) {
+      this.activeCall = null;
+      this.emitCallSnapshot(true);
+      return;
+    }
+
+    if (call.status === 'en_route') {
+      const d = Math.hypot(car.x - call.targetX, car.z - call.targetZ);
+      this.emitCallSnapshot(false);
+      if (d < 5.5) {
+        // Arrived! Deploy armed PM officer to talk to player!
+        call.status = 'questioning';
+        const rightX = Math.cos(car.yaw);
+        const rightZ = -Math.sin(car.yaw);
+        this.footOffA.x = car.x - rightX * 1.45;
+        this.footOffA.z = car.z - rightZ * 1.45;
+        this.footOffA.y = ROAD_SURFACE_Y;
+        this.footOffA.yaw = Math.atan2(playerPos.x - this.footOffA.x, playerPos.z - this.footOffA.z);
+        this.footOffA.visible = true;
+        this.footOffA.root.setEnabled(true);
+        this.footOffA.reactionType = 'none';
+        this.footOffA.lastSpokenText =
+          call.customText
+            ? `Central 190 passou: "${call.customText}". O que aconteceu exatamente?`
+            : `Central 190 recebeu sua denúncia (${call.reason}). O que aconteceu e quem você quer acusar?`;
+        this.showBubble(this.footOffA, 'Central 190! O que houve?', 5.0);
+        this.onToast?.(`👮 Viatura ${car.unitNumber} chegou! Explique sua denúncia.`);
+        this.emitCallSnapshot(true);
+
+        // If player ALREADY accused someone on the phone, go straight to arrest after brief confirmation!
+        if (call.suspectNpcId) {
+          call.phaseTimer = 2.6;
+        } else {
+          // Open live interactive questioning dialog automatically!
+          const snap = this.buildPoliceReportSnapshot();
+          if (snap) {
+            this.activeDialogNpcId = this.footOffA.id;
+            this.onForceDialogOpen?.(snap);
+          }
+        }
+      }
+      return;
+    }
+
+    if (call.status === 'questioning') {
+      this.footOffA.yaw = lerpAngle(
+        this.footOffA.yaw,
+        Math.atan2(playerPos.x - this.footOffA.x, playerPos.z - this.footOffA.z),
+        dt * 5
+      );
+      if (call.suspectNpcId) {
+        call.phaseTimer -= dt;
+        if (call.phaseTimer <= 0) {
+          call.status = 'arresting';
+          call.phaseTimer = 5.5;
+          this.emitCallSnapshot(true);
+        }
+      }
+      return;
+    }
+
+    if (call.status === 'arresting') {
+      const suspect = call.suspectNpcId
+        ? this.pedestrians.find((p) => p.id === call.suspectNpcId)
+        : undefined;
+      if (!suspect) {
+        this.hideStopOfficers();
+        this.activeCall = null;
+        this.emitCallSnapshot(true);
+        return;
+      }
+      suspect.behavior = 'arrested';
+      suspect.reactionType = 'hands_up';
+      suspect.visible = true;
+      suspect.root.setEnabled(true);
+      this.footOffA.reactionType = 'aim';
+      const reached = this.walkEntityToward(this.footOffA, suspect.x + 1.1, suspect.z, 2.7, dt);
+      call.phaseTimer -= dt;
+      if (reached) {
+        this.showBubble(this.footOffA, 'Mãos na cabeça! Você tá detido!', 3.5);
+        this.showBubble(suspect, 'Ei, calma! Eu explico na delegacia!', 3.5);
+      }
+      if (call.phaseTimer <= 0) {
+        // Put suspect inside the viatura & drive straight to Delegacia (7º BPM)!
+        suspect.root.setEnabled(false);
+        this.hideStopOfficers();
+        call.status = 'transporting';
+        call.phaseTimer = 45;
+        this.onToast?.(`🚓 ${suspect.profile.name} foi preso(a) e está sendo levado(a) para a Delegacia!`);
+        this.emitCallSnapshot(true);
+      }
+      return;
+    }
+
+    if (call.status === 'transporting') {
+      const d = Math.hypot(car.x - -2.2, car.z - 8.6);
+      call.phaseTimer -= dt;
+      this.emitCallSnapshot(false);
+      if (d < 6.0 || call.phaseTimer <= 0) {
+        const suspect = call.suspectNpcId
+          ? this.pedestrians.find((p) => p.id === call.suspectNpcId)
+          : undefined;
+        if (suspect) {
+          // Place suspect behind iron bars inside the Delegacia holding cell (Xadrez)!
+          suspect.x = 13.0;
+          suspect.y = 6.02;
+          suspect.z = -9.0;
+          suspect.yaw = -Math.PI / 2;
+          suspect.behavior = 'jailed';
+          suspect.reactionType = 'none';
+          suspect.jailTimer = 50;
+          suspect.root.position.set(suspect.x, suspect.y, suspect.z);
+          suspect.root.rotation.y = suspect.yaw;
+          suspect.root.setEnabled(true);
+          this.showBubble(suspect, 'Me tira daqui...', 5.0);
+          this.onToast?.(`🔒 ${suspect.profile.name} foi recolhido(a) na cela da Delegacia!`);
+        }
+        call.status = 'jailed';
+        call.phaseTimer = 6.0;
+        this.emitCallSnapshot(true);
+      }
+      return;
+    }
+
+    if (call.status === 'jailed') {
+      call.phaseTimer -= dt;
+      if (call.phaseTimer <= 0) {
+        this.activeCall = null;
+        this.emitCallSnapshot(true);
+      }
+    }
+  }
+
+  public getNearbyCitizens(px: number, pz: number, maxDist = 45): NearbyCitizenOption[] {
+    return this.pedestrians
+      .filter((p) => p.visible && !p.policeCarId && !p.stationed && p.behavior !== 'jailed')
+      .map((p) => ({
+        id: p.id,
+        name: p.profile.name,
+        dist: Math.round(Math.hypot(p.x - px, p.z - pz)),
+        personalityLabel: p.profile.personalityLabel,
+        faceUrl: p.profile.faceUrl,
+      }))
+      .filter((c) => c.dist <= maxDist)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 8);
+  }
+
+  public dispatchPolice190(opts: {
+    playerX: number;
+    playerZ: number;
+    reason: string;
+    customText: string;
+    suspectNpcId?: string | null;
+  }): PoliceCallSnapshot {
+    // Abort any minor street stop so the nearest viatura responds immediately to 190!
+    if (this.activeStop) {
+      const target = this.pedestrians.find((p) => p.id === this.activeStop!.targetNpcId);
+      if (target && target.behavior === 'stopped') {
+        target.behavior = 'walk';
+        target.reactionType = 'none';
+      }
+      this.hideStopOfficers();
+      this.activeStop = null;
+    }
+
+    const movingCars = this.policeCars.filter((c) => !c.parked);
+    movingCars.sort(
+      (a, b) =>
+        Math.hypot(a.x - opts.playerX, a.z - opts.playerZ) -
+        Math.hypot(b.x - opts.playerX, b.z - opts.playerZ)
+    );
+    const chosen = movingCars[0] ?? this.policeCars[0];
+    chosen.active = true;
+    chosen.root.setEnabled(true);
+    chosen.groundGlowMesh.setEnabled(true);
+
+    this.activeCall = {
+      status: 'en_route',
+      carId: chosen.id,
+      reason: opts.reason || 'Denúncia 190',
+      customText: opts.customText.trim(),
+      suspectNpcId: opts.suspectNpcId ?? null,
+      targetX: opts.playerX,
+      targetZ: opts.playerZ,
+      phaseTimer: 0,
+      lastEmit: 0,
+    };
+
+    const dist = Math.round(Math.hypot(chosen.x - opts.playerX, chosen.z - opts.playerZ));
+    this.onToast?.(`🚨 Central 190: Viatura ${chosen.unitNumber} despachada (${dist}m)!`);
+    const snap: PoliceCallSnapshot = {
+      status: 'en_route',
+      reason: this.activeCall.reason,
+      unitNumber: chosen.unitNumber,
+      distance: dist,
+      suspectName: opts.suspectNpcId
+        ? this.pedestrians.find((p) => p.id === opts.suspectNpcId)?.profile.name
+        : undefined,
+      message: `Viatura ${chosen.unitNumber} a caminho (${dist}m)!`,
+    };
+    this.onPoliceCallChange?.(snap);
+    return snap;
+  }
+
+  public getPoliceCallSnapshot(): PoliceCallSnapshot {
+    if (!this.activeCall) {
+      return { status: 'idle', reason: '', unitNumber: '', distance: 0, message: 'Central 190 pronta.' };
+    }
+    const car = this.policeCars.find((c) => c.id === this.activeCall!.carId);
+    const suspect = this.activeCall.suspectNpcId
+      ? this.pedestrians.find((p) => p.id === this.activeCall!.suspectNpcId)
+      : undefined;
+    const dist = car ? Math.round(Math.hypot(car.x - this.activeCall.targetX, car.z - this.activeCall.targetZ)) : 0;
+    return {
+      status: this.activeCall.status,
+      reason: this.activeCall.reason,
+      unitNumber: car?.unitNumber ?? '0942',
+      distance: dist,
+      suspectName: suspect?.profile.name,
+      message: this.activeCall.reason,
+    };
+  }
+
+  private buildPoliceReportSnapshot(): NpcDialogSnapshot | null {
+    if (!this.activeCall) return null;
+    const nearbySuspects = this.getNearbyCitizens(this.footOffA.x, this.footOffA.z, 40).map((c) => ({
+      id: c.id,
+      name: c.name,
+      dist: c.dist,
+      personalityLabel: c.personalityLabel,
+    }));
+    return {
+      npcId: this.footOffA.id,
+      profile: { ...this.footOffA.profile },
+      spokenText: this.footOffA.lastSpokenText,
+      actionOptions: getNpcActions(this.footOffA.profile),
+      replyOptions: [
+        {
+          id: 'rep_resolved',
+          label: 'Era só alarme falso, obrigado!',
+          tone: 'friendly',
+          npcAnswer: 'Tranquilo, cidadão. Seguimos na ronda. Boa noite!',
+          moodDelta: 5,
+          reaction: 'none',
+        },
+        {
+          id: 'rep_patrol',
+          label: 'Vi alguém suspeito correndo ali.',
+          tone: 'neutral',
+          npcAnswer: 'Entendido! Vamos intensificar a ronda nesse quarteirão. Se reconhecer quem foi, acuse aqui embaixo.',
+          moodDelta: 2,
+          reaction: 'think',
+        },
+      ],
+      lastReaction: 'none',
+      isPoliceReportDialog: true,
+      nearbySuspects,
+    };
+  }
+
+  public submitPoliceReportExplanation(text: string): NpcDialogSnapshot | null {
+    if (!this.activeCall) return null;
+    const clean = text.trim();
+    if (!clean) return this.buildPoliceReportSnapshot();
+    this.activeCall.customText = clean;
+    this.footOffA.lastSpokenText = `Anotado no boletim: "${clean}". Se quiser que a gente prenda alguém próximo, escolha o nome abaixo!`;
+    this.showBubble(this.footOffA, 'Anotado no boletim 190!', 3.8);
+    return this.buildPoliceReportSnapshot();
+  }
+
+  public accuseNpcToPolice(suspectNpcId: string): NpcDialogSnapshot | null {
+    if (!this.activeCall) return null;
+    const suspect = this.pedestrians.find((p) => p.id === suspectNpcId);
+    if (!suspect) return this.buildPoliceReportSnapshot();
+    this.activeCall.suspectNpcId = suspectNpcId;
+    this.activeCall.status = 'arresting';
+    this.activeCall.phaseTimer = 5.5;
+    this.footOffA.lastSpokenText = `Entendido! Vamos abordar e prender ${suspect.profile.name} agora mesmo!`;
+    this.showBubble(this.footOffA, `Abordando ${suspect.profile.name}!`, 4.0);
+    this.emitCallSnapshot(true);
+    return this.buildPoliceReportSnapshot();
   }
 
   public findNearestInteractable(
@@ -1955,21 +2706,25 @@ export class NpcCity3D {
   }
 
   public openDialog(npcId: string): NpcDialogSnapshot | null {
+    if (this.activeCall && npcId === this.footOffA.id && this.activeCall.status === 'questioning') {
+      this.activeDialogNpcId = npcId;
+      return this.buildPoliceReportSnapshot();
+    }
     const ent = this.pedestrians.find((p) => p.id === npcId);
     if (!ent) return null;
     this.activeDialogNpcId = npcId;
-    if (!ent.policeCarId) {
+    if (!ent.policeCarId && !ent.stationed) {
       ent.behavior = 'dialog';
     }
     const greeting = getNpcGreeting(ent.profile, this.currentHour);
     ent.lastSpokenText = greeting;
-    ent.lastReaction = ent.profile.personality === 'malhumorado' ? 'none' : 'wave';
+    ent.lastReaction = 'none';
     ent.lastReplies = buildRepliesForContext(
       ent.profile,
       ent.profile.personality === 'malhumorado' ? 'tense' : 'friendly'
     );
     if (!ent.policeCarId) {
-      this.showBubble(ent, greeting, 5.5);
+      this.showBubble(ent, greeting, 4.5);
     }
     return this.buildSnapshot(ent);
   }
@@ -1998,6 +2753,23 @@ export class NpcCity3D {
   }
 
   public sendReply(npcId: string, replyId: string): NpcDialogSnapshot | null {
+    if (this.activeCall && npcId === this.footOffA.id && this.activeCall.status === 'questioning') {
+      if (replyId === 'rep_resolved') {
+        this.footOffA.lastSpokenText = 'Tranquilo, cidadão. Seguimos na ronda. Boa noite!';
+        this.showBubble(this.footOffA, 'Alarme falso. Seguindo ronda.', 3.2);
+        this.hideStopOfficers();
+        this.activeCall = null;
+        this.activeDialogNpcId = null;
+        this.emitCallSnapshot(true);
+        return null;
+      }
+      if (replyId === 'rep_patrol') {
+        this.footOffA.lastSpokenText =
+          'Entendido! Vamos intensificar a ronda nesse quarteirão. Se reconhecer quem foi, acuse aqui embaixo.';
+        this.showBubble(this.footOffA, 'Ronda reforçada no local.', 3.8);
+        return this.buildPoliceReportSnapshot();
+      }
+    }
     const ent = this.pedestrians.find((p) => p.id === npcId);
     if (!ent) return null;
     const chosen = ent.lastReplies.find((r) => r.id === replyId);

@@ -29,6 +29,8 @@ export interface CommerceAnchor {
   productId?: string;
   cashierName?: string;
   bankLabel?: string;
+  closed?: boolean;
+  closedMessage?: string;
 }
 
 interface AnimatedNpc {
@@ -47,12 +49,19 @@ interface AnimatedNpc {
  *   on the Supermercado Horizonte shelves, coolers, bakery & hortifrúti
  * - 3 animated cashier NPCs (Carla, Marcos, Bia) with glowing PIX QR Code totems on each checkout lane
  * - Interactive shopping cart station
+ * - Automatic business hours: Banco/ATMs (08h–21h), Supermercado (07h–22h). Only Delegacia stays open 24h!
  */
 export class CityCommerce3D {
   private root: TransformNode;
   private textures: DynamicTexture[] = [];
   private lights: PointLight[] = [];
   private npcs: AnimatedNpc[] = [];
+  private atmScreenMats: StandardMaterial[] = [];
+  private bankNpcNodes: TransformNode[] = [];
+  private marketNpcNodes: TransformNode[] = [];
+  private currentHour = 10;
+  private isBankOpen = true;
+  private isMarketOpen = true;
   public readonly anchors: CommerceAnchor[] = [];
   private animTime = 0;
 
@@ -63,6 +72,7 @@ export class CityCommerce3D {
     this.buildBankNodes(baseY);
     this.buildMarketProducts(baseY);
     this.buildMarketCashiersAndCartStation(baseY);
+    this.setGameHour(10);
   }
 
   private makeTex(
@@ -171,7 +181,7 @@ export class CityCommerce3D {
       tagText: string;
       tagBg: string;
     }
-  ): void {
+  ): TransformNode {
     const node = new TransformNode(`npc-${id}`, this.scene);
     node.position.set(x, baseY, z);
     node.rotation.y = yaw;
@@ -248,6 +258,7 @@ export class CityCommerce3D {
       phase: Math.random() * Math.PI * 2,
       baseYaw: yaw,
     });
+    return node;
   }
 
   private buildAtmTotem(
@@ -287,6 +298,7 @@ export class CityCommerce3D {
     const screenMat = new StandardMaterial(`atm-scrmat-${id}`, this.scene);
     screenMat.diffuseTexture = screenTex;
     screenMat.emissiveColor = new Color3(0.65, 0.65, 0.65);
+    this.atmScreenMats.push(screenMat);
 
     const addPart = (n: string, w: number, h: number, d: number, px: number, py: number, pz: number, mat: StandardMaterial) => {
       const m = MeshBuilder.CreateBox(`atm-${id}-${n}`, { width: w, height: h, depth: d }, this.scene);
@@ -373,7 +385,7 @@ export class CityCommerce3D {
     sign.parent = this.root;
 
     // Bank Teller NPC (Seu Roberto)
-    this.spawnNpc('roberto', kx + 1.25, baseY + 0.14, kz + 0.1, -Math.PI / 2, {
+    const robertoNode = this.spawnNpc('roberto', kx + 1.25, baseY + 0.14, kz + 0.1, -Math.PI / 2, {
       shirtHex: '#f8fafc',
       apronHex: '#0f2d6b',
       skinHex: '#e6b89c',
@@ -382,6 +394,7 @@ export class CityCommerce3D {
       tagText: '🏦 Seu Roberto · Caixa',
       tagBg: '#0f2d6b',
     });
+    this.bankNpcNodes.push(robertoNode);
 
     this.anchors.push({
       id: 'bank-teller-roberto',
@@ -547,7 +560,7 @@ export class CityCommerce3D {
 
     cashiers.forEach((c, idx) => {
       // Cashier NPC behind register
-      this.spawnNpc(`cashier-${idx}`, 59.35, baseY, c.z + 1.0, Math.PI, {
+      const cashierNode = this.spawnNpc(`cashier-${idx}`, 59.35, baseY, c.z + 1.0, Math.PI, {
         shirtHex: c.shirt,
         apronHex: '#facc15',
         skinHex: c.skin,
@@ -556,6 +569,7 @@ export class CityCommerce3D {
         tagText: `💳 Caixa ${idx + 1} · ${c.name}`,
         tagBg: '#1e3a8a',
       });
+      this.marketNpcNodes.push(cashierNode);
 
       // Glowing PIX QR Code display totem on checkout counter!
       const qrMat = this.makeQrMat(`chk-${idx}`, `CAIXA ${idx + 1} • ${c.name.toUpperCase()}`);
@@ -591,6 +605,32 @@ export class CityCommerce3D {
     });
   }
 
+  public setGameHour(hour: number): void {
+    const h = ((Math.floor(hour) % 24) + 24) % 24;
+    this.currentHour = h;
+    // Banks & ATMs operate 08:00–20:59; Supermercado operates 07:00–21:59 (only Delegacia is 24h!)
+    this.isBankOpen = h >= 8 && h < 21;
+    this.isMarketOpen = h >= 7 && h < 22;
+
+    for (const mat of this.atmScreenMats) {
+      mat.emissiveColor = this.isBankOpen ? new Color3(0.65, 0.65, 0.65) : new Color3(0.18, 0.04, 0.04);
+      mat.diffuseColor = this.isBankOpen ? new Color3(1, 1, 1) : new Color3(0.45, 0.25, 0.25);
+    }
+    for (const l of this.lights) {
+      l.intensity = this.isBankOpen ? 0.85 : 0.12;
+    }
+    for (const n of this.bankNpcNodes) {
+      n.setEnabled(this.isBankOpen);
+    }
+    for (const n of this.marketNpcNodes) {
+      n.setEnabled(this.isMarketOpen);
+    }
+  }
+
+  public getCurrentHour(): number {
+    return this.currentHour;
+  }
+
   public findNearestInteractive(px: number, py: number, pz: number): CommerceAnchor | null {
     let best: CommerceAnchor | null = null;
     let bestDist = Infinity;
@@ -602,6 +642,28 @@ export class CityCommerce3D {
         bestDist = d;
         best = a;
       }
+    }
+    if (!best) return null;
+    if (best.kind === 'bank_atm' && !this.isBankOpen) {
+      return {
+        ...best,
+        closed: true,
+        label: `${best.label} (Fechado)`,
+        sublabel: 'Funcionamento: 08h às 21h',
+        closedMessage: 'Banco e caixas fechados à noite (abre às 08h). Somente a Delegacia fica 24h.',
+      };
+    }
+    if (
+      (best.kind === 'market_product' || best.kind === 'market_cart' || best.kind === 'market_checkout') &&
+      !this.isMarketOpen
+    ) {
+      return {
+        ...best,
+        closed: true,
+        label: 'Supermercado Horizonte (Fechado)',
+        sublabel: 'Funcionamento: 07h às 22h',
+        closedMessage: 'Supermercado fechado agora (abre às 07h).',
+      };
     }
     return best;
   }

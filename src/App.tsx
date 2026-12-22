@@ -184,7 +184,7 @@ import {
 } from './game/graphicsSettings';
 import type { NearbyVehicleInfo, VehicleHudInfo } from './game/vehicles3D';
 import { NpcInteractPanel } from './components/NpcInteractPanel';
-import type { NearbyNpcInfo } from './game/npcCity3D';
+import type { NearbyCitizenOption, NearbyNpcInfo, PoliceCallSnapshot } from './game/npcCity3D';
 import type { NpcDialogSnapshot } from './game/npcCatalog';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -411,6 +411,14 @@ export default function App() {
   const [vehicleHud, setVehicleHud] = useState<VehicleHudInfo | null>(null);
   const [nearbyVehicle, setNearbyVehicle] = useState<NearbyVehicleInfo | null>(null);
   const [nearbyNpc, setNearbyNpc] = useState<NearbyNpcInfo | null>(null);
+  const [policeCallStatus, setPoliceCallStatus] = useState<PoliceCallSnapshot>({
+    status: 'idle',
+    reason: '',
+    unitNumber: '',
+    distance: 0,
+    message: 'Central 190 pronta para atendimento.',
+  });
+  const [nearbyCitizens, setNearbyCitizens] = useState<NearbyCitizenOption[]>([]);
   const [npcDialog, setNpcDialog] = useState<NpcDialogSnapshot | null>(null);
   const [tvRemote, setTvRemote] = useState<TvRemoteInfo | null>(null);
   const [screenYt, setScreenYt] = useState<ScreenYouTubeInfo | null>(null);
@@ -811,6 +819,11 @@ export default function App() {
   const handleCommerceInteract = useCallback(
     (anchor: CommerceAnchor | null) => {
       if (!anchor) return;
+      if (anchor.closed) {
+        showActionToast(anchor.closedMessage || 'Este local está fechado agora.');
+        soundManager.playRemoteBack();
+        return;
+      }
       if (anchor.kind === 'bank_atm') {
         if (document.pointerLockElement) document.exitPointerLock?.();
         engineRef.current?.setModalOpen(true);
@@ -1341,6 +1354,9 @@ export default function App() {
       },
       onNpcDialogChange: (dialog) => {
         setNpcDialog(dialog);
+      },
+      onPoliceCallChange: (status) => {
+        setPoliceCallStatus(status);
       },
       });
       setWebglUnavailable(false);
@@ -2821,6 +2837,7 @@ export default function App() {
                   setToolsMenuOpen(false);
                   setPhoneInitialApp(null);
                   setPhoneInitialBankTab(undefined);
+                  setNearbyCitizens(engineRef.current?.getNearbyCitizens() ?? []);
                   setPhoneOpen((v) => !v);
                 }}
                 aria-label={phoneOpen ? 'Fechar iPhone' : 'Abrir iPhone'}
@@ -3180,6 +3197,15 @@ export default function App() {
               onSendWhatsApp={handleSendWhatsApp}
               onStartDirectCall={(pid, name) => void handleStartDirectCall(pid, name)}
               onConsumePantryItem={handleConsumePantryItem}
+              policeCallStatus={policeCallStatus}
+              nearbyCitizens={nearbyCitizens}
+              onRefreshCitizens={() => {
+                setNearbyCitizens(engineRef.current?.getNearbyCitizens() ?? []);
+              }}
+              onDispatchPolice190={(opts) => {
+                const snap = engineRef.current?.dispatchPolice190(opts);
+                if (snap) setPoliceCallStatus(snap);
+              }}
             />
           )}
 
@@ -4570,6 +4596,8 @@ export default function App() {
           dialog={npcDialog}
           onAction={(npcId, actionId) => engineRef.current?.performNpcAction(npcId, actionId)}
           onReply={(npcId, replyId) => engineRef.current?.sendNpcReply(npcId, replyId)}
+          onPoliceExplain={(text) => engineRef.current?.submitPoliceReportExplanation(text)}
+          onPoliceAccuse={(suspectNpcId) => engineRef.current?.accuseNpcToPolice(suspectNpcId)}
           onClose={() => engineRef.current?.closeNpcDialog()}
         />
       )}

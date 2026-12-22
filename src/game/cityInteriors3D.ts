@@ -28,6 +28,20 @@ export class CityInteriors3D {
   private waterMat: StandardMaterial | null = null;
   private barberPole: Mesh | null = null;
   private commerce: CityCommerce3D;
+  private nightShutters: Array<{
+    mesh: Mesh;
+    sign: Mesh;
+    openFrom: number;
+    openUntil: number;
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
+    closed: boolean;
+  }> = [];
+  private currentHour = 10;
   private animTime = 0;
   private disposed = false;
 
@@ -49,9 +63,11 @@ export class CityInteriors3D {
     this.buildPlazaStallsAndField(mats, baseY);
     this.buildGatedCondos(mats, baseY);
     this.buildPoliceStation(mats, baseY);
+    this.buildNightShutters(baseY);
     this.buildHouseExteriorDecor(mats, baseY);
     this.commerce = new CityCommerce3D(this.scene, this.root, baseY);
     this.optimizeStaticHierarchy();
+    this.setGameHour(10);
   }
 
   private optimizeStaticHierarchy(): void {
@@ -92,6 +108,135 @@ export class CityInteriors3D {
 
   public findNearestInteractive(px: number, py: number, pz: number): CommerceAnchor | null {
     return this.commerce.findNearestInteractive(px, py, pz);
+  }
+
+  public setGameHour(hour: number): void {
+    const h = ((Math.floor(hour) % 24) + 24) % 24;
+    this.currentHour = h;
+    this.commerce.setGameHour(h);
+    for (const s of this.nightShutters) {
+      const open =
+        s.openFrom < s.openUntil
+          ? h >= s.openFrom && h < s.openUntil
+          : h >= s.openFrom || h < s.openUntil;
+      s.closed = !open;
+      s.mesh.setEnabled(s.closed);
+      s.sign.setEnabled(s.closed);
+    }
+  }
+
+  public getClosedShutterColliders(): Array<{
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
+  }> {
+    const out: Array<{ minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }> = [];
+    for (const s of this.nightShutters) {
+      if (s.closed) {
+        out.push({
+          minX: s.minX,
+          minY: s.minY,
+          minZ: s.minZ,
+          maxX: s.maxX,
+          maxY: s.maxY,
+          maxZ: s.maxZ,
+        });
+      }
+    }
+    return out;
+  }
+
+  private buildNightShutters(baseY: number): void {
+    // Corrugated steel roll-up shutter texture (classic Brazilian "porta de aço")
+    const shutterTex = this.makeTex('shutter-steel-tex', 128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 8) {
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(0, y, w, 3);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(0, y + 6, w, 2);
+      }
+    });
+    const shutterMat = new StandardMaterial('shutter-steel-mat', this.scene);
+    shutterMat.diffuseTexture = shutterTex;
+    shutterMat.specularColor = new Color3(0.25, 0.25, 0.28);
+
+    const closedSignMat = this.makeSignMat(
+      'store-closed-sign',
+      '#7f1d1d',
+      '#facc15',
+      'FECHADO',
+      'ABRE CEDO • SÓ DP 24H',
+      '#ffffff',
+      '#fef08a',
+      0.42
+    );
+
+    const addShutter = (
+      id: string,
+      cx: number,
+      cz: number,
+      w: number,
+      h: number,
+      d: number,
+      openFrom: number,
+      openUntil: number,
+      signNormalX: number,
+      signNormalZ: number
+    ) => {
+      const m = MeshBuilder.CreateBox(`shutter-${id}`, { width: w, height: h, depth: d }, this.scene);
+      m.position.set(cx, baseY + h * 0.5, cz);
+      m.material = shutterMat;
+      m.isPickable = false;
+      m.parent = this.root;
+      m.setEnabled(false);
+
+      const sign = MeshBuilder.CreatePlane(`shutter-sign-${id}`, { width: Math.min(2.6, Math.max(w, d) * 0.72), height: 0.75 }, this.scene);
+      sign.position.set(
+        cx + signNormalX * (w * 0.5 + 0.08),
+        baseY + h * 0.62,
+        cz + signNormalZ * (d * 0.5 + 0.08)
+      );
+      if (signNormalX !== 0) sign.rotation.y = signNormalX > 0 ? -Math.PI / 2 : Math.PI / 2;
+      else if (signNormalZ > 0) sign.rotation.y = Math.PI;
+      sign.material = closedSignMat;
+      sign.isPickable = false;
+      sign.parent = this.root;
+      sign.setEnabled(false);
+
+      this.nightShutters.push({
+        mesh: m,
+        sign,
+        openFrom,
+        openUntil,
+        minX: cx - w * 0.5,
+        minY: baseY,
+        minZ: cz - d * 0.5,
+        maxX: cx + w * 0.5,
+        maxY: baseY + h,
+        maxZ: cz + d * 0.5,
+        closed: false,
+      });
+    };
+
+    // Supermercado Horizonte (open 07h–22h)
+    addShutter('mercado', 55.8, -0.5, 0.25, 3.2, 6.2, 7, 22, -1, 0);
+    // RealBank Mini-Agência (open 08h–21h)
+    addShutter('realbank', 50.65, -13.2, 0.2, 2.95, 4.4, 8, 21, -1, 0);
+    // Pizzaria (open 11h–23h)
+    addShutter('pizzaria', 55.6, 32.0, 0.25, 3.0, 5.2, 11, 23, -1, 0);
+    // Barbearia / Salão / Farmácia / Açaí / Materiais along Rua das Acácias / Av.
+    addShutter('farmacia', 32.4, -8.5, 0.22, 3.0, 4.2, 7, 22, 1, 0);
+    addShutter('salao', 32.4, 1.0, 0.22, 3.0, 4.2, 9, 20, 1, 0);
+    addShutter('barbearia', 32.4, 10.0, 0.22, 3.0, 4.2, 9, 21, 1, 0);
+    addShutter('acai', 32.4, 27.5, 0.22, 3.0, 4.2, 11, 22, 1, 0);
+    addShutter('materiais', 32.4, 37.0, 0.22, 3.0, 4.2, 8, 19, 1, 0);
+    // Oficina Mecânica (open 08h–19h)
+    addShutter('oficina', 16.5, 62.6, 6.6, 3.2, 0.25, 8, 19, 0, -1);
   }
 
   private makeTex(
@@ -1348,6 +1493,28 @@ export class CityInteriors3D {
     m: ReturnType<CityInteriors3D['createSharedMaterials']>,
     baseY: number
   ): void {
+    // 0. Spotless porcelain tile floor inside Delegacia + textured concrete floor inside holding cell (xadrez)!
+    this.floorOverlay(
+      'dp-floor',
+      6.15,
+      14.85,
+      -11.85,
+      5.85,
+      baseY,
+      this.makeTileFloorMat('dp', '#f8fafc', '#e2e8f0', '#cbd5e1', 8, 5, 8)
+    );
+    this.floorOverlay(
+      'dp-cell-floor',
+      11.05,
+      14.85,
+      -11.85,
+      -6.05,
+      baseY + 0.008,
+      this.makeTileFloorMat('dp-cell', '#64748b', '#475569', '#334155', 4, 3, 3)
+    );
+    // Subtle dark rubber entrance welcome mat flush at doorway
+    this.box('dp-mat', 1.4, 0.025, 3.6, 6.95, baseY + 0.032, -2.5, m.darkMetal);
+
     // 1. Main West rooftop sign facing Rua das Acácias (right across from player's house!)
     const mainSignMat = this.makeSignMat(
       'dp-main-sign',

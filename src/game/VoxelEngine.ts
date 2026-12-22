@@ -113,7 +113,12 @@ import {
   VehicleSeatIndex,
 } from './vehicles3D';
 import type { LocalPlayerMotion, RemotePlayerState } from './multiplayerTypes';
-import { NearbyNpcInfo, NpcCity3D } from './npcCity3D';
+import {
+  NearbyCitizenOption,
+  NearbyNpcInfo,
+  NpcCity3D,
+  PoliceCallSnapshot,
+} from './npcCity3D';
 import type { NpcActionId, NpcDialogSnapshot } from './npcCatalog';
 
 export type TimeOfDay = 'day' | 'sunset' | 'night';
@@ -186,6 +191,7 @@ export interface EngineCallbacks {
   onNearbyCommerceChange?: (anchor: CommerceAnchor | null) => void;
   onNearbyNpcChange?: (npc: NearbyNpcInfo | null) => void;
   onNpcDialogChange?: (dialog: NpcDialogSnapshot | null) => void;
+  onPoliceCallChange?: (status: PoliceCallSnapshot) => void;
   onLoadProgress?: (progress: number, label: string) => void;
 }
 
@@ -902,7 +908,8 @@ export class VoxelEngine {
     this.callbacks.onLoadProgress?.(0.52, 'Montando lojas e delegacia...');
     this.scene.blockMaterialDirtyMechanism = true;
     try {
-      this.cityInteriors3D = new CityInteriors3D(this.scene);
+    this.cityInteriors3D = new CityInteriors3D(this.scene);
+      this.cityInteriors3D.setGameHour(Math.floor(this.gameHourFloat));
     } finally {
       this.scene.blockMaterialDirtyMechanism = false;
     }
@@ -950,6 +957,17 @@ export class VoxelEngine {
     });
     this.npcCity3D.setTimeOfDay(this.timeOfDay === 'night', this.timeOfDay === 'sunset');
     this.npcCity3D.setGameHour(Math.floor(this.gameHourFloat));
+    this.npcCity3D.setEventCallbacks({
+      onToast: (msg) => this.callbacks.onToast?.(msg),
+      onPoliceCallChange: (snap) => this.callbacks.onPoliceCallChange?.(snap),
+      onForceDialogOpen: (snap) => {
+        this.activeNpcDialogId = snap.npcId;
+        if (document.pointerLockElement === this.canvas) {
+          document.exitPointerLock();
+        }
+        this.callbacks.onNpcDialogChange?.(snap);
+      },
+    });
 
     await yieldFrame();
     if (this.disposed) return;
@@ -1437,6 +1455,8 @@ export class VoxelEngine {
     this.powerGrid3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.vehicles3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.npcCity3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
+    this.cityInteriors3D?.setGameHour(Math.floor(this.gameHourFloat));
+    this.npcCity3D?.setGameHour(Math.floor(this.gameHourFloat));
     this.syncLampLights(false);
   }
 
@@ -5746,6 +5766,21 @@ export class VoxelEngine {
       if (c.maxY > highestMaxY) highestMaxY = c.maxY;
       if (c.minY < lowestMinY) lowestMinY = c.minY;
     }
+    const closedShutters = this.cityInteriors3D?.getClosedShutterColliders() ?? [];
+    for (const c of closedShutters) {
+      if (
+        pMinX < c.maxX &&
+        pMaxX > c.minX &&
+        pMinY < c.maxY &&
+        pMaxY > c.minY &&
+        pMinZ < c.maxZ &&
+        pMaxZ > c.minZ
+      ) {
+        hitAny = true;
+        if (c.maxY > highestMaxY) highestMaxY = c.maxY;
+        if (c.minY < lowestMinY) lowestMinY = c.minY;
+      }
+    }
 
     return hitAny ? { maxY: highestMaxY, minY: lowestMinY } : null;
   }
@@ -6349,6 +6384,7 @@ export class VoxelEngine {
     this.updatePcScreenProjection();
     this.grassMat.setVector3('cameraPos', this.camera.position);
 
+    this.powerGrid3D?.update(dt, this.pos);
     this.cityInteriors3D?.update(dt);
     this.npcCity3D?.update(
       dt,
@@ -6423,7 +6459,51 @@ export class VoxelEngine {
     } else {
       this.gameHourFloat = exact;
     }
+    this.cityInteriors3D?.setGameHour(hour);
     this.npcCity3D?.setGameHour(hour);
+  }
+
+  public getNearbyCitizens(): NearbyCitizenOption[] {
+    return this.npcCity3D?.getNearbyCitizens(this.pos.x, this.pos.z) ?? [];
+  }
+
+  public getPoliceCallSnapshot(): PoliceCallSnapshot {
+    return (
+      this.npcCity3D?.getPoliceCallSnapshot() ?? {
+        status: 'idle',
+        reason: '',
+        unitNumber: '',
+        distance: 0,
+        message: 'Central 190 pronta.',
+      }
+    );
+  }
+
+  public dispatchPolice190(opts: {
+    reason: string;
+    customText: string;
+    suspectNpcId?: string | null;
+  }): PoliceCallSnapshot | null {
+    if (!this.npcCity3D) return null;
+    return this.npcCity3D.dispatchPolice190({
+      playerX: this.pos.x,
+      playerZ: this.pos.z,
+      reason: opts.reason,
+      customText: opts.customText,
+      suspectNpcId: opts.suspectNpcId,
+    });
+  }
+
+  public submitPoliceReportExplanation(text: string): void {
+    if (!this.npcCity3D) return;
+    const snap = this.npcCity3D.submitPoliceReportExplanation(text);
+    if (snap) this.callbacks.onNpcDialogChange?.(snap);
+  }
+
+  public accuseNpcToPolice(suspectNpcId: string): void {
+    if (!this.npcCity3D) return;
+    const snap = this.npcCity3D.accuseNpcToPolice(suspectNpcId);
+    if (snap) this.callbacks.onNpcDialogChange?.(snap);
   }
 
   public interactNearestNpc(): boolean {

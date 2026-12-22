@@ -10,6 +10,7 @@ import {
   NotebookPen,
   Play,
   Settings,
+  ShieldAlert,
   ShoppingBag,
   Signal,
   Wifi,
@@ -40,6 +41,8 @@ import { IphoneShortsApp } from './iphone/IphoneShortsApp';
 import { IphoneWalletPantryApp } from './iphone/IphoneWalletPantryApp';
 import { IphoneWhatsAppApp } from './iphone/IphoneWhatsAppApp';
 import { IphoneYouTubeApp } from './iphone/IphoneYouTubeApp';
+import { IphonePolice190App } from './iphone/IphonePolice190App';
+import type { NearbyCitizenOption, PoliceCallSnapshot } from '../game/npcCity3D';
 
 export type PhoneAppId =
   | null
@@ -53,6 +56,7 @@ export type PhoneAppId =
   | 'notes'
   | 'calculator'
   | 'clock'
+  | 'police190'
   | 'settings';
 
 type BootStage = 'boot' | 'lock' | 'home';
@@ -114,6 +118,10 @@ interface IphoneOverlayProps {
   onSendWhatsApp: (msg: { roomId: string; text: string; msgType?: WhatsAppMsg['msgType']; metaLabel?: string }) => void;
   onStartDirectCall?: (playerId: string, name: string) => void;
   onConsumePantryItem: (productId: string) => void;
+  policeCallStatus?: PoliceCallSnapshot;
+  nearbyCitizens?: NearbyCitizenOption[];
+  onRefreshCitizens?: () => void;
+  onDispatchPolice190?: (opts: { reason: string; customText: string; suspectNpcId?: string | null }) => void;
 }
 
 export function IphoneOverlay({
@@ -137,6 +145,10 @@ export function IphoneOverlay({
   onSendWhatsApp,
   onStartDirectCall,
   onConsumePantryItem,
+  policeCallStatus,
+  nearbyCitizens = [],
+  onRefreshCitizens,
+  onDispatchPolice190,
 }: IphoneOverlayProps) {
   const [prefs, setPrefs] = useState<PhonePrefs>(() => loadPhonePrefs());
   const [stage, setStage] = useState<BootStage>(initialApp ? 'home' : 'boot');
@@ -294,6 +306,16 @@ export function IphoneOverlay({
       label: 'Relógio',
       bg: 'bg-black',
       renderIcon: () => <Clock className="w-6 h-6 text-white" />,
+    },
+    {
+      id: 'police190',
+      label: '190 PM',
+      bg: 'bg-gradient-to-br from-[#dc2626] via-[#7f1d1d] to-[#1e3a8a]',
+      badge:
+        policeCallStatus && policeCallStatus.status !== 'idle' && policeCallStatus.status !== 'jailed'
+          ? 1
+          : undefined,
+      renderIcon: () => <ShieldAlert className="w-6 h-6 text-white" />,
     },
     {
       id: 'settings',
@@ -591,6 +613,22 @@ export function IphoneOverlay({
                       )}
                       {activeApp === 'calculator' && <IphoneCalculatorApp />}
                       {activeApp === 'clock' && <IphoneClockApp />}
+                      {activeApp === 'police190' && (
+                        <IphonePolice190App
+                          callStatus={
+                            policeCallStatus ?? {
+                              status: 'idle',
+                              reason: '',
+                              unitNumber: '',
+                              distance: 0,
+                              message: 'Central 190 pronta.',
+                            }
+                          }
+                          nearbyCitizens={nearbyCitizens}
+                          onRefreshCitizens={() => onRefreshCitizens?.()}
+                          onDispatch={(opts) => onDispatchPolice190?.(opts)}
+                        />
+                      )}
                       {activeApp === 'settings' && (
                         <IphoneSettingsApp
                           dark={prefs.dark}

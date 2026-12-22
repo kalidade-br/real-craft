@@ -48,7 +48,10 @@ export type NpcReactionType =
   | 'flee'
   | 'pose'
   | 'think'
-  | 'follow';
+  | 'follow'
+  | 'hands_up'
+  | 'search'
+  | 'aim';
 
 export interface NpcReplyOption {
   id: string;
@@ -547,6 +550,8 @@ export interface NpcDialogSnapshot {
   actionOptions: NpcActionOption[];
   replyOptions: NpcReplyOption[];
   lastReaction: NpcReactionType;
+  isPoliceReportDialog?: boolean;
+  nearbySuspects?: Array<{ id: string; name: string; dist: number; personalityLabel: string }>;
 }
 
 function pick<T>(arr: T[]): T {
@@ -646,8 +651,15 @@ export function generateNpcProfile(
 }
 
 export function getNpcGreeting(profile: NpcProfile, hour: number): string {
+  const h = ((Math.floor(hour) % 24) + 24) % 24;
+  if (profile.ageGroup === 'police') {
+    if (h >= 5 && h < 12) return pick(['Opa, bom dia.', 'Bom dia, cidadão.', 'Tudo tranquilo por aí?']);
+    if (h >= 12 && h < 18) return pick(['Boa tarde.', 'Opa, boa tarde.', 'Ronda tranquila hoje.']);
+    if (h >= 18 && h < 22) return pick(['Opa, boa noite.', 'Boa noite, cidadão.', 'Tranquilo por aqui?']);
+    return pick(['Boa noite. Madrugada calma.', 'Opa, boa noite.', 'Atenção nessa hora na rua.']);
+  }
   const meta = NPC_PERSONALITIES[profile.personality];
-  const isNight = hour >= 20 || hour < 6;
+  const isNight = h >= 19 || h < 6;
   return pick(isNight && meta.greetingsNight.length > 0 ? meta.greetingsNight : meta.greetingsDay);
 }
 

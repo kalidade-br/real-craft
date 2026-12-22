@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Briefcase,
   MessageCircle,
+  Send,
   Shield,
   Sparkles,
   UserRound,
+  UserX,
   Wallet,
   X,
 } from 'lucide-react';
@@ -19,6 +21,8 @@ interface NpcInteractPanelProps {
   dialog: NpcDialogSnapshot;
   onAction: (npcId: string, actionId: NpcActionId) => void;
   onReply: (npcId: string, replyId: string) => void;
+  onPoliceExplain?: (text: string) => void;
+  onPoliceAccuse?: (suspectNpcId: string) => void;
   onClose: () => void;
 }
 
@@ -54,8 +58,11 @@ export const NpcInteractPanel: React.FC<NpcInteractPanelProps> = ({
   dialog,
   onAction,
   onReply,
+  onPoliceExplain,
+  onPoliceAccuse,
   onClose,
 }) => {
+  const [reportText, setReportText] = useState('');
   const { profile } = dialog;
   const moodColor =
     profile.mood >= 70
@@ -189,6 +196,67 @@ export const NpcInteractPanel: React.FC<NpcInteractPanelProps> = ({
             ))}
           </div>
         </div>
+
+        {/* 190 Police Report Explanation & Direct Citizen Accusation */}
+        {dialog.isPoliceReportDialog && (
+          <div className="space-y-2 rounded-lg border border-red-400/45 bg-red-950/35 p-2">
+            <div className="text-[10px] font-extrabold uppercase tracking-wider text-red-200">
+              Explicar Denúncia (190)
+            </div>
+            <div className="flex gap-1">
+              <input
+                type="text"
+                value={reportText}
+                onChange={(e) => setReportText(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter' && reportText.trim()) {
+                    onPoliceExplain?.(reportText.trim());
+                    setReportText('');
+                  }
+                }}
+                placeholder="Diga o que aconteceu..."
+                className="flex-1 min-w-0 rounded-md border border-white/15 bg-slate-950/90 px-2 py-1 text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-red-400"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!reportText.trim()) return;
+                  onPoliceExplain?.(reportText.trim());
+                  setReportText('');
+                }}
+                className="rounded-md bg-red-600 hover:bg-red-500 px-2 py-1 text-white cursor-pointer"
+                aria-label="Enviar explicação"
+              >
+                <Send className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {dialog.nearbySuspects && dialog.nearbySuspects.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[9px] font-bold uppercase tracking-wider text-amber-200">
+                  Acusar alguém para prender:
+                </div>
+                <div className="max-h-24 overflow-y-auto space-y-1">
+                  {dialog.nearbySuspects.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onPoliceAccuse?.(s.id)}
+                      className="w-full rounded-md border border-rose-400/50 bg-rose-950/60 hover:bg-rose-800/70 px-2 py-1 flex items-center justify-between text-[10px] font-bold text-rose-100 cursor-pointer"
+                    >
+                      <span className="truncate">
+                        {s.name} ({s.dist}m)
+                      </span>
+                      <span className="flex items-center gap-0.5 text-[9px] text-amber-200 shrink-0 ml-1">
+                        <UserX className="w-3 h-3" /> Prender
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Ready-made replies */}
         <div>

@@ -1468,9 +1468,18 @@ function buildTownBlueprint(): TownBlueprint {
   // 4. TODAS AS DEMAIS QUADRAS RESIDENCIAIS (Casas 100% únicas, coloridas e c/ jardins!)
   // =========================================================================
   // --- DELEGACIA DE POLÍCIA • 7º BPM — NOVA SERRA (x: -1..16, z: -13..13, frente p/ Rua das Acácias!) ---
-  fillFloorCarpet(-1, -13, 16, 13, BlockId.ASPHALT);
+  fill(-1, 5, -13, 16, 5, 13, BlockId.STONE);
+  for (let x = -1; x <= 16; x++) {
+    for (let z = -13; z <= 13; z++) {
+      // Skip the building footprint so asphalt carpet never buries the interior floor!
+      if (x >= 6 && x <= 15 && z >= -12 && z <= 6) continue;
+      set(x, 6, z, BlockId.ASPHALT);
+    }
+  }
   fill(6, 5, -12, 15, 5, 6, BlockId.WHITE_CERAMIC);
   clearBox(6, 6, -12, 15, 10, 6);
+  // Crisp white ceramic entrance threshold step at the front doorway (x:6, z:-4..-1)
+  fill(6, 5, -4, 6, 5, -1, BlockId.WHITE_CERAMIC);
   // Crisp white plastered walls w/ dark-charcoal base & bold red PM stripe (matches white pickup livery!)
   for (let x = 6; x <= 15; x++) {
     for (let z = -12; z <= 6; z++) {
