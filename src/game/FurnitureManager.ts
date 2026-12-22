@@ -496,8 +496,8 @@ export class FurnitureManager {
       let processedIdx = 0;
       for (const def of FURNITURE_CATALOG) {
         processedIdx++;
-        if (processedIdx % 3 === 0) {
-          onProgress?.(processedIdx / totalItems);
+        if (processedIdx % 2 === 0) {
+          onProgress?.((processedIdx / totalItems) * 0.72);
           await new Promise<void>((r) => setTimeout(r, 0));
           if (this.disposed) return;
         }
@@ -1132,8 +1132,12 @@ export class FurnitureManager {
       }
 
       this.loaded = true;
+      onProgress?.(0.75);
+      await this.spawnAllSavedAndDefaultsAsync((spRatio) => {
+        onProgress?.(0.75 + spRatio * 0.25);
+      });
+      if (this.disposed) return;
       onProgress?.(1);
-      this.spawnAllSavedAndDefaults();
       this.onReadyCallback?.({ ...previews });
       this.pendingPreviews = previews;
 
@@ -1146,6 +1150,39 @@ export class FurnitureManager {
     if (this.previewCaptureStarted || !this.pendingPreviews || this.disposed) return;
     this.previewCaptureStarted = true;
     void this.captureReal3DPreviewsAsync(this.pendingPreviews);
+  }
+
+  private async spawnAllSavedAndDefaultsAsync(onProgress?: (ratio: number) => void): Promise<void> {
+    this.clearAllInstances();
+    const defaults = getDefaultTownFurniture();
+    const toSpawn: PlacedFurniture[] = [];
+    for (const item of defaults) {
+      if (this.removedDefaults.has(item.uid)) continue;
+      const override = this.userPlaced.find((p) => p.uid === item.uid);
+      if (override) continue;
+      toSpawn.push(item);
+    }
+    for (const item of this.userPlaced) {
+      toSpawn.push(item);
+    }
+    const total = Math.max(1, toSpawn.length);
+    const prevDirty = this.scene.blockMaterialDirtyMechanism;
+    this.scene.blockMaterialDirtyMechanism = true;
+    try {
+      for (let i = 0; i < toSpawn.length; i++) {
+        if (this.disposed) return;
+        this.spawnInstance(toSpawn[i]);
+        if ((i + 1) % 5 === 0) {
+          onProgress?.((i + 1) / total);
+          this.scene.blockMaterialDirtyMechanism = prevDirty;
+          await new Promise<void>((r) => setTimeout(r, 0));
+          if (this.disposed) return;
+          this.scene.blockMaterialDirtyMechanism = true;
+        }
+      }
+    } finally {
+      this.scene.blockMaterialDirtyMechanism = prevDirty;
+    }
   }
 
   private spawnAllSavedAndDefaults(): void {

@@ -331,10 +331,10 @@ export class VoxelEngine {
   private furnitureManager: FurnitureManager;
   private venezianaManager: VenezianaWindowManager;
   private remotePlayersManager: RemotePlayersManager;
-  private powerGrid3D: PowerGrid3D;
-  private cityInteriors3D: CityInteriors3D;
-  private vehicles3D: Vehicles3D;
-  private npcCity3D: NpcCity3D;
+  private powerGrid3D: PowerGrid3D | null = null;
+  private cityInteriors3D: CityInteriors3D | null = null;
+  private vehicles3D: Vehicles3D | null = null;
+  private npcCity3D: NpcCity3D | null = null;
   private npcNearbyThrottle = 0;
   private lastNearbyNpcKey = '';
   private activeNpcDialogId: string | null = null;
@@ -484,6 +484,9 @@ export class VoxelEngine {
     this.engine = VoxelEngine.createResilientEngine(canvas);
 
     this.scene = new Scene(this.engine);
+    this.scene.skipPointerMovePicking = true;
+    this.scene.constantlyUpdateMeshUnderPointer = false;
+    this.scene.blockMaterialDirtyMechanism = true;
     this.scene.ambientColor = new Color3(0.20, 0.23, 0.28);
     this.scene.fogMode = Scene.FOGMODE_LINEAR;
     this.scene.fogStart = 88;
@@ -506,19 +509,19 @@ export class VoxelEngine {
     this.dirLight.position = new Vector3(0, 62, 0);
     this.dirLight.autoUpdateExtends = false;
     this.dirLight.shadowOrthoScale = 0;
-    this.dirLight.orthoLeft = -34;
-    this.dirLight.orthoRight = 34;
-    this.dirLight.orthoTop = 34;
-    this.dirLight.orthoBottom = -34;
+    this.dirLight.orthoLeft = -28;
+    this.dirLight.orthoRight = 28;
+    this.dirLight.orthoTop = 28;
+    this.dirLight.orthoBottom = -28;
     this.dirLight.shadowMinZ = 2;
-    this.dirLight.shadowMaxZ = 148;
+    this.dirLight.shadowMaxZ = 140;
 
-    // Lightweight smart-cached sun/moon shadow map (renders ONLY when sun/player shifts or blocks change!)
+    // Fast smart-cached sun/moon shadow map (no heavy multi-tap PCF compile stalls!)
     this.sunShadowGen = new ShadowGenerator(this.isMobileGpu ? 512 : 1024, this.dirLight);
-    this.sunShadowGen.usePercentageCloserFiltering = !this.isMobileGpu;
-    this.sunShadowGen.filteringQuality = ShadowGenerator.QUALITY_LOW;
-    this.sunShadowGen.bias = 0.003;
-    this.sunShadowGen.normalBias = 0.04;
+    this.sunShadowGen.usePercentageCloserFiltering = false;
+    this.sunShadowGen.usePoissonSampling = false;
+    this.sunShadowGen.bias = 0.004;
+    this.sunShadowGen.normalBias = 0.045;
     this.sunShadowGen.darkness = 0.34;
     const initSunSm = this.sunShadowGen.getShadowMap();
     if (initSunSm) {
@@ -535,7 +538,7 @@ export class VoxelEngine {
     this.opaqueMat.specularColor = new Color3(0.05, 0.05, 0.055);
     this.opaqueMat.specularPower = 48;
     this.opaqueMat.emissiveColor = new Color3(0.05, 0.05, 0.055);
-    const maxLights = this.isMobileGpu ? 7 : 10;
+    const maxLights = this.isMobileGpu ? 5 : 6;
     this.opaqueMat.ambientColor = new Color3(0.42, 0.44, 0.48);
     this.opaqueMat.maxSimultaneousLights = maxLights;
     this.opaqueMat.backFaceCulling = true;
@@ -795,62 +798,17 @@ export class VoxelEngine {
     this.furnitureManager.setWorldColliderQuery((bx, by, bz) =>
       this.world.getBlockColliders(bx, by, bz)
     );
-    this.callbacks.onLoadProgress?.(0.72, 'Carregando móveis aos poucos...');
-    void this.furnitureManager
-      .loadAsync((ratio) => {
-        const pct = 0.72 + ratio * 0.25;
-        this.callbacks.onLoadProgress?.(
-          Math.min(0.97, pct),
-          ratio < 1 ? 'Carregando móveis...' : 'Finalizando mundo...'
-        );
-      })
-      .then(() => {
-        if (!this.disposed) {
-          this.callbacks.onLoadProgress?.(1, 'Pronto!');
-        }
-      });
+    this.callbacks.onLoadProgress?.(0.38, 'Montando bairro...');
     this.venezianaManager = new VenezianaWindowManager(this.scene);
     this.venezianaManager.sync(this.world.getVenezianaWindowStates());
     this.remotePlayersManager = new RemotePlayersManager(this.scene);
-    this.powerGrid3D = new PowerGrid3D(this.scene);
-    this.cityInteriors3D = new CityInteriors3D(this.scene);
-    this.vehicles3D = new Vehicles3D(this.scene);
-    this.vehicles3D.setWorldColliderQuery((bx, by, bz) =>
-      this.world.getBlockColliders(bx, by, bz)
-    );
-    this.vehicles3D.setBoxColliderQuery((minX, minY, minZ, maxX, maxY, maxZ) =>
-      this.furnitureManager.getCollidersInBox(minX, minY, minZ, maxX, maxY, maxZ)
-    );
-    this.vehicles3D.setOnImpactCallback((intensity, kind) => {
-      soundManager.playCarBump(intensity, kind);
-    });
-    this.npcCity3D = new NpcCity3D(this.scene);
-    this.npcCity3D.setWorldBlockQuery((bx, by, bz) => {
-      if (!this.world.inYBounds(by)) return 'empty';
-      const id = this.world.getBlock(bx, by, bz);
-      if (id === BlockId.AIR) return 'empty';
-      const def = BLOCKS[id];
-      if (!def) return 'empty';
-      if (def.specialShape === 'window') return 'glass';
-      if (def.specialShape === 'door') {
-        const doorMeta = unpackMeta(this.world.getBlockMeta(bx, by, bz));
-        // Open door lets light pass through; closed door blocks it cleanly
-        return doorMeta.open ? 'empty' : 'opaque';
-      }
-      if (
-        def.transparent ||
-        def.alphaCutout ||
-        def.specialShape === 'iron_bars' ||
-        def.specialShape === 'ceiling_lamp' ||
-        def.specialShape === 'wall_switch'
-      ) {
-        return id === BlockId.GLASS ? 'glass' : 'empty';
-      }
-      return def.solid ? 'opaque' : 'empty';
-    });
 
+    this.scene.blockMaterialDirtyMechanism = false;
     this.applyGraphicsSettings(this.graphicsSettings);
     this.setTimeOfDay('day');
+
+    // Stage heavy 3D city modules & furniture in non-blocking slices so the loading screen stays smooth!
+    void this.bootCitySubsystemsAsync();
 
     // Bind events
     this.onResizeBound = () => this.engine.resize();
@@ -923,6 +881,90 @@ export class VoxelEngine {
       this.update(dt);
       this.scene.render();
     });
+  }
+
+  private async bootCitySubsystemsAsync(): Promise<void> {
+    const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
+
+    await yieldFrame();
+    if (this.disposed) return;
+    this.callbacks.onLoadProgress?.(0.42, 'Montando ruas e postes...');
+    this.scene.blockMaterialDirtyMechanism = true;
+    try {
+      this.powerGrid3D = new PowerGrid3D(this.scene);
+      this.powerGrid3D.setTimeOfDay(this.timeOfDay === 'night', this.timeOfDay === 'sunset');
+    } finally {
+      this.scene.blockMaterialDirtyMechanism = false;
+    }
+
+    await yieldFrame();
+    if (this.disposed) return;
+    this.callbacks.onLoadProgress?.(0.52, 'Montando lojas e delegacia...');
+    this.scene.blockMaterialDirtyMechanism = true;
+    try {
+      this.cityInteriors3D = new CityInteriors3D(this.scene);
+    } finally {
+      this.scene.blockMaterialDirtyMechanism = false;
+    }
+
+    await yieldFrame();
+    if (this.disposed) return;
+    this.callbacks.onLoadProgress?.(0.62, 'Preparando veículos...');
+    this.vehicles3D = new Vehicles3D(this.scene);
+    this.vehicles3D.setWorldColliderQuery((bx, by, bz) =>
+      this.world.getBlockColliders(bx, by, bz)
+    );
+    this.vehicles3D.setBoxColliderQuery((minX, minY, minZ, maxX, maxY, maxZ) =>
+      this.furnitureManager.getCollidersInBox(minX, minY, minZ, maxX, maxY, maxZ)
+    );
+    this.vehicles3D.setOnImpactCallback((intensity, kind) => {
+      soundManager.playCarBump(intensity, kind);
+    });
+    this.vehicles3D.setTimeOfDay(this.timeOfDay === 'night', this.timeOfDay === 'sunset');
+
+    await yieldFrame();
+    if (this.disposed) return;
+    this.callbacks.onLoadProgress?.(0.70, 'Colocando moradores e viaturas...');
+    this.npcCity3D = new NpcCity3D(this.scene);
+    this.npcCity3D.setWorldBlockQuery((bx, by, bz) => {
+      if (!this.world.inYBounds(by)) return 'empty';
+      const id = this.world.getBlock(bx, by, bz);
+      if (id === BlockId.AIR) return 'empty';
+      const def = BLOCKS[id];
+      if (!def) return 'empty';
+      if (def.specialShape === 'window') return 'glass';
+      if (def.specialShape === 'door') {
+        const doorMeta = unpackMeta(this.world.getBlockMeta(bx, by, bz));
+        return doorMeta.open ? 'empty' : 'opaque';
+      }
+      if (
+        def.transparent ||
+        def.alphaCutout ||
+        def.specialShape === 'iron_bars' ||
+        def.specialShape === 'ceiling_lamp' ||
+        def.specialShape === 'wall_switch'
+      ) {
+        return id === BlockId.GLASS ? 'glass' : 'empty';
+      }
+      return def.solid ? 'opaque' : 'empty';
+    });
+    this.npcCity3D.setTimeOfDay(this.timeOfDay === 'night', this.timeOfDay === 'sunset');
+    this.npcCity3D.setGameHour(Math.floor(this.gameHourFloat));
+
+    await yieldFrame();
+    if (this.disposed) return;
+    this.callbacks.onLoadProgress?.(0.74, 'Carregando móveis aos poucos...');
+    await this.furnitureManager.loadAsync((ratio) => {
+      if (this.disposed) return;
+      const pct = 0.74 + ratio * 0.25;
+      this.callbacks.onLoadProgress?.(
+        Math.min(0.99, pct),
+        ratio < 0.75 ? 'Carregando móveis...' : 'Organizando casas...'
+      );
+    });
+    if (this.disposed) return;
+    this.refreshSunShadowMap();
+    this.callbacks.onLoadProgress?.(1, 'Pronto!');
   }
 
   private createPanoramicSkyDome(): { mesh: Mesh; mat: ShaderMaterial } {
@@ -1624,7 +1666,7 @@ export class VoxelEngine {
   private refreshSunShadowMap(): void {
     const sm = this.sunShadowGen?.getShadowMap();
     if (!sm) return;
-    sm.renderList = this.world.getShadowCasterMeshesNear(this.pos.x, this.pos.z, 44);
+    sm.renderList = this.world.getShadowCasterMeshesNear(this.pos.x, this.pos.z, 32);
     sm.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
     sm.resetRefreshCounter();
     this.sunShadowPos.copyFrom(this.pos);
@@ -1771,15 +1813,15 @@ export class VoxelEngine {
       this.syncLampLights(false);
     }
 
-    // Smart zero-lag shadow map refresh (re-bakes ONLY when sun moved, player walked >= 6m, or blocks changed)
+    // Smart zero-lag shadow map refresh (re-bakes ONLY when sun moved, player walked >= 8m, or blocks changed)
     this.sunShadowThrottle += dt;
     const movedDist = Math.hypot(this.pos.x - this.sunShadowPos.x, this.pos.z - this.sunShadowPos.z);
     const hourMoved = Math.abs(this.gameHourFloat - this.lastSunShadowAngle);
     if (
       forceShadowRefresh ||
       this.shadowCastersDirty ||
-      movedDist >= 6.0 ||
-      (hourMoved >= 0.02 && this.sunShadowThrottle >= 0.9)
+      movedDist >= 8.0 ||
+      (hourMoved >= 0.04 && this.sunShadowThrottle >= 1.6)
     ) {
       this.sunShadowThrottle = 0;
       this.refreshSunShadowMap();
@@ -1800,7 +1842,7 @@ export class VoxelEngine {
   public resetWorld(): void {
     this.activeVehicle = null;
     this.lastNearbyVehicleKey = '';
-    this.vehicles3D.resetAll();
+    this.vehicles3D?.resetAll();
     this.callbacks.onVehicleHudChange?.(null);
     this.callbacks.onNearbyVehicleChange?.(null);
     this.clearSeatState();
@@ -1993,8 +2035,8 @@ export class VoxelEngine {
   public clearRemotePlayers(): void {
     this.remotePlayersTarget = [];
     this.remotePlayersManager.clear();
-    this.vehicles3D.clearRemoteSeats(this.vehicleSelfId);
-    if (this.activeVehicle) {
+    this.vehicles3D?.clearRemoteSeats(this.vehicleSelfId);
+    if (this.activeVehicle && this.vehicles3D) {
       this.callbacks.onVehicleHudChange?.(
         this.vehicles3D.getHudInfo(this.activeVehicle.carId, this.activeVehicle.seat)
       );
@@ -2036,12 +2078,13 @@ export class VoxelEngine {
   public setVehicleSelfPlayerId(id: string): void {
     const nextId = id || 'local';
     if (nextId !== this.vehicleSelfId) {
-      this.vehicles3D.rebindOccupantId(this.vehicleSelfId, nextId);
+      this.vehicles3D?.rebindOccupantId(this.vehicleSelfId, nextId);
       this.vehicleSelfId = nextId;
     }
   }
 
   public removePlayerFromVehicles(playerId: string): void {
+    if (!this.vehicles3D) return;
     const affected = this.vehicles3D.removePlayerFromAllCars(playerId);
     if (this.activeVehicle && affected.includes(this.activeVehicle.carId)) {
       this.callbacks.onVehicleHudChange?.(
@@ -2053,6 +2096,7 @@ export class VoxelEngine {
   }
 
   public applyRemoteVehicleState(state: VehicleNetState): void {
+    if (!this.vehicles3D) return;
     this.vehicles3D.applyRemoteState(state, this.vehicleSelfId, this.activeVehicle);
     if (this.activeVehicle && this.activeVehicle.carId === state.id) {
       const hud = this.vehicles3D.getHudInfo(this.activeVehicle.carId, this.activeVehicle.seat);
@@ -2063,7 +2107,7 @@ export class VoxelEngine {
   }
 
   public enterNearestCar(): boolean {
-    if (this.activeVehicle) return false;
+    if (this.activeVehicle || !this.vehicles3D) return false;
     const nearby = this.vehicles3D.findNearestCar(this.pos.x, this.pos.y, this.pos.z);
     if (!nearby || nearby.freeSeat === null) {
       this.callbacks.onToast?.('Nenhum carro com lugar disponível por perto');
@@ -2107,7 +2151,7 @@ export class VoxelEngine {
   }
 
   public cycleCarSeat(): void {
-    if (!this.activeVehicle) return;
+    if (!this.activeVehicle || !this.vehicles3D) return;
     const occupantId = this.vehicleSelfId || 'local';
     const nextSeat = this.vehicles3D.cycleSeat(this.activeVehicle.carId, occupantId);
     if (nextSeat === null || nextSeat === this.activeVehicle.seat) {
@@ -2125,15 +2169,15 @@ export class VoxelEngine {
     if (!this.activeVehicle) return;
     const { carId, seat } = this.activeVehicle;
     const occupantId = this.vehicleSelfId || 'local';
-    this.vehicles3D.forceLeaveCar(carId, seat, occupantId);
+    this.vehicles3D?.forceLeaveCar(carId, seat, occupantId);
     this.activeVehicle = null;
     this.keys.delete('Space');
 
     // Pick a collision-free side next to the car door
-    const exitPos = this.vehicles3D.getCarExitPosition(carId, seat);
+    const exitPos = this.vehicles3D?.getCarExitPosition(carId, seat) ?? null;
     if (exitPos) {
       const altSeat: VehicleSeatIndex = seat === 1 ? 0 : 1;
-      const altPos = this.vehicles3D.getCarExitPosition(carId, altSeat);
+      const altPos = this.vehicles3D?.getCarExitPosition(carId, altSeat) ?? null;
       const trySafe = (p: Vector3): boolean => {
         const bx = Math.floor(p.x);
         const bz = Math.floor(p.z);
@@ -2173,7 +2217,7 @@ export class VoxelEngine {
     this.lastNearbyVehicleKey = '';
     this.vehicleNearbyThrottle = 0.2;
     this.callbacks.onVehicleHudChange?.(null);
-    const net = this.vehicles3D.getVehicleNetState(carId);
+    const net = this.vehicles3D?.getVehicleNetState(carId);
     if (net) this.callbacks.onVehicleStateEmit?.(net);
     soundManager.playSelect();
   }
@@ -2226,7 +2270,7 @@ export class VoxelEngine {
   public importMapBackupSnapshot(worldData: WorldSaveData, furnitureData: FurnitureSaveData): void {
     this.activeVehicle = null;
     this.lastNearbyVehicleKey = '';
-    this.vehicles3D.resetAll();
+    this.vehicles3D?.resetAll();
     this.callbacks.onVehicleHudChange?.(null);
     this.callbacks.onNearbyVehicleChange?.(null);
     this.clearSeatState();
@@ -2302,7 +2346,7 @@ export class VoxelEngine {
     // Trackpad-friendly break / interact-or-place / pick keys
     if (this.pointerLocked || this.controlMode === 'mobile') {
       if (e.code === 'KeyF') {
-        const nearCar = this.vehicles3D.findNearestCar(this.pos.x, this.pos.y, this.pos.z);
+        const nearCar = this.vehicles3D?.findNearestCar(this.pos.x, this.pos.y, this.pos.z) ?? null;
         if (nearCar && nearCar.freeSeat !== null) {
           this.enterNearestCar();
           return;
@@ -2311,7 +2355,7 @@ export class VoxelEngine {
           this.handleContextUseOrPlace(this.lastTarget, e.shiftKey);
         }
       } else if (e.code === 'KeyE') {
-        const nearCar = this.vehicles3D.findNearestCar(this.pos.x, this.pos.y, this.pos.z);
+        const nearCar = this.vehicles3D?.findNearestCar(this.pos.x, this.pos.y, this.pos.z) ?? null;
         const targetingInteractiveFurniture = this.lastTarget.kind === 'furniture';
         const targetingDoor =
           this.lastTarget.kind === 'voxel' &&
@@ -2320,7 +2364,7 @@ export class VoxelEngine {
           this.enterNearestCar();
           return;
         }
-        const nearNpc = this.npcCity3D.findNearestInteractable(this.pos.x, this.pos.y, this.pos.z);
+        const nearNpc = this.npcCity3D?.findNearestInteractable(this.pos.x, this.pos.y, this.pos.z) ?? null;
         if (nearNpc && !targetingInteractiveFurniture && !targetingDoor) {
           this.interactNearestNpc();
           return;
@@ -5790,7 +5834,7 @@ export class VoxelEngine {
       (!this.modalOpen && this.gpSprint);
 
     // Vehicle first-person cabin driving / passenger riding (3 seats!)
-    if (this.activeVehicle) {
+    if (this.activeVehicle && this.vehicles3D) {
       const { carId, seat } = this.activeVehicle;
       if (seat === 0) {
         const brake =
@@ -5846,7 +5890,7 @@ export class VoxelEngine {
 
     // On-foot nearby drivable car detection for the Enter button
     this.vehicleNearbyThrottle += dt;
-    if (this.vehicleNearbyThrottle >= 0.12) {
+    if (this.vehicleNearbyThrottle >= 0.12 && this.vehicles3D) {
       this.vehicleNearbyThrottle = 0;
       const nearby = this.vehicles3D.findNearestCar(this.pos.x, this.pos.y, this.pos.z);
       const key = nearby ? `${nearby.carId}:${nearby.freeSeat ?? 'full'}:${nearby.occupiedCount}` : '';
@@ -5858,7 +5902,7 @@ export class VoxelEngine {
 
     // On-foot nearby living pedestrian / PM patrol car detection
     this.npcNearbyThrottle += dt;
-    if (this.npcNearbyThrottle >= 0.14) {
+    if (this.npcNearbyThrottle >= 0.14 && this.npcCity3D) {
       this.npcNearbyThrottle = 0;
       const nearbyNpc = this.npcCity3D.findNearestInteractable(this.pos.x, this.pos.y, this.pos.z);
       const nKey = nearbyNpc ? `${nearbyNpc.id}:${nearbyNpc.isPoliceCar ? 'pm' : 'ped'}` : '';
@@ -6289,11 +6333,13 @@ export class VoxelEngine {
     }
 
     this.updatePlayer(dt);
-    this.vehicles3D.update(dt, this.activeVehicle?.seat === 0 ? this.activeVehicle.carId : null);
-    const bumpedCarIds = this.vehicles3D.consumeNetDirtyCarIds();
-    for (const bumpedId of bumpedCarIds) {
-      const bumpedNet = this.vehicles3D.getVehicleNetState(bumpedId);
-      if (bumpedNet) this.callbacks.onVehicleStateEmit?.(bumpedNet);
+    if (this.vehicles3D) {
+      this.vehicles3D.update(dt, this.activeVehicle?.seat === 0 ? this.activeVehicle.carId : null);
+      const bumpedCarIds = this.vehicles3D.consumeNetDirtyCarIds();
+      for (const bumpedId of bumpedCarIds) {
+        const bumpedNet = this.vehicles3D.getVehicleNetState(bumpedId);
+        if (bumpedNet) this.callbacks.onVehicleStateEmit?.(bumpedNet);
+      }
     }
     if (this.pendingBassShakeAmp > 0.0002) {
       this.camera.position.x += (Math.random() - 0.5) * this.pendingBassShakeAmp;
@@ -6303,18 +6349,18 @@ export class VoxelEngine {
     this.updatePcScreenProjection();
     this.grassMat.setVector3('cameraPos', this.camera.position);
 
-    this.cityInteriors3D.update(dt);
-    this.npcCity3D.update(
+    this.cityInteriors3D?.update(dt);
+    this.npcCity3D?.update(
       dt,
       this.pos,
-      this.vehicles3D.getCarWorldPositions(),
+      this.vehicles3D ? this.vehicles3D.getCarWorldPositions() : [],
       this.camera.position
     );
-    const nearbyCommerce = this.cityInteriors3D.findNearestInteractive(
+    const nearbyCommerce = this.cityInteriors3D?.findNearestInteractive(
       this.pos.x,
       this.pos.y,
       this.pos.z
-    );
+    ) ?? null;
     const nextCommerceId = nearbyCommerce?.id ?? null;
     if (nextCommerceId !== this.lastNearbyCommerceId) {
       this.lastNearbyCommerceId = nextCommerceId;
@@ -6360,10 +6406,10 @@ export class VoxelEngine {
     this.furnitureManager.dispose();
     this.venezianaManager.dispose();
     this.remotePlayersManager.dispose();
-    this.powerGrid3D.dispose();
-    this.cityInteriors3D.dispose();
-    this.vehicles3D.dispose();
-    this.npcCity3D.dispose();
+    this.powerGrid3D?.dispose();
+    this.cityInteriors3D?.dispose();
+    this.vehicles3D?.dispose();
+    this.npcCity3D?.dispose();
     this.world.dispose();
     this.scene.dispose();
     this.engine.dispose();
@@ -6381,7 +6427,7 @@ export class VoxelEngine {
   }
 
   public interactNearestNpc(): boolean {
-    if (this.activeVehicle) return false;
+    if (this.activeVehicle || !this.npcCity3D) return false;
     const nearby = this.npcCity3D.findNearestInteractable(this.pos.x, this.pos.y, this.pos.z);
     if (!nearby) return false;
     const snap = this.npcCity3D.openDialog(nearby.id);
@@ -6395,6 +6441,7 @@ export class VoxelEngine {
   }
 
   public performNpcAction(npcId: string, actionId: NpcActionId): void {
+    if (!this.npcCity3D) return;
     const snap = this.npcCity3D.performAction(npcId, actionId);
     if (!snap) {
       this.closeNpcDialog();
@@ -6410,6 +6457,7 @@ export class VoxelEngine {
   }
 
   public sendNpcReply(npcId: string, replyId: string): void {
+    if (!this.npcCity3D) return;
     const snap = this.npcCity3D.sendReply(npcId, replyId);
     if (!snap) {
       this.closeNpcDialog();
@@ -6428,7 +6476,7 @@ export class VoxelEngine {
   }
 
   public closeNpcDialog(): void {
-    if (this.activeNpcDialogId) {
+    if (this.activeNpcDialogId && this.npcCity3D) {
       this.npcCity3D.closeDialog(this.activeNpcDialogId);
       this.activeNpcDialogId = null;
     }

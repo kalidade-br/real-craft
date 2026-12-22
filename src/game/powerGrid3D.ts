@@ -738,18 +738,22 @@ export class PowerGrid3D {
     const signPostMat = new StandardMaterial('pg-sign-post', scene);
     signPostMat.diffuseColor = new Color3(0.32, 0.34, 0.36);
 
+    signPostMat.freeze();
+
     streetSigns.forEach((s, idx) => {
       const post = MeshBuilder.CreateCylinder(`street-post-${idx}`, { height: 3.1, diameter: 0.09, tessellation: 6 }, scene);
       post.position.set(s.x, baseY + 1.55, s.z);
       post.material = signPostMat;
       post.parent = this.root;
       post.isPickable = false;
+      post.freezeWorldMatrix();
 
       const boardMat = new StandardMaterial(`street-sign-mat-${idx}`, scene);
       const tex = makeStreetSignTexture(scene, s.line1, s.line2);
       boardMat.diffuseTexture = tex;
       boardMat.specularColor = Color3.Black();
       boardMat.emissiveColor = new Color3(0.08, 0.12, 0.18);
+      boardMat.freeze();
 
       const board = MeshBuilder.CreateBox(`street-sign-board-${idx}`, { width: 1.55, height: 0.56, depth: 0.06 }, scene);
       board.position.set(s.x, baseY + 2.95, s.z);
@@ -757,6 +761,7 @@ export class PowerGrid3D {
       board.material = boardMat;
       board.parent = this.root;
       board.isPickable = false;
+      board.freezeWorldMatrix();
     });
   }
 

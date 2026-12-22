@@ -51,6 +51,43 @@ export class CityInteriors3D {
     this.buildPoliceStation(mats, baseY);
     this.buildHouseExteriorDecor(mats, baseY);
     this.commerce = new CityCommerce3D(this.scene, this.root, baseY);
+    this.optimizeStaticHierarchy();
+  }
+
+  private optimizeStaticHierarchy(): void {
+    const meshes = this.root.getChildMeshes(false);
+    const frozenMats = new Set<StandardMaterial>();
+    for (const m of meshes) {
+      m.isPickable = false;
+      // Keep animated meshes (barber pole and NPC/commerce animated nodes) unfrozen
+      const nm = m.name || '';
+      const isAnimated =
+        m === this.barberPole ||
+        nm.includes('npc') ||
+        nm.includes('cashier') ||
+        nm.includes('vendor') ||
+        nm.includes('attendant') ||
+        nm.includes('clerk') ||
+        nm.includes('worker') ||
+        nm.includes('mech') ||
+        nm.includes('barber') ||
+        nm.includes('head') ||
+        nm.includes('arm') ||
+        nm.includes('leg');
+      if (!isAnimated) {
+        m.freezeWorldMatrix();
+      }
+      const mat = m.material;
+      if (
+        mat instanceof StandardMaterial &&
+        mat !== this.fireMat &&
+        mat !== this.waterMat &&
+        !frozenMats.has(mat)
+      ) {
+        mat.freeze();
+        frozenMats.add(mat);
+      }
+    }
   }
 
   public findNearestInteractive(px: number, py: number, pz: number): CommerceAnchor | null {
@@ -63,7 +100,7 @@ export class CityInteriors3D {
     h: number,
     draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void
   ): DynamicTexture {
-    const tex = new DynamicTexture(name, { width: w, height: h }, this.scene, true);
+    const tex = new DynamicTexture(name, { width: w, height: h }, this.scene, false);
     const ctx = tex.getContext() as CanvasRenderingContext2D;
     draw(ctx, w, h);
     tex.update();
