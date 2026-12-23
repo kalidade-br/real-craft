@@ -7,6 +7,7 @@ import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { registerMultiplayer } from './src/server/multiplayer.ts';
+import { discoverOpenTvChannels, fetchRawStreams } from './src/server/liveTvCore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -406,6 +407,32 @@ async function startServer(): Promise<void> {
       res.json({ items: filtered, continuation: nextCursor, source });
     } catch {
       res.status(502).json({ error: 'Não foi possível buscar vídeos agora.', items: [], continuation: null });
+    }
+  });
+
+  // Dynamic open-TV live channel discovery API (shared with Vercel serverless /api/live-tv)
+  app.get('/api/live-tv', async (req, res) => {
+    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+    try {
+      if (rawQ) {
+        const items = await fetchRawStreams(rawQ, true, 6500, 12);
+        res.json({ items, source: 'local' });
+        return;
+      }
+      const channels = await discoverOpenTvChannels(refresh);
+      res.json({
+        channels,
+        total: channels.length,
+        updatedAt: Date.now(),
+        source: 'local',
+      });
+    } catch {
+      res.status(502).json({
+        error: 'Sinal digital indisponível no momento.',
+        channels: [],
+      });
     }
   });
 

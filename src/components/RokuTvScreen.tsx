@@ -27,6 +27,7 @@ import {
 } from '../game/rokuTypes';
 import type { CrimeSceneReport } from '../game/crimeScene3D';
 import { searchYouTube } from '../game/youtubeSearch';
+import { fetchOpenTvChannels, OpenTvChannel } from '../game/liveTvApi';
 import { soundManager } from '../game/sound';
 import { YouTubeTvScreen, YouTubeTvScreenHandle } from './YouTubeTvScreen';
 
@@ -167,23 +168,42 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
   const [bootSplash, setBootSplash] = useState(false);
   const [playbackTimeEst, setPlaybackTimeEst] = useState(0);
 
-  // Resolved real-life open TV YouTube streams keyed by channel number
+  // Resolved real-life open TV digital streams keyed by channel number
   const [liveStreams, setLiveStreams] = useState<
-    Record<number, { id: string; title: string; channel: string; isLive: boolean }>
+    Record<number, { id: string; title: string; channel: string; isLive: boolean; viewers?: string }>
   >({});
+  const [discoveredExtras, setDiscoveredExtras] = useState<RokuLiveChannel[]>([]);
+  const [scanningChannels, setScanningChannels] = useState(false);
+  const [scanDoneOnce, setScanDoneOnce] = useState(false);
   const [liveLoadingCh, setLiveLoadingCh] = useState<number | null>(null);
   const [liveErrorCh, setLiveErrorCh] = useState<Record<number, string>>({});
+  const [channelOsd, setChannelOsd] = useState(true);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const liveIframeRef = useRef<HTMLIFrameElement | null>(null);
   const liveIframeReadyRef = useRef(false);
   const liveInFlightRef = useRef<Set<number>>(new Set());
+  const scanInFlightRef = useRef(false);
+  const osdTimerRef = useRef<number | null>(null);
   const volTimerRef = useRef<number | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
   const digitTimerRef = useRef<number | null>(null);
   const lastFetchedQueryRef = useRef<string>('');
   const wasTvOnRef = useRef(tvOn);
   const iframeReadyRef = useRef(false);
+
+  // Combined open-TV digital channel list (classic channels + dynamically discovered live stations)
+  const channelList: RokuLiveChannel[] = [
+    ...ROKU_LIVE_CHANNELS.map((base) => {
+      const liveInfo = liveStreams[base.num];
+      if (!liveInfo || base.isCityNews) return base;
+      return {
+        ...base,
+        show: liveInfo.title || base.show,
+      };
+    }),
+    ...discoveredExtras,
+  ];
 
   // Sync clock every 20s
   useEffect(() => {
@@ -275,6 +295,62 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     }
   }, [page, activeVideoId, liveChIdx, effectiveAudioVolume, muted, tvOn, sendLiveYtCommand]);
 
+  const triggerChannelOsd = useCallback(() => {
+    setChannelOsd(true);
+    if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
+    osdTimerRef.current = window.setTimeout(() => setChannelOsd(false), 4600);
+  }, []);
+
+  useEffect(() => {
+    if (page === 'antenna' && !activeVideoId && tvOn) {
+      triggerChannelOsd();
+    }
+  }, [page, activeVideoId, tvOn, liveChIdx, triggerChannelOsd]);
+
+  const scanOpenTvChannels = useCallback(async (force = false) => {
+    if (scanInFlightRef.current) return;
+    scanInFlightRef.current = true;
+    setScanningChannels(true);
+    try {
+      const found: OpenTvChannel[] = await fetchOpenTvChannels(force);
+      if (found.length > 0) {
+        const nextStreams: Record<number, { id: string; title: string; channel: string; isLive: boolean; viewers?: string }> = {};
+        const baseNums = new Set(ROKU_LIVE_CHANNELS.map((c) => c.num));
+        const extras: RokuLiveChannel[] = [];
+        for (const c of found) {
+          nextStreams[c.num] = {
+            id: c.streamId,
+            title: c.program,
+            channel: c.broadcaster,
+            isLive: c.isLive,
+            viewers: c.viewers,
+          };
+          if (!baseNums.has(c.num)) {
+            extras.push({
+              num: c.num,
+              name: c.name,
+              show: c.program,
+              color: c.color,
+              category: c.category,
+              liveQuery: `${c.name} ao vivo`,
+            });
+          }
+        }
+        setLiveStreams((prev) => ({ ...prev, ...nextStreams }));
+        setLiveErrorCh((prev) => {
+          const copy = { ...prev };
+          for (const k of Object.keys(nextStreams)) delete copy[Number(k)];
+          return copy;
+        });
+        setDiscoveredExtras(extras);
+      }
+    } finally {
+      scanInFlightRef.current = false;
+      setScanningChannels(false);
+      setScanDoneOnce(true);
+    }
+  }, []);
+
   const resolveLiveChannel = useCallback(async (ch: RokuLiveChannel, force = false) => {
     if (!ch.liveQuery) return;
     if (!force && (liveStreams[ch.num] || liveInFlightRef.current.has(ch.num))) return;
@@ -312,18 +388,19 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
             title: chosen.title,
             channel: chosen.channel,
             isLive,
+            viewers: chosen.views,
           },
         }));
       } else {
         setLiveErrorCh((prev) => ({
           ...prev,
-          [ch.num]: 'Sinal temporariamente indisponível no YouTube.',
+          [ch.num]: 'Sinal digital fraco neste canal no momento.',
         }));
       }
     } catch {
       setLiveErrorCh((prev) => ({
         ...prev,
-        [ch.num]: 'Sem conexão para sintonizar este canal agora.',
+        [ch.num]: 'Sem recepção digital para este canal agora.',
       }));
     } finally {
       liveInFlightRef.current.delete(ch.num);
@@ -331,17 +408,23 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     }
   }, [liveStreams]);
 
-  // Automatically tune the real open broadcast when entering Antenna mode
+  // Run full open-TV channel scan automatically when entering Antenna or TV Guide
+  useEffect(() => {
+    if (!tvOn || (page !== 'antenna' && !showGuide) || scanDoneOnce) return;
+    void scanOpenTvChannels(false);
+  }, [tvOn, page, showGuide, scanDoneOnce, scanOpenTvChannels]);
+
+  // Automatically tune the active channel if it wasn't populated yet by the full scan
   useEffect(() => {
     if (!tvOn || page !== 'antenna' || activeVideoId) return;
-    const ch = ROKU_LIVE_CHANNELS[liveChIdx];
+    const ch = channelList[liveChIdx] ?? channelList[0];
     if (!ch || !ch.liveQuery) return;
     // When city has an active homicide, Canal 14 shows the in-game breaking news instead
     if (ch.isCityNews && crimeReport?.active) return;
-    if (!liveStreams[ch.num] && !liveErrorCh[ch.num]) {
+    if (!liveStreams[ch.num] && !liveErrorCh[ch.num] && !scanningChannels) {
       void resolveLiveChannel(ch);
     }
-  }, [tvOn, page, activeVideoId, liveChIdx, crimeReport?.active, liveStreams, liveErrorCh, resolveLiveChannel]);
+  }, [tvOn, page, activeVideoId, liveChIdx, channelList, crimeReport?.active, liveStreams, liveErrorCh, scanningChannels, resolveLiveChannel]);
 
   const flashVolumeHud = useCallback(() => {
     setShowVolHud(true);
@@ -443,7 +526,8 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
       if (appId === 'antenna') {
         onClearVideo();
         setPage('antenna');
-        flashBanner(`CH ${ROKU_LIVE_CHANNELS[liveChIdx].num} • ${ROKU_LIVE_CHANNELS[liveChIdx].name}`);
+        const cur = channelList[liveChIdx] ?? channelList[0];
+        flashBanner(`CH ${cur.num} • ${cur.name}`);
         return;
       }
       if (appId === 'console') {
@@ -469,26 +553,26 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
       setFocusZone('results');
       void fetchVideos(tile?.searchQuery || 'em alta brasil hoje');
     },
-    [fetchVideos, flashBanner, liveChIdx, onClearVideo, page]
+    [channelList, fetchVideos, flashBanner, liveChIdx, onClearVideo, page]
   );
 
   const commitChannelDigits = useCallback(
     (raw: string) => {
       const n = parseInt(raw, 10);
       if (!Number.isFinite(n)) return;
-      const idx = ROKU_LIVE_CHANNELS.findIndex((c) => c.num === n);
+      const idx = channelList.findIndex((c) => c.num === n);
       if (idx !== -1) {
         setPrevLiveChIdx(liveChIdx);
         setLiveChIdx(idx);
         onClearVideo();
         setPage('antenna');
-        flashBanner(`CH ${ROKU_LIVE_CHANNELS[idx].num} • ${ROKU_LIVE_CHANNELS[idx].name}`);
+        flashBanner(`CH ${channelList[idx].num} • ${channelList[idx].name}`);
         soundManager.playTvChannel();
       } else {
-        flashBanner(`Canal ${n} não encontrado`);
+        flashBanner(`Canal ${n} sem sinal`);
       }
     },
-    [flashBanner, liveChIdx, onClearVideo]
+    [channelList, flashBanner, liveChIdx, onClearVideo]
   );
 
   const handleKeyboardKey = useCallback(
@@ -679,12 +763,12 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
       if (cmd.type === 'ch') {
         soundManager.playTvChannel();
         if (page === 'antenna' || page === 'home') {
-          const next = (liveChIdx + cmd.delta + ROKU_LIVE_CHANNELS.length) % ROKU_LIVE_CHANNELS.length;
+          const next = (liveChIdx + cmd.delta + channelList.length) % channelList.length;
           setPrevLiveChIdx(liveChIdx);
           setLiveChIdx(next);
           onClearVideo();
           setPage('antenna');
-          flashBanner(`CH ${ROKU_LIVE_CHANNELS[next].num} • ${ROKU_LIVE_CHANNELS[next].name}`);
+          flashBanner(`CH ${channelList[next].num} • ${channelList[next].name}`);
         } else if (page === 'app_feed' || page === 'what_to_watch' || page === 'search') {
           const next = Math.max(0, Math.min(videos.length - 1, gridIdx + cmd.delta * 3));
           setGridIdx(next);
@@ -699,10 +783,11 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
           sendYtCommand('seekTo', [target, true]);
           flashBanner('↺ -10s');
         } else if (page === 'antenna') {
+          const safePrev = Math.min(prevLiveChIdx, channelList.length - 1);
           const tmp = liveChIdx;
-          setLiveChIdx(prevLiveChIdx);
+          setLiveChIdx(safePrev);
           setPrevLiveChIdx(tmp);
-          flashBanner(`CH ${ROKU_LIVE_CHANNELS[prevLiveChIdx].num} • ${ROKU_LIVE_CHANNELS[prevLiveChIdx].name}`);
+          flashBanner(`CH ${channelList[safePrev].num} • ${channelList[safePrev].name}`);
         }
         return;
       }
@@ -763,7 +848,8 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
         } else if (page === 'youtube_app' && ytAppRef.current?.isSearchActive()) {
           ytAppRef.current.handleTextKey('.');
         } else {
-          flashBanner(`${ROKU_LIVE_CHANNELS[liveChIdx].num}.1 HD • ${pictureModeIdx >= 0 ? PICTURE_MODES[pictureModeIdx] : ''}`);
+          const cur = channelList[liveChIdx] ?? channelList[0];
+          flashBanner(`${cur.num}.1 HD • ${pictureModeIdx >= 0 ? PICTURE_MODES[pictureModeIdx] : ''}`);
         }
         return;
       }
@@ -810,18 +896,19 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
       if (showGuide) {
         if (cmd.type === 'up') {
           soundManager.playRemoteClick();
-          setGuideIdx((i) => (i - 1 + ROKU_LIVE_CHANNELS.length) % ROKU_LIVE_CHANNELS.length);
+          setGuideIdx((i) => (i - 1 + channelList.length) % channelList.length);
         } else if (cmd.type === 'down') {
           soundManager.playRemoteClick();
-          setGuideIdx((i) => (i + 1) % ROKU_LIVE_CHANNELS.length);
+          setGuideIdx((i) => (i + 1) % channelList.length);
         } else if (cmd.type === 'ok') {
+          const safeIdx = Math.min(guideIdx, channelList.length - 1);
           soundManager.playRemoteOk();
           setPrevLiveChIdx(liveChIdx);
-          setLiveChIdx(guideIdx);
+          setLiveChIdx(safeIdx);
           setShowGuide(false);
           onClearVideo();
           setPage('antenna');
-          flashBanner(`CH ${ROKU_LIVE_CHANNELS[guideIdx].num} • ${ROKU_LIVE_CHANNELS[guideIdx].name}`);
+          flashBanner(`CH ${channelList[safeIdx].num} • ${channelList[safeIdx].name}`);
         }
         return;
       }
@@ -858,15 +945,15 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
       // Live Antenna channel switching with D-pad
       if (page === 'antenna') {
         if (cmd.type === 'up' || cmd.type === 'right') {
-          const next = (liveChIdx + 1) % ROKU_LIVE_CHANNELS.length;
+          const next = (liveChIdx + 1) % channelList.length;
           setLiveChIdx(next);
           soundManager.playTvChannel();
-          flashBanner(`CH ${ROKU_LIVE_CHANNELS[next].num} • ${ROKU_LIVE_CHANNELS[next].name}`);
+          flashBanner(`CH ${channelList[next].num} • ${channelList[next].name}`);
         } else if (cmd.type === 'down' || cmd.type === 'left') {
-          const next = (liveChIdx - 1 + ROKU_LIVE_CHANNELS.length) % ROKU_LIVE_CHANNELS.length;
+          const next = (liveChIdx - 1 + channelList.length) % channelList.length;
           setLiveChIdx(next);
           soundManager.playTvChannel();
-          flashBanner(`CH ${ROKU_LIVE_CHANNELS[next].num} • ${ROKU_LIVE_CHANNELS[next].name}`);
+          flashBanner(`CH ${channelList[next].num} • ${channelList[next].name}`);
         } else if (cmd.type === 'ok') {
           setGuideIdx(liveChIdx);
           setShowGuide(true);
@@ -1053,6 +1140,7 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
       activeVideoId,
       applyOptionsSelection,
       channelDigits,
+      channelList,
       commitChannelDigits,
       currentVideoItem,
       fetchVideos,
@@ -1259,9 +1347,9 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
         </div>
       )}
 
-      {/* Antenna Live TV Channel View */}
+      {/* Antenna Live TV Channel View (pure open-broadcast style, zero YouTube chrome) */}
       {page === 'antenna' && !activeVideoId && (() => {
-        const ch = ROKU_LIVE_CHANNELS[liveChIdx];
+        const ch = channelList[liveChIdx] ?? channelList[0];
         const showCityPlantao = Boolean(ch.isCityNews && crimeReport?.active);
         if (showCityPlantao && crimeReport) {
           return (
@@ -1321,84 +1409,109 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
 
         if (ch.liveQuery) {
           const stream = liveStreams[ch.num];
-          const isLoading = liveLoadingCh === ch.num && !stream;
+          const isLoading = (liveLoadingCh === ch.num || scanningChannels) && !stream;
           const errMsg = liveErrorCh[ch.num];
 
           return (
             <div
               className="absolute inset-0 z-10 flex flex-col justify-between overflow-hidden bg-black"
+              onClick={() => {
+                triggerChannelOsd();
+                if (stream) {
+                  const vol = muted ? 0 : Math.max(0, Math.min(100, effectiveAudioVolume));
+                  sendLiveYtCommand('playVideo');
+                  if (vol > 0) {
+                    sendLiveYtCommand('unMute');
+                    sendLiveYtCommand('setVolume', [vol]);
+                  }
+                }
+              }}
               style={
                 !stream
                   ? { background: `linear-gradient(135deg, ${ch.color} 0%, #0f172a 72%)` }
                   : undefined
               }
             >
+              {/* Overscanned frameless broadcast view — hides player chrome completely */}
               {stream && (
-                <iframe
-                  ref={liveIframeRef}
-                  key={`live-${ch.num}-${stream.id}`}
-                  src={`https://www.youtube-nocookie.com/embed/${stream.id}?autoplay=1&enablejsapi=1&rel=0&modestbranding=1&controls=1`}
-                  title={`CH ${ch.num} • ${ch.name}`}
-                  className="w-full h-full border-0 block"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                  allowFullScreen
-                  referrerPolicy="strict-origin-when-cross-origin"
-                  sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
-                  onLoad={() => {
-                    liveIframeReadyRef.current = true;
-                    window.setTimeout(() => {
-                      liveIframeRef.current?.contentWindow?.postMessage(
-                        JSON.stringify({ event: 'listening' }),
-                        'https://www.youtube-nocookie.com'
-                      );
-                      const vol = muted ? 0 : Math.max(0, Math.min(100, effectiveAudioVolume));
-                      if (vol === 0) sendLiveYtCommand('setVolume', [0]);
-                      else {
-                        sendLiveYtCommand('unMute');
-                        sendLiveYtCommand('setVolume', [vol]);
-                      }
-                    }, 380);
-                  }}
-                />
+                <div className="pointer-events-none absolute inset-0 overflow-hidden bg-black">
+                  <iframe
+                    ref={liveIframeRef}
+                    key={`live-${ch.num}-${stream.id}`}
+                    src={`https://www.youtube-nocookie.com/embed/${stream.id}?autoplay=1&enablejsapi=1&controls=0&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&playsinline=1&cc_load_policy=0`}
+                    title={`CH ${ch.num} • ${ch.name}`}
+                    className="w-full h-full border-0 block scale-[1.06] origin-center"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    sandbox="allow-scripts allow-same-origin allow-presentation"
+                    onLoad={() => {
+                      liveIframeReadyRef.current = true;
+                      window.setTimeout(() => {
+                        liveIframeRef.current?.contentWindow?.postMessage(
+                          JSON.stringify({ event: 'listening' }),
+                          'https://www.youtube-nocookie.com'
+                        );
+                        const vol = muted ? 0 : Math.max(0, Math.min(100, effectiveAudioVolume));
+                        if (vol === 0) sendLiveYtCommand('setVolume', [0]);
+                        else {
+                          sendLiveYtCommand('unMute');
+                          sendLiveYtCommand('setVolume', [vol]);
+                        }
+                      }, 360);
+                    }}
+                  />
+                </div>
               )}
 
-              {/* Subtle top live broadcast HUD */}
+              {/* Classic open-TV corner channel bug (minimal when OSD fades) */}
               <div className="pointer-events-none absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 bg-black/70 backdrop-blur-sm border border-white/15 px-2.5 py-1 rounded-lg shadow">
+                <div
+                  className={`flex items-center gap-2 rounded-md border border-white/15 px-2.5 py-1 shadow transition-opacity duration-500 ${
+                    channelOsd ? 'bg-black/75 opacity-100' : 'bg-black/40 opacity-65'
+                  }`}
+                >
                   <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
                   <span className="text-[11px] font-black tracking-wide">
-                    CH {ch.num} • {ch.isCityNews ? 'Canal 14 Real (TV Brasil)' : ch.name}
+                    {ch.num}.1 HD
                   </span>
-                  {stream?.isLive && (
+                  {channelOsd && (
+                    <span className="text-[11px] font-bold text-white/95">
+                      • {ch.isCityNews ? 'Canal 14 • TV Brasil' : ch.name}
+                    </span>
+                  )}
+                  {channelOsd && (
                     <span className="rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-black uppercase">
-                      AO VIVO
+                      {stream?.isLive ? 'AO VIVO' : 'DIGITAL'}
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
-                  {ch.isCityNews && (
-                    <span className="hidden sm:inline bg-black/70 border border-white/15 px-2 py-1 rounded-lg text-[10px] text-emerald-300 font-semibold">
-                      Cidade tranquila
-                    </span>
-                  )}
-                  <span className="text-[11px] font-semibold text-white/95 bg-black/70 border border-white/15 px-2.5 py-1 rounded-lg">
+
+                <div
+                  className={`flex items-center gap-2 transition-opacity duration-500 ${
+                    channelOsd ? 'opacity-100' : 'opacity-0'
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 bg-black/70 border border-white/15 px-2 py-1 rounded-md">
+                    {ch.isCityNews ? 'Sinal Aberto' : ch.category || 'TV Aberta'}
+                  </span>
+                  <span className="text-[11px] font-semibold text-white/95 bg-black/70 border border-white/15 px-2.5 py-1 rounded-md">
                     {clock}
                   </span>
                 </div>
               </div>
 
-              {/* Loading / Fallback state before stream resolves */}
+              {/* Tuning / no-signal state before broadcast locks in */}
               {!stream && (
                 <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
-                  <div className="text-5xl font-black tracking-tight drop-shadow">CH {ch.num}</div>
+                  <div className="text-5xl font-black tracking-tight drop-shadow">{ch.num}.1 HD</div>
                   <div className="text-2xl font-bold mt-1">
-                    {ch.isCityNews ? 'Canal 14 • TV Brasil Ao Vivo' : ch.name}
+                    {ch.isCityNews ? 'Canal 14 • Sinal Aberto' : ch.name}
                   </div>
                   <div className="text-xs text-white/85 mt-1">{ch.show}</div>
                   {isLoading ? (
                     <div className="mt-4 flex items-center gap-2 bg-black/45 px-3.5 py-2 rounded-full text-xs">
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Sintonizando sinal aberto ao vivo...</span>
+                      <span>Sintonizando sinal digital aberto...</span>
                     </div>
                   ) : errMsg ? (
                     <div className="mt-4 flex flex-col items-center gap-2">
@@ -1407,29 +1520,51 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
                       </div>
                       <button
                         type="button"
-                        onClick={() => void resolveLiveChannel(ch, true)}
-                        className="pointer-events-auto cursor-pointer rounded-lg bg-white text-slate-950 px-3.5 py-1.5 text-xs font-bold hover:bg-slate-200"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void resolveLiveChannel(ch, true);
+                        }}
+                        className="cursor-pointer rounded-lg bg-white text-slate-950 px-3.5 py-1.5 text-xs font-bold hover:bg-slate-200"
                       >
-                        Sintonizar novamente
+                        Buscar sinal novamente
                       </button>
                     </div>
                   ) : null}
                 </div>
               )}
 
-              {/* Subtle bottom info strip when tuning or when channel has a note */}
-              {(!stream || ch.streamNote) && (
-                <div className="pointer-events-none absolute bottom-2 left-3 right-3 flex items-center justify-between gap-2 text-[10px] text-white/85 bg-black/60 backdrop-blur-sm px-2.5 py-1 rounded-lg">
-                  <span className="truncate">
-                    {ch.streamNote || (stream ? `${stream.channel} • ${stream.title}` : '▲▼ Mudar Canal • OK Guia')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void resolveLiveChannel(ch, true)}
-                    className="pointer-events-auto shrink-0 cursor-pointer text-sky-300 hover:text-white font-semibold"
-                  >
-                    ↻ Trocar sinal
-                  </button>
+              {/* Classic fading broadcast lower-third bar when zapping channels */}
+              {stream && (
+                <div
+                  className={`pointer-events-none absolute bottom-3 left-3 right-3 rounded-lg border border-white/15 bg-gradient-to-r from-black/85 via-black/75 to-black/60 px-3.5 py-2 backdrop-blur-sm transition-opacity duration-500 ${
+                    channelOsd ? 'opacity-100' : 'opacity-0'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="inline-block w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: ch.color }}
+                        />
+                        <span className="text-xs font-black tracking-wide truncate">
+                          CH {ch.num} • {ch.isCityNews ? 'Canal 14 • TV Brasil Aberta' : ch.name}
+                        </span>
+                        {stream.viewers && (
+                          <span className="text-[10px] text-white/65 shrink-0">
+                            • {stream.viewers}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-white/85 truncate mt-0.5">
+                        {stream.title}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right text-[10px] text-white/70 leading-tight">
+                      <div>▲▼ Canal</div>
+                      <div>OK Guia ({channelList.length})</div>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -1446,7 +1581,7 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-2 bg-black/55 px-3 py-1.5 rounded-lg">
                 <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
-                <span className="text-xs font-bold tracking-wider uppercase">AO VIVO</span>
+                <span className="text-xs font-bold tracking-wider uppercase">TV ABERTA DIGITAL</span>
               </div>
               <div className="text-sm font-semibold text-white/90 bg-black/45 px-3 py-1 rounded-lg">
                 {clock}
@@ -1458,8 +1593,8 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
               <div className="text-sm text-white/85 mt-1">{ch.show}</div>
             </div>
             <div className="flex items-center justify-between text-[11px] text-white/75 bg-black/45 px-3 py-1.5 rounded-lg">
-              <span>▲▼ Mudar Canal • OK Guia de TV</span>
-              <span>HOME Menu Roku</span>
+              <span>▲▼ Mudar Canal • OK Guia de Canais ({channelList.length})</span>
+              <span>HOME Menu</span>
             </div>
           </div>
         );
@@ -1826,38 +1961,74 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
 
       {/* Live TV GUIDE Overlay */}
       {showGuide && (
-        <div className="absolute inset-0 z-40 bg-[#0d0516]/95 p-5 flex flex-col">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-base font-extrabold">Guia de TV • Multi · Roku TV</span>
-            <span className="text-[11px] text-purple-200">OK Assistir • VOLTAR Sair</span>
+        <div className="absolute inset-0 z-40 bg-[#0d0516]/95 p-4 flex flex-col">
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-extrabold">Guia Digital • TV Aberta HD</span>
+              <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                {channelList.length} canais
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void scanOpenTvChannels(true)}
+                disabled={scanningChannels}
+                className="cursor-pointer rounded bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[10px] font-bold text-white flex items-center gap-1 disabled:opacity-60"
+              >
+                {scanningChannels ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <RotateCcw className="w-3 h-3" />
+                )}
+                <span>{scanningChannels ? 'Sintonizando...' : 'Buscar canais ao vivo'}</span>
+              </button>
+              <span className="hidden sm:inline text-[10px] text-purple-200">OK Assistir • VOLTAR Sair</span>
+            </div>
           </div>
-          <div className="flex-1 flex flex-col gap-1 overflow-hidden">
-            {ROKU_LIVE_CHANNELS.map((ch, idx) => {
+          <div className="flex-1 flex flex-col gap-1 overflow-y-auto pr-1">
+            {channelList.map((ch, idx) => {
               const focused = guideIdx === idx;
+              const info = liveStreams[ch.num];
               return (
                 <button
                   key={ch.num}
                   type="button"
                   onClick={() => {
+                    setPrevLiveChIdx(liveChIdx);
                     setLiveChIdx(idx);
                     setShowGuide(false);
                     onClearVideo();
                     setPage('antenna');
                   }}
-                  className={`flex items-center justify-between px-3 py-1.5 rounded text-xs cursor-pointer ${
-                    focused ? 'bg-white text-[#140721] font-bold' : 'bg-white/8 text-white/90'
+                  className={`flex items-center justify-between gap-3 px-3 py-1.5 rounded text-xs cursor-pointer shrink-0 ${
+                    focused ? 'bg-white text-[#140721] font-bold' : 'bg-white/8 text-white/90 hover:bg-white/15'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono w-5 text-center font-black">{ch.num}</span>
-                    <span>{ch.name}</span>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <span className="font-mono w-7 text-center font-black">{ch.num}.1</span>
+                    <span className="font-semibold">{ch.name}</span>
+                    {info?.isLive && !ch.isCityNews && (
+                      <span className="rounded bg-red-600 px-1 py-0.5 text-[8px] font-black uppercase text-white">
+                        AO VIVO
+                      </span>
+                    )}
+                    {ch.isCityNews && crimeReport?.active && (
+                      <span className="rounded bg-red-600 px-1 py-0.5 text-[8px] font-black uppercase text-white animate-pulse">
+                        PLANTÃO
+                      </span>
+                    )}
                   </div>
-                  <span className={focused ? 'text-purple-700 text-[11px]' : 'text-purple-200/80 text-[11px]'}>
+                  <span
+                    className={`truncate text-[11px] ${
+                      focused ? 'text-purple-700' : 'text-purple-200/80'
+                    }`}
+                  >
                     {ch.isCityNews
                       ? crimeReport?.active
-                        ? `🚨 PLANTÃO NA ${crimeReport.streetName.toUpperCase()}`
-                        : 'Cidade tranquila • TV Brasil ao vivo'
-                      : ch.show}
+                        ? `Plantão na ${crimeReport.streetName}`
+                        : info?.title || 'Sinal aberto digital • TV Brasil'
+                      : info?.title || ch.show}
                   </span>
                 </button>
               );
