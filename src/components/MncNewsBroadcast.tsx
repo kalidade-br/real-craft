@@ -1,0 +1,1036 @@
+import { MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
+import type { CrimeSceneReport } from '../game/crimeScene3D';
+import {
+  drawMinecraftFacePixels,
+  drawMinecraftTorsoPixels,
+  getMinecraftSkinById,
+  isCitySkinId,
+} from '../game/minecraftSkins';
+import { drawFaceTexture, drawShirtTexture, PlayerSkinConfig } from '../game/skins';
+
+type MouthShape = 'closed' | 'small' | 'open' | 'wide' | 'round';
+type SpeakerRole = 'anchor' | 'victim';
+
+interface BroadcastTurn {
+  speaker: SpeakerRole;
+  text: string;
+}
+
+interface MncNewsBroadcastProps {
+  crimeReport: CrimeSceneReport;
+  clock: string;
+  effectiveAudioVolume: number;
+  muted: boolean;
+  playerSkin?: PlayerSkinConfig;
+  playerName?: string;
+  liveFeedCanvasRef: MutableRefObject<HTMLCanvasElement | null>;
+  onVoiceActiveChange?: (active: boolean) => void;
+}
+
+function hashString(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+function shapeFromWord(fragment: string): MouthShape {
+  const s = fragment.toLowerCase();
+  const vowelMatch = s.match(/[aáàâãeéêiíoóôõuú]/);
+  if (!vowelMatch) return 'small';
+  const ch = vowelMatch[0];
+  if ('aáàâã'.includes(ch)) return 'open';
+  if ('eéêií'.includes(ch)) return 'wide';
+  if ('oóôõuú'.includes(ch)) return 'round';
+  return 'small';
+}
+
+function drawBlockyMouth(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  my: number,
+  shape: MouthShape,
+  scale: number,
+  lipColor = '#7f3f36',
+  innerColor = '#3a1114'
+): void {
+  const s = (v: number) => Math.round(v * scale);
+  if (shape === 'closed') {
+    ctx.fillStyle = lipColor;
+    ctx.fillRect(cx - s(10), my, s(20), s(4));
+    return;
+  }
+  if (shape === 'small') {
+    ctx.fillStyle = innerColor;
+    ctx.fillRect(cx - s(9), my - s(1), s(18), s(7));
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(cx - s(7), my - s(1), s(14), s(2));
+    return;
+  }
+  if (shape === 'wide') {
+    ctx.fillStyle = innerColor;
+    ctx.fillRect(cx - s(13), my - s(2), s(26), s(9));
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(cx - s(10), my - s(2), s(20), s(3));
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(cx - s(6), my + s(4), s(12), s(3));
+    return;
+  }
+  if (shape === 'round') {
+    ctx.fillStyle = innerColor;
+    ctx.fillRect(cx - s(8), my - s(3), s(16), s(13));
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(cx - s(5), my + s(6), s(10), s(4));
+    return;
+  }
+  // 'open'
+  ctx.fillStyle = innerColor;
+  ctx.fillRect(cx - s(11), my - s(3), s(22), s(14));
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(cx - s(9), my - s(3), s(18), s(3));
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(cx - s(6), my + s(6), s(12), s(5));
+}
+
+function drawNewsAnchorFrame(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  mouthShape: MouthShape,
+  blinking: boolean,
+  bobY: number,
+  micBobY: number,
+  speaking: boolean
+): void {
+  ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = false;
+
+  const cx = Math.round(w * 0.52);
+  const headY = Math.round(h * 0.14 + bobY);
+
+  // Subtle shoulder/suit shadow behind
+  ctx.fillStyle = 'rgba(0,0,0,0.32)';
+  ctx.fillRect(cx - 88, headY + 118, 176, 150);
+
+  // === SUIT TORSO (black tailored jacket, white shirt, red tie, pocket square) ===
+  const ty = headY + 112;
+  ctx.fillStyle = '#18181b';
+  ctx.fillRect(cx - 72, ty, 144, 155);
+  // Subtle suit shading
+  ctx.fillStyle = '#09090b';
+  ctx.fillRect(cx - 72, ty, 18, 155);
+  ctx.fillRect(cx + 54, ty, 18, 155);
+  // Arms / sleeves
+  ctx.fillStyle = '#1f1f23';
+  ctx.fillRect(cx - 102, ty + 6, 34, 145);
+  ctx.fillRect(cx + 68, ty + 6, 34, 145);
+  ctx.fillStyle = '#2c2c33';
+  ctx.fillRect(cx - 98, ty + 6, 10, 145);
+  ctx.fillRect(cx + 72, ty + 6, 10, 145);
+
+  // Crisp white shirt V-front
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(cx - 26, ty, 52, 18);
+  ctx.fillRect(cx - 20, ty + 18, 40, 22);
+  ctx.fillRect(cx - 13, ty + 40, 26, 28);
+  ctx.fillRect(cx - 7, ty + 68, 14, 16);
+
+  // Jacket lapels
+  ctx.fillStyle = '#27272a';
+  ctx.fillRect(cx - 34, ty, 14, 48);
+  ctx.fillRect(cx + 20, ty, 14, 48);
+  ctx.fillRect(cx - 26, ty + 44, 14, 34);
+  ctx.fillRect(cx + 12, ty + 44, 14, 34);
+  ctx.fillStyle = '#111114';
+  ctx.fillRect(cx - 36, ty, 6, 52);
+  ctx.fillRect(cx + 30, ty, 6, 52);
+
+  // Crimson red tie
+  ctx.fillStyle = '#991b1b';
+  ctx.fillRect(cx - 9, ty + 2, 18, 16);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(cx - 6, ty + 4, 12, 10);
+  ctx.fillStyle = '#b91c1c';
+  ctx.fillRect(cx - 10, ty + 18, 20, 62);
+  ctx.fillStyle = '#7f1d1d';
+  ctx.fillRect(cx - 6, ty + 80, 12, 14);
+  ctx.fillRect(cx - 3, ty + 94, 6, 8);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(cx - 6, ty + 24, 5, 42);
+
+  // White pocket square on viewer's right chest
+  ctx.fillStyle = '#e5e7eb';
+  ctx.fillRect(cx + 28, ty + 48, 28, 9);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(cx + 30, ty + 46, 22, 4);
+
+  // === HEAD (Minecraft blocky proportions matching MNC reference) ===
+  const hs = 112;
+  const hx = cx - hs / 2;
+
+  // Neck shadow
+  ctx.fillStyle = '#c89268';
+  ctx.fillRect(cx - 18, headY + hs - 4, 36, 14);
+
+  // Head base skin
+  ctx.fillStyle = '#f1c7a1';
+  ctx.fillRect(hx, headY, hs, hs);
+  // Subtle pixel skin shading
+  ctx.fillStyle = '#e0af86';
+  ctx.fillRect(hx, headY + hs - 14, hs, 14);
+  ctx.fillRect(hx, headY, 8, hs);
+  ctx.fillRect(hx + hs - 8, headY, 8, hs);
+
+  // Hair layered top + bangs + side locks
+  ctx.fillStyle = '#3b1f10';
+  ctx.fillRect(hx - 6, headY - 14, hs + 12, 34);
+  ctx.fillRect(hx - 8, headY + 12, 16, 46);
+  ctx.fillRect(hx + hs - 8, headY + 12, 16, 44);
+  // Bangs fringe
+  ctx.fillRect(hx + 6, headY + 18, 28, 16);
+  ctx.fillRect(hx + 34, headY + 14, 18, 12);
+  ctx.fillRect(hx + 52, headY + 18, 30, 18);
+  ctx.fillRect(hx + 82, headY + 16, 26, 20);
+  // Hair highlights
+  ctx.fillStyle = '#5a321b';
+  ctx.fillRect(hx + 10, headY - 8, 22, 12);
+  ctx.fillRect(hx + 46, headY - 10, 26, 14);
+  ctx.fillRect(hx + 80, headY - 6, 18, 10);
+  // Hair shadows
+  ctx.fillStyle = '#241208';
+  ctx.fillRect(hx - 6, headY + 4, 10, 18);
+  ctx.fillRect(hx + hs - 4, headY + 4, 10, 18);
+
+  // Expressive eyebrows
+  ctx.fillStyle = '#2f180b';
+  const browLift = speaking ? -2 : 0;
+  ctx.fillRect(hx + 18, headY + 40 + browLift, 28, 7);
+  ctx.fillRect(hx + 66, headY + 40 + browLift, 28, 7);
+
+  // Eyes (natural blink!)
+  if (blinking) {
+    ctx.fillStyle = '#241208';
+    ctx.fillRect(hx + 20, headY + 60, 24, 5);
+    ctx.fillRect(hx + 68, headY + 60, 24, 5);
+  } else {
+    // Whites
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(hx + 18, headY + 50, 26, 22);
+    ctx.fillRect(hx + 68, headY + 50, 26, 22);
+    // Dark pupils
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(hx + 28, headY + 50, 16, 22);
+    ctx.fillRect(hx + 68, headY + 50, 16, 22);
+    // Tiny eye glint
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(hx + 30, headY + 52, 4, 4);
+    ctx.fillRect(hx + 70, headY + 52, 4, 4);
+  }
+
+  // Animated lip-sync mouth!
+  drawBlockyMouth(ctx, cx, headY + 86, mouthShape, 1.15);
+
+  // === RIGHT HAND HOLDING BLUE "MNC" MICROPHONE ===
+  const mx = cx - 44;
+  const my = ty + 4 + micBobY;
+  // White cuff + blocky hand
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(mx - 20, my + 78, 34, 10);
+  ctx.fillStyle = '#f1c7a1';
+  ctx.fillRect(mx - 18, my + 42, 34, 38);
+  ctx.fillStyle = '#e0af86';
+  ctx.fillRect(mx - 18, my + 42, 8, 38);
+  // Mic handle
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(mx - 8, my - 10, 18, 62);
+  // Mic blue MNC flag cube
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(mx - 22, my + 12, 46, 30);
+  ctx.fillStyle = '#1e3a8a';
+  ctx.fillRect(mx - 22, my + 36, 46, 6);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 14px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('MNC', mx + 1, my + 26);
+  // Foam mic wind-shield top
+  ctx.fillStyle = '#18181b';
+  ctx.fillRect(mx - 17, my - 38, 36, 30);
+  ctx.fillStyle = '#27272a';
+  ctx.fillRect(mx - 13, my - 42, 28, 6);
+  ctx.fillRect(mx - 13, my - 34, 10, 18);
+}
+
+function drawVictimInterviewFrame(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  seed: number,
+  gender: 'm' | 'f',
+  mouthShape: MouthShape,
+  blinking: boolean,
+  bobY: number,
+  t: number
+): void {
+  ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = false;
+
+  // Dramatic night street bokeh backdrop behind interviewed survivor
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, '#071124');
+  bg.addColorStop(0.58, '#14233d');
+  bg.addColorStop(1, '#0b0e14');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle alternating red/blue police light wash on background
+  const flash = Math.sin(t * 9.5) > 0;
+  ctx.fillStyle = flash ? 'rgba(220,38,38,0.28)' : 'rgba(37,99,235,0.24)';
+  ctx.beginPath();
+  ctx.arc(flash ? w * 0.16 : w * 0.84, h * 0.32, 74, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(250,204,21,0.16)';
+  ctx.fillRect(0, h * 0.72, w, 14);
+
+  // Building silhouettes
+  ctx.fillStyle = 'rgba(6,10,18,0.72)';
+  ctx.fillRect(8, 52, 46, 130);
+  ctx.fillRect(w - 58, 38, 50, 144);
+
+  // Victim palette derived deterministically from victim name
+  const skinTones = ['#f0c6a4', '#dfad86', '#c68a61', '#9c6340'];
+  const hairColors = gender === 'f' ? ['#3b1f10', '#854d0e', '#1c1917', '#7c2d12'] : ['#1f1916', '#3f2718', '#09090b', '#57534e'];
+  const shirtColors = gender === 'f' ? ['#db2777', '#0f766e', '#7c3aed', '#0284c7'] : ['#2563eb', '#16a34a', '#d97706', '#475569'];
+
+  const skin = skinTones[seed % skinTones.length];
+  const hair = hairColors[(seed >> 2) % hairColors.length];
+  const shirt = shirtColors[(seed >> 4) % shirtColors.length];
+
+  const cx = Math.round(w * 0.5);
+  const headY = Math.round(h * 0.2 + bobY);
+
+  // Victim torso
+  ctx.fillStyle = shirt;
+  ctx.fillRect(cx - 56, headY + 96, 112, 120);
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.fillRect(cx - 56, headY + 96, 16, 120);
+  ctx.fillRect(cx + 40, headY + 96, 16, 120);
+  // Collar
+  ctx.fillStyle = skin;
+  ctx.fillRect(cx - 18, headY + 96, 36, 12);
+
+  // Head
+  const hs = 94;
+  const hx = cx - hs / 2;
+  ctx.fillStyle = skin;
+  ctx.fillRect(hx, headY, hs, hs);
+
+  // Hair
+  ctx.fillStyle = hair;
+  ctx.fillRect(hx - 4, headY - 10, hs + 8, 28);
+  ctx.fillRect(hx - 6, headY + 10, 14, gender === 'f' ? 84 : 34);
+  ctx.fillRect(hx + hs - 8, headY + 10, 14, gender === 'f' ? 84 : 34);
+
+  // Worried eyebrows
+  ctx.fillStyle = '#1f1612';
+  ctx.fillRect(hx + 16, headY + 34, 22, 5);
+  ctx.fillRect(hx + 56, headY + 34, 22, 5);
+
+  // Eyes
+  if (blinking) {
+    ctx.fillStyle = '#1f1612';
+    ctx.fillRect(hx + 18, headY + 50, 20, 4);
+    ctx.fillRect(hx + 56, headY + 50, 20, 4);
+  } else {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(hx + 16, headY + 42, 22, 18);
+    ctx.fillRect(hx + 56, headY + 42, 22, 18);
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(hx + 22, headY + 42, 13, 18);
+    ctx.fillRect(hx + 59, headY + 42, 13, 18);
+  }
+
+  // Victim's animated lip-synced mouth!
+  drawBlockyMouth(ctx, cx, headY + 72, mouthShape, 0.96, '#8b4a42');
+
+  // Reporter microphone held near the victim on viewer's right
+  ctx.fillStyle = '#18181b';
+  ctx.fillRect(cx + 42, headY + 86, 22, 22);
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(cx + 40, headY + 108, 26, 18);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 9px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('MNC', cx + 53, headY + 120);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(cx + 48, headY + 126, 10, 50);
+}
+
+function drawPlayerMugshot(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  playerSkin: PlayerSkinConfig | undefined,
+  customImg: HTMLImageElement | null
+): void {
+  ctx.imageSmoothingEnabled = false;
+  // Mugshot height-chart backdrop
+  ctx.fillStyle = '#d4d4d8';
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#a1a1aa';
+  for (let y = 12; y < h; y += 16) {
+    ctx.fillRect(0, y, w, 2);
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.08)';
+  ctx.fillRect(0, 0, w, 14);
+  ctx.fillRect(0, h - 18, w, 18);
+
+  const skinId = playerSkin?.skinId ?? 'builder';
+  const colors = playerSkin?.colors ?? {
+    skin: '#d9a47f',
+    hair: '#4a2e1a',
+    shirt: '#02a8b8',
+    pants: '#34479b',
+    shoes: '#52525b',
+    eyes: '#1e3a8a',
+  };
+
+  // Draw head & torso centered inside the mugshot frame
+  const headSize = Math.round(w * 0.54);
+  const hx = Math.round((w - headSize) / 2);
+  const hy = Math.round(h * 0.16);
+
+  // Shoulders / torso
+  const tw = Math.round(w * 0.68);
+  const tx = Math.round((w - tw) / 2);
+  const ty = hy + headSize - 2;
+  const th = h - ty;
+
+  // Arms + torso canvas
+  const armW = Math.round(tw * 0.22);
+  const chestW = tw - armW * 2;
+  const tc = document.createElement('canvas');
+  tc.width = 64;
+  tc.height = 96;
+  const tctx = tc.getContext('2d');
+  if (tctx) {
+    tctx.imageSmoothingEnabled = false;
+    if (!playerSkin?.imageUrl && isCitySkinId(skinId)) {
+      drawMinecraftTorsoPixels(tctx, getMinecraftSkinById(skinId), 64);
+    } else {
+      drawShirtTexture(tctx, colors, 64);
+    }
+    ctx.drawImage(tc, tx + armW, ty, chestW, th);
+  } else {
+    ctx.fillStyle = colors.shirt;
+    ctx.fillRect(tx + armW, ty, chestW, th);
+  }
+  ctx.fillStyle = colors.shirt;
+  ctx.fillRect(tx, ty, armW, th);
+  ctx.fillRect(tx + tw - armW, ty, armW, th);
+
+  // Slight dark border separating arms & torso
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.fillRect(tx + armW - 1, ty, 2, th);
+  ctx.fillRect(tx + tw - armW - 1, ty, 2, th);
+
+  // Head hair side depth
+  ctx.fillStyle = colors.hair;
+  ctx.fillRect(hx - 4, hy - 4, headSize + 8, headSize * 0.45);
+
+  if (customImg) {
+    ctx.drawImage(customImg, hx, hy, headSize, headSize);
+  } else {
+    const fc = document.createElement('canvas');
+    fc.width = 64;
+    fc.height = 64;
+    const fctx = fc.getContext('2d');
+    if (fctx) {
+      fctx.imageSmoothingEnabled = false;
+      if (isCitySkinId(skinId)) {
+        drawMinecraftFacePixels(fctx, getMinecraftSkinById(skinId), 64);
+      } else {
+        drawFaceTexture(fctx, colors, 64);
+      }
+      ctx.drawImage(fc, hx, hy, headSize, headSize);
+    }
+  }
+
+  // Crisp subtle mugshot outline shadow
+  ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(hx, hy, headSize, headSize);
+}
+
+export function MncNewsBroadcast({
+  crimeReport,
+  clock,
+  effectiveAudioVolume,
+  muted,
+  playerSkin,
+  playerName,
+  liveFeedCanvasRef,
+  onVoiceActiveChange,
+}: MncNewsBroadcastProps) {
+  const anchorCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const victimCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mugshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [activeSpeaker, setActiveSpeaker] = useState<SpeakerRole>('anchor');
+  const [currentSubtitle, setCurrentSubtitle] = useState<string>(crimeReport.reporterLine || crimeReport.headline);
+  const [turnIdx, setTurnIdx] = useState(0);
+
+  // Lip-sync animation refs (zero React re-renders per frame!)
+  const speakingRef = useRef(false);
+  const activeSpeakerRef = useRef<SpeakerRole>('anchor');
+  const mouthShapeRef = useRef<MouthShape>('closed');
+  const lastBoundaryTsRef = useRef(0);
+  const voiceActiveCbRef = useRef(onVoiceActiveChange);
+  voiceActiveCbRef.current = onVoiceActiveChange;
+
+  const isWanted = crimeReport.type === 'procurado';
+  const hasAliveInterview = Boolean(
+    !isWanted &&
+      crimeReport.victimAlive &&
+      crimeReport.phase === 'active' &&
+      (crimeReport.victimInterviewLines?.length ?? 0) > 0
+  );
+
+  // Build ordered broadcast dialogue turns (anchor -> live victim interview if alive -> anchor)
+  const scriptTurns = useMemo<BroadcastTurn[]>(() => {
+    const turns: BroadcastTurn[] = [];
+    if (isWanted) {
+      turns.push({
+        speaker: 'anchor',
+        text: `Atenção, plantão urgente! Foragido é procurado pela polícia na região de ${crimeReport.streetName}. ${
+          crimeReport.wantedClothes ? `Suspeito veste ${crimeReport.wantedClothes}.` : ''
+        }`,
+      });
+      turns.push({
+        speaker: 'anchor',
+        text: `As autoridades pedem ajuda da população para localizar o suspeito. Qualquer informação, ligue imediatamente para o 190.`,
+      });
+      return turns;
+    }
+
+    if (crimeReport.phase === 'iml_arriving') {
+      turns.push({
+        speaker: 'anchor',
+        text: `Atenção ao vivo: a equipe do Instituto Médico Legal acaba de chegar na ${crimeReport.streetName}.`,
+      });
+      return turns;
+    }
+    if (crimeReport.phase === 'iml_bagging') {
+      turns.push({
+        speaker: 'anchor',
+        text: `A perícia isola a área enquanto os técnicos colocam o corpo na bolsa preta na ${crimeReport.streetName}.`,
+      });
+      return turns;
+    }
+    if (crimeReport.phase === 'iml_leaving') {
+      turns.push({
+        speaker: 'anchor',
+        text: `A viatura do IML deixa o local da ocorrência na ${crimeReport.streetName}.`,
+      });
+      return turns;
+    }
+
+    const intro = crimeReport.reporterLines?.[0] || crimeReport.detail || crimeReport.headline;
+    turns.push({ speaker: 'anchor', text: intro });
+
+    if (hasAliveInterview && crimeReport.victimInterviewLines) {
+      for (const vLine of crimeReport.victimInterviewLines) {
+        turns.push({ speaker: 'victim', text: vLine });
+      }
+      turns.push({
+        speaker: 'anchor',
+        text: `A polícia segue em ronda na ${crimeReport.streetName}. Voltamos a qualquer momento com mais informações no MNC Notícias.`,
+      });
+    } else if (crimeReport.reporterLines?.[1]) {
+      turns.push({ speaker: 'anchor', text: crimeReport.reporterLines[1] });
+    }
+    return turns;
+  }, [
+    crimeReport.id,
+    crimeReport.phase,
+    crimeReport.type,
+    crimeReport.streetName,
+    crimeReport.headline,
+    crimeReport.detail,
+    crimeReport.wantedClothes,
+    crimeReport.reporterLines,
+    crimeReport.victimInterviewLines,
+    hasAliveInterview,
+    isWanted,
+  ]);
+
+  // Reset turn sequence when a new crime report or phase starts
+  useEffect(() => {
+    setTurnIdx(0);
+    setActiveSpeaker(scriptTurns[0]?.speaker ?? 'anchor');
+    setCurrentSubtitle(scriptTurns[0]?.text ?? crimeReport.headline);
+  }, [crimeReport.id, crimeReport.phase, scriptTurns, crimeReport.headline]);
+
+  // Render the player's actual skin portrait on the parchment PROCURADO poster!
+  useEffect(() => {
+    if (!isWanted) return;
+    const canvas = mugshotCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (playerSkin?.imageUrl) {
+      const img = new Image();
+      img.onload = () => drawPlayerMugshot(ctx, canvas.width, canvas.height, playerSkin, img);
+      img.onerror = () => drawPlayerMugshot(ctx, canvas.width, canvas.height, playerSkin, null);
+      img.src = playerSkin.imageUrl;
+      return;
+    }
+    drawPlayerMugshot(ctx, canvas.width, canvas.height, playerSkin, null);
+  }, [isWanted, playerSkin, crimeReport.id]);
+
+  // Real Portuguese Voice Synthesis strictly lip-synced to active speaker's mouth!
+  useEffect(() => {
+    const turn = scriptTurns[turnIdx];
+    if (!turn) return;
+
+    activeSpeakerRef.current = turn.speaker;
+    setActiveSpeaker(turn.speaker);
+    setCurrentSubtitle(turn.text);
+
+    const vol = muted ? 0 : Math.max(0, Math.min(1, effectiveAudioVolume / 100));
+    const canSpeak =
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      typeof SpeechSynthesisUtterance !== 'undefined' &&
+      vol > 0.02;
+
+    let cancelled = false;
+    let nextTimer: number | null = null;
+    let watchdogTimer: number | null = null;
+
+    const advance = () => {
+      if (cancelled) return;
+      speakingRef.current = false;
+      mouthShapeRef.current = 'closed';
+      voiceActiveCbRef.current?.(false);
+      nextTimer = window.setTimeout(() => {
+        if (!cancelled) {
+          setTurnIdx((i) => (i + 1) % Math.max(1, scriptTurns.length));
+        }
+      }, 900);
+    };
+
+    if (!canSpeak) {
+      // Silent mode: mouth stays closed, subtitles still advance smoothly
+      speakingRef.current = false;
+      mouthShapeRef.current = 'closed';
+      voiceActiveCbRef.current?.(false);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      nextTimer = window.setTimeout(() => {
+        if (!cancelled) {
+          setTurnIdx((i) => (i + 1) % Math.max(1, scriptTurns.length));
+        }
+      }, 6500);
+      return () => {
+        cancelled = true;
+        if (nextTimer) window.clearTimeout(nextTimer);
+      };
+    }
+
+    try {
+      window.speechSynthesis.cancel();
+      const utt = new SpeechSynthesisUtterance(turn.text);
+      utt.lang = 'pt-BR';
+      utt.volume = Math.min(1, Math.max(0.15, vol));
+
+      const voices = window.speechSynthesis.getVoices();
+      const ptVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('pt'));
+      const preferredAnchor =
+        ptVoices.find((v) => v.lang.toLowerCase() === 'pt-br' && /google|daniel|antonio|felipe|male|brasil/i.test(v.name)) ??
+        ptVoices.find((v) => v.lang.toLowerCase() === 'pt-br') ??
+        ptVoices[0];
+      const preferredVictim =
+        crimeReport.victimGender === 'f'
+          ? ptVoices.find((v) => /maria|luciana|fernanda|francisca|female|mulher|google/i.test(v.name)) ?? preferredAnchor
+          : ptVoices.find((v) => v !== preferredAnchor) ?? preferredAnchor;
+
+      if (turn.speaker === 'anchor') {
+        if (preferredAnchor) utt.voice = preferredAnchor;
+        utt.pitch = 0.9;
+        utt.rate = 1.03;
+      } else {
+        if (preferredVictim) utt.voice = preferredVictim;
+        utt.pitch = crimeReport.victimGender === 'f' ? 1.24 : 1.08;
+        utt.rate = 0.97;
+      }
+
+      utt.onstart = () => {
+        if (cancelled) return;
+        speakingRef.current = true;
+        lastBoundaryTsRef.current = 0;
+        mouthShapeRef.current = 'open';
+        voiceActiveCbRef.current?.(true);
+      };
+      utt.onboundary = (ev) => {
+        if (cancelled) return;
+        speakingRef.current = true;
+        lastBoundaryTsRef.current = performance.now();
+        const idx = typeof ev.charIndex === 'number' ? ev.charIndex : 0;
+        mouthShapeRef.current = shapeFromWord(turn.text.slice(idx, idx + 12));
+      };
+      utt.onend = () => {
+        advance();
+      };
+      utt.onerror = () => {
+        advance();
+      };
+
+      // Safety watchdog in case a mobile WebView drops onend
+      const estMs = Math.max(4500, Math.min(20000, turn.text.length * 95 + 3200));
+      watchdogTimer = window.setTimeout(advance, estMs);
+
+      window.speechSynthesis.speak(utt);
+    } catch {
+      speakingRef.current = false;
+      mouthShapeRef.current = 'closed';
+      nextTimer = window.setTimeout(() => {
+        if (!cancelled) setTurnIdx((i) => (i + 1) % Math.max(1, scriptTurns.length));
+      }, 6500);
+    }
+
+    return () => {
+      cancelled = true;
+      speakingRef.current = false;
+      mouthShapeRef.current = 'closed';
+      voiceActiveCbRef.current?.(false);
+      if (nextTimer) window.clearTimeout(nextTimer);
+      if (watchdogTimer) window.clearTimeout(watchdogTimer);
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    };
+  }, [turnIdx, scriptTurns, effectiveAudioVolume, muted, crimeReport.victimGender]);
+
+  // Smooth 60fps animation loop for BOTH journalist anchor AND interviewed alive victim!
+  useEffect(() => {
+    let raf = 0;
+    const startTs = performance.now();
+    const victimSeed = hashString(crimeReport.victimName || 'vitima');
+    const shapesCycle: MouthShape[] = ['open', 'small', 'wide', 'round', 'open', 'closed'];
+
+    const loop = (now: number) => {
+      const t = (now - startTs) / 1000;
+      const anchorBlink = (t % 4.1) > 3.94;
+      const victimBlink = ((t + 1.4) % 3.7) > 3.55;
+
+      const isActuallySpeaking =
+        speakingRef.current &&
+        (typeof window === 'undefined' || !('speechSynthesis' in window) || window.speechSynthesis.speaking);
+
+      let liveShape: MouthShape = 'closed';
+      if (isActuallySpeaking) {
+        const sinceBoundary = now - lastBoundaryTsRef.current;
+        if (lastBoundaryTsRef.current > 0 && sinceBoundary < 230) {
+          liveShape = mouthShapeRef.current;
+        } else {
+          // Smooth natural syllable pulse synchronized strictly while speechSynthesis.speaking is true
+          liveShape = shapesCycle[Math.floor(t * 9.5) % shapesCycle.length];
+        }
+      }
+
+      const anchorSpeaking = isActuallySpeaking && activeSpeakerRef.current === 'anchor';
+      const victimSpeaking = isActuallySpeaking && activeSpeakerRef.current === 'victim';
+
+      const anchorCanvas = anchorCanvasRef.current;
+      if (anchorCanvas) {
+        const actx = anchorCanvas.getContext('2d');
+        if (actx) {
+          const bobY = anchorSpeaking ? Math.sin(t * 7.2) * 2.2 : Math.sin(t * 1.9) * 1.0;
+          const micBobY = anchorSpeaking ? Math.sin(t * 7.2 + 0.8) * 3.0 : Math.sin(t * 1.9) * 1.0;
+          drawNewsAnchorFrame(
+            actx,
+            anchorCanvas.width,
+            anchorCanvas.height,
+            anchorSpeaking ? liveShape : 'closed',
+            anchorBlink,
+            bobY,
+            micBobY,
+            anchorSpeaking
+          );
+        }
+      }
+
+      const victimCanvas = victimCanvasRef.current;
+      if (victimCanvas) {
+        const vctx = victimCanvas.getContext('2d');
+        if (vctx) {
+          const vBob = victimSpeaking ? Math.sin(t * 8.1) * 2.5 : Math.sin(t * 2.2) * 1.1;
+          drawVictimInterviewFrame(
+            vctx,
+            victimCanvas.width,
+            victimCanvas.height,
+            victimSeed,
+            crimeReport.victimGender ?? 'm',
+            victimSpeaking ? liveShape : 'closed',
+            victimBlink,
+            vBob,
+            t
+          );
+        }
+      }
+
+      raf = requestAnimationFrame(loop);
+    };
+
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [crimeReport.victimName, crimeReport.victimGender]);
+
+  const titleMap: Record<CrimeSceneReport['type'], string> = {
+    homicidio: 'HOMICÍDIO NA CIDADE',
+    tiroteio: 'TROCA DE TIROS',
+    trafico: 'APREENSÃO DE DROGAS',
+    armas: 'APREENSÃO DE ARMAS',
+    assalto: 'ASSALTO À MÃO ARMADA',
+    procurado: 'FORAGIDO É PROCURADO PELA POLÍCIA',
+  };
+
+  const headlineText =
+    activeSpeaker === 'victim' && hasAliveInterview
+      ? 'VÍTIMA RELATA O OCORRIDO AO VIVO'
+      : crimeReport.phase === 'iml_arriving'
+        ? 'IML CHEGA AO LOCAL'
+        : crimeReport.phase === 'iml_bagging'
+          ? 'IML RECOLHE O CORPO'
+          : crimeReport.phase === 'iml_leaving'
+            ? 'IML DEIXA O LOCAL'
+            : titleMap[crimeReport.type] ?? 'PLANTÃO MNC NOTÍCIAS';
+
+  const crimesList = crimeReport.crimesList?.length
+    ? crimeReport.crimesList
+    : isWanted
+      ? ['ROUBO', 'ASSALTO', 'FUGA DA POLÍCIA']
+      : [headlineText];
+
+  const rewardStr = `R$ ${(crimeReport.wantedReward ?? 100000).toLocaleString('pt-BR')}`;
+  const displayWantedName =
+    crimeReport.wantedClothes || crimeReport.suspectDesc
+      ? 'DESCONHECIDO'
+      : (playerName || 'DESCONHECIDO').toUpperCase().slice(0, 14);
+
+  const showVictimPanel = hasAliveInterview && activeSpeaker === 'victim';
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#061229] select-none font-sans">
+      {/* Studio World Map Glowing Backdrop (matching MNC Notícias screenshot) */}
+      <div
+        className="absolute inset-0"
+        style={{
+          background:
+            'radial-gradient(circle at 68% 42%, #1d4ed8 0%, #0b2459 42%, #050d20 82%, #020611 100%)',
+        }}
+      />
+      <svg
+        viewBox="0 0 800 450"
+        className="pointer-events-none absolute inset-0 w-full h-full opacity-35"
+        preserveAspectRatio="xMidYMid slice"
+      >
+        <defs>
+          <pattern id="mnc-grid" width="22" height="22" patternUnits="userSpaceOnUse">
+            <path d="M 22 0 L 0 0 0 22" fill="none" stroke="#3b82f6" strokeWidth="0.6" strokeOpacity="0.45" />
+          </pattern>
+        </defs>
+        <rect width="800" height="450" fill="url(#mnc-grid)" />
+        {/* Stylized pixel world map silhouettes behind the journalist */}
+        <g fill="#38bdf8" fillOpacity="0.42">
+          <rect x="430" y="95" width="46" height="36" />
+          <rect x="444" y="131" width="38" height="32" />
+          <rect x="468" y="163" width="28" height="62" />
+          <rect x="524" y="88" width="96" height="34" />
+          <rect x="518" y="122" width="52" height="68" />
+          <rect x="576" y="122" width="98" height="42" />
+          <rect x="612" y="164" width="68" height="28" />
+          <rect x="668" y="198" width="52" height="32" />
+          <rect x="330" y="110" width="58" height="40" />
+          <rect x="355" y="150" width="42" height="66" />
+        </g>
+        <rect x="0" y="290" width="800" height="3" fill="#60a5fa" fillOpacity="0.45" />
+      </svg>
+
+      {/* Top-Left Red AO VIVO Badge */}
+      <div className="pointer-events-none absolute top-2.5 left-3 z-20 flex items-center gap-1.5 bg-[#b91c1c] px-2.5 py-1 shadow-[0_3px_10px_rgba(0,0,0,0.55)] border border-red-300/30">
+        <span className="w-2.5 h-2.5 rounded-full bg-red-300 animate-pulse" />
+        <span className="text-[11px] sm:text-xs font-black tracking-wider text-white uppercase">
+          AO VIVO
+        </span>
+      </div>
+
+      {/* Top-Right Blue/Red MNC NOTÍCIAS Logo */}
+      <div className="pointer-events-none absolute top-2.5 right-3 z-20 bg-[#0044cc] px-3 py-1 border-b-[4px] border-[#dc2626] shadow-[0_4px_14px_rgba(0,0,0,0.65)] text-center leading-none">
+        <div className="text-lg sm:text-2xl font-black tracking-tight text-white">MNC</div>
+        <div className="text-[8px] sm:text-[9px] font-bold tracking-[0.2em] text-white/95 uppercase mt-0.5">
+          NOTÍCIAS
+        </div>
+      </div>
+
+      {/* Main Split Broadcast Stage */}
+      <div className="absolute inset-x-0 top-0 bottom-[74px] flex items-center px-3 pt-9 pb-2 gap-2">
+        {/* LEFT MONITOR: Wanted Poster (with player's actual skin!) OR Live Victim Interview OR Live 3D Crime Scene */}
+        <div className="relative w-[54%] h-full flex items-center justify-center">
+          {isWanted ? (
+            <div className="w-full h-[94%] max-w-[330px] bg-gradient-to-br from-[#e2cc9e] via-[#d2b482] to-[#b5925d] border-[3px] border-[#523b1e] shadow-[0_10px_28px_rgba(0,0,0,0.72)] -rotate-[1deg] p-2 flex flex-col">
+              {/* Crimson PROCURADO Header */}
+              <div className="bg-[#991b1b] text-[#f5e7cb] text-center font-black tracking-[0.12em] text-lg sm:text-2xl leading-none py-1.5 border border-[#450a0a]">
+                PROCURADO
+              </div>
+              <div className="flex-1 min-h-0 flex gap-2 pt-2">
+                {/* Mugshot Inset with REAL Player Skin */}
+                <div className="w-[46%] h-full bg-[#d4d4d8] border-[3px] border-[#3f3f46] overflow-hidden shrink-0">
+                  <canvas
+                    ref={mugshotCanvasRef}
+                    width={128}
+                    height={160}
+                    className="w-full h-full block [image-rendering:pixelated]"
+                  />
+                </div>
+                {/* Crimes & Reward Column */}
+                <div className="flex-1 min-w-0 flex flex-col justify-between text-[#2b1f12] leading-tight">
+                  <div>
+                    <div className="text-[8px] sm:text-[9px] font-black uppercase tracking-wider text-[#3f2c16]">
+                      NOME:
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-black text-[#991b1b] uppercase truncate">
+                      {displayWantedName}
+                    </div>
+                    <div className="text-[8px] sm:text-[9px] font-black uppercase tracking-wider text-[#3f2c16] mt-1.5">
+                      CRIMES:
+                    </div>
+                    <ul className="mt-0.5 space-y-0.5">
+                      {crimesList.slice(0, 3).map((c) => (
+                        <li key={c} className="text-[8px] sm:text-[9.5px] font-black uppercase text-[#1f160c] truncate">
+                          - {c}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div className="bg-[#991b1b] text-white px-1.5 py-1 text-center border border-[#450a0a]">
+                    <div className="text-[7px] sm:text-[8px] font-bold uppercase tracking-wider opacity-90">
+                      RECOMPENSA:
+                    </div>
+                    <div className="text-[10px] sm:text-xs font-black leading-none mt-0.5">
+                      {rewardStr}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="relative w-full h-[94%] rounded-sm overflow-hidden border-2 border-[#3b82f6]/70 bg-[#070b14] shadow-[0_8px_24px_rgba(0,0,0,0.75)]">
+              {/* Fallback scene snapshot underneath */}
+              {crimeReport.snapshotUrl && (
+                <img
+                  src={crimeReport.snapshotUrl}
+                  alt={headlineText}
+                  className="absolute inset-0 w-full h-full object-cover bg-[#070b14]"
+                />
+              )}
+
+              {/* Live real-time 3D ENG camera feed */}
+              <canvas
+                key={`live-feed-${crimeReport.id}`}
+                ref={liveFeedCanvasRef}
+                width={320}
+                height={180}
+                className={`absolute inset-0 w-full h-full object-cover bg-transparent transition-opacity duration-200 ${
+                  showVictimPanel ? 'opacity-0' : 'opacity-100'
+                }`}
+              />
+
+              {/* Live Victim Interview Closeup (when victim is alive & speaking!) */}
+              {hasAliveInterview && (
+                <canvas
+                  ref={victimCanvasRef}
+                  width={260}
+                  height={200}
+                  className={`absolute inset-0 w-full h-full object-cover [image-rendering:pixelated] transition-opacity duration-200 ${
+                    showVictimPanel ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                />
+              )}
+
+              {/* Monitor corner label */}
+              <div className="pointer-events-none absolute top-1.5 left-1.5 flex items-center gap-1 bg-black/75 px-1.5 py-0.5 text-[8px] sm:text-[9px] font-black text-white uppercase tracking-wider">
+                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+                <span>{showVictimPanel ? `ENTREVISTA • ${crimeReport.victimName}` : 'CAM 14 HD'}</span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* RIGHT HALF: Animated MNC Minecraft News Anchor with Lip-Synced Mouth */}
+        <div className="relative w-[46%] h-full flex items-end justify-center overflow-hidden">
+          <canvas
+            ref={anchorCanvasRef}
+            width={256}
+            height={256}
+            className="h-[104%] w-auto max-w-none block [image-rendering:pixelated] drop-shadow-[0_10px_24px_rgba(0,0,0,0.72)]"
+          />
+        </div>
+      </div>
+
+      {/* BOTTOM MNC BROADCAST LOWER-THIRD GC (exact match to screenshot!) */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col">
+        {/* Red Tab */}
+        <div className="flex">
+          <div
+            className={`px-3 py-0.5 text-[10px] sm:text-xs font-black uppercase tracking-wider text-white ${
+              showVictimPanel ? 'bg-[#d97706]' : 'bg-[#b91c1c]'
+            }`}
+          >
+            {showVictimPanel ? 'ENTREVISTA EXCLUSIVA' : 'ÚLTIMAS NOTÍCIAS'}
+          </div>
+        </div>
+
+        {/* White Headline Bar + Red Clock */}
+        <div className="flex items-stretch h-[30px] sm:h-[34px] shadow-[0_-2px_12px_rgba(0,0,0,0.6)]">
+          <div className="flex-1 min-w-0 bg-[#f4f4f5] flex items-center px-3">
+            <span className="text-[13px] sm:text-[17px] font-black uppercase tracking-tight text-[#09090b] truncate">
+              {headlineText}
+            </span>
+          </div>
+          <div className="w-[58px] sm:w-[68px] shrink-0 bg-[#b91c1c] flex items-center justify-center text-white text-xs sm:text-sm font-black tracking-wide">
+            {crimeReport.timeLabel || clock}
+          </div>
+        </div>
+
+        {/* Black Live Spoken Subtitle Bar */}
+        <div className="bg-[#09090b] px-3 py-1 border-t border-white/10">
+          <div className="text-[9.5px] sm:text-[11px] font-semibold text-white/95 truncate">
+            {showVictimPanel ? `${crimeReport.victimName}: "${currentSubtitle}"` : currentSubtitle}
+          </div>
+        </div>
+
+        {/* Bottom Red MNC + Scrolling Ticker Strip */}
+        <div className="flex items-center h-[19px] bg-[#0f172a] border-t border-white/15 overflow-hidden">
+          <div className="h-full px-2.5 bg-[#991b1b] flex items-center justify-center text-[9px] font-black tracking-wider text-white shrink-0">
+            MNC
+          </div>
+          <div className="flex-1 overflow-hidden px-2.5 text-[9px] sm:text-[9.5px] font-semibold text-white/90 whitespace-nowrap truncate">
+            Autoridades pedem ajuda da população para localizar o suspeito &nbsp;|&nbsp; Qualquer informação ligue: 190 &nbsp;|&nbsp; Local: {crimeReport.streetName}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

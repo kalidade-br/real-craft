@@ -27,6 +27,9 @@ export interface CrimeSceneReport {
   phase: CrimeScenePhase;
   streetName: string;
   victimName: string;
+  victimAlive?: boolean;
+  victimGender?: 'm' | 'f';
+  victimInterviewLines?: string[];
   reporterName: string;
   headline: string;
   detail: string;
@@ -36,6 +39,8 @@ export interface CrimeSceneReport {
   seizedItems?: string[];
   suspectDesc?: string;
   wantedClothes?: string;
+  crimesList?: string[];
+  wantedReward?: number;
   timeLabel: string;
   x: number;
   z: number;
@@ -1172,6 +1177,9 @@ export class CrimeScene3D {
       snapshotUrl: fallbackImg,
       wantedClothes: clothesDesc,
       suspectDesc: clothesDesc,
+      crimesList: ['ROUBO', 'ASSALTO', 'FUGA DA POLÍCIA'],
+      wantedReward: 100000,
+      victimAlive: false,
       timeLabel,
       x: this.lastPlayerPos.x,
       z: this.lastPlayerPos.z,
@@ -1287,6 +1295,21 @@ export class CrimeScene3D {
     this.reporterLineIdx = 0;
     this.reporterLineTimer = 6.5;
 
+    const isAliveVictim = type === 'assalto';
+    const victimGender: 'm' | 'f' = /\b(maria|ana|camila|larissa|sofia|aline|fernanda|amanda|carolina|patr[ií]cia|bruna|mariana|bianca|beatriz|juliana|helena|rosa|marlene|tereza|laura|manuela|isabela|dona)\b/i.test(
+      opts.victimName
+    )
+      ? 'f'
+      : 'm';
+    const victimInterviewLines = isAliveVictim
+      ? [
+          `Foi tudo muito rápido aqui na ${streetName}! Eu levei um susto enorme quando anunciaram o assalto.`,
+          witnessed
+            ? `Consegui ver as roupas do suspeito na hora da fuga e já passei tudo para a polícia.`
+            : `Não consegui ver o rosto direito porque ele saiu correndo muito rápido pela rua.`,
+        ]
+      : undefined;
+
     const fallbackImg = this.drawFallbackSnapshot(type, streetName, headline, knownText);
     this.report = {
       id: this.caseCounter,
@@ -1295,6 +1318,9 @@ export class CrimeScene3D {
       phase: 'active',
       streetName,
       victimName: opts.victimName,
+      victimAlive: isAliveVictim,
+      victimGender,
+      victimInterviewLines,
       reporterName,
       headline,
       detail,
@@ -1303,6 +1329,13 @@ export class CrimeScene3D {
       snapshotUrl: fallbackImg,
       wantedClothes: witnessed && clothesDesc ? clothesDesc : undefined,
       suspectDesc: witnessed && clothesDesc ? clothesDesc : undefined,
+      crimesList:
+        type === 'assalto'
+          ? ['ASSALTO À MÃO ARMADA', 'ROUBO']
+          : type === 'tiroteio'
+            ? ['DISPARO DE ARMA', 'HOMICÍDIO']
+            : ['HOMICÍDIO'],
+      wantedReward: 100000,
       timeLabel,
       x,
       z,
@@ -1654,13 +1687,29 @@ export class CrimeScene3D {
     this.reporterLineIdx = 0;
     this.reporterLineTimer = 6.5;
 
+    const isAliveVictim = !hasBody && type === 'assalto';
+    const victimGender: 'm' | 'f' = /\b(maria|ana|camila|larissa|sofia|aline|fernanda|amanda|carolina|patr[ií]cia|bruna|mariana|bianca|beatriz|juliana|helena|rosa|marlene|tereza|laura|manuela|isabela|dona)\b/i.test(
+      victimName
+    )
+      ? 'f'
+      : 'm';
+    const victimInterviewLines = isAliveVictim
+      ? [
+          `Eu estava passando na ${spot.streetName} quando tudo aconteceu. Graças a Deus a polícia chegou rápido!`,
+          `Fiquei muito assustado, mas estou bem agora e espero que encontrem quem fez isso.`,
+        ]
+      : undefined;
+
     this.report = {
       id: this.caseCounter,
       active: true,
       type,
       phase: 'active',
       streetName: spot.streetName,
-      victimName: hasBody ? victimName : suspectName,
+      victimName: hasBody ? victimName : isAliveVictim ? victimName : suspectName,
+      victimAlive: isAliveVictim,
+      victimGender,
+      victimInterviewLines,
       reporterName,
       headline: info.headline,
       detail: info.detail,
@@ -1668,6 +1717,15 @@ export class CrimeScene3D {
       reporterLines: info.reporterLines,
       seizedItems: info.seizedItems,
       suspectDesc: info.suspectDesc,
+      crimesList:
+        type === 'trafico'
+          ? ['TRÁFICO DE DROGAS']
+          : type === 'armas'
+            ? ['PORTE ILEGAL DE ARMAS']
+            : type === 'assalto'
+              ? ['ROUBO', 'ASSALTO']
+              : ['HOMICÍDIO', 'TIROTEIO'],
+      wantedReward: 100000,
       timeLabel,
       x: spot.x,
       z: spot.z,

@@ -30,6 +30,8 @@ import { CANAL14_REAL_AD_QUERIES, JN_SUSPENSE_VIDEO_ID, JN_THEME_VIDEO_ID } from
 import { searchYouTube } from '../game/youtubeSearch';
 import { fetchOpenTvChannels, OpenTvChannel } from '../game/liveTvApi';
 import { soundManager } from '../game/sound';
+import type { PlayerSkinConfig } from '../game/skins';
+import { MncNewsBroadcast } from './MncNewsBroadcast';
 import { YouTubeTvScreen, YouTubeTvScreenHandle } from './YouTubeTvScreen';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -98,6 +100,8 @@ interface RokuTvScreenProps {
   activeVideoId?: string;
   activeVideoTitle?: string;
   crimeReport?: CrimeSceneReport | null;
+  playerSkin?: PlayerSkinConfig;
+  playerName?: string;
   onBindLiveFeedCanvas?: (canvas: HTMLCanvasElement | null) => void;
   onPlayVideo: (videoId: string, title: string) => void;
   onClearVideo: () => void;
@@ -122,6 +126,8 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     activeVideoId,
     activeVideoTitle,
     crimeReport,
+    playerSkin,
+    playerName,
     onBindLiveFeedCanvas,
     onPlayVideo,
     onClearVideo,
@@ -218,6 +224,7 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
   const jnAudioIframeRef = useRef<HTMLIFrameElement | null>(null);
   const jnAudioReadyRef = useRef(false);
   const [jnAudioPhase, setJnAudioPhase] = useState<'theme' | 'suspense'>('theme');
+  const [voiceSpeaking, setVoiceSpeaking] = useState(false);
   const jnAudioPhaseRef = useRef<'theme' | 'suspense'>('theme');
   jnAudioPhaseRef.current = jnAudioPhase;
   const lastPlantaoIdRef = useRef<number | null>(null);
@@ -443,12 +450,12 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     }
   }, [isShowingRealAds, adIdx, effectiveAudioVolume, muted]);
 
-  // Apply spatial distance volume to Jornal Nacional theme (full) / suspense bed (very low) iframe
+  // Apply spatial distance volume to Jornal Nacional theme (full) / suspense bed (very low, ducks further during voice)
   useEffect(() => {
     if (!isShowingPlantao || !jnAudioReadyRef.current) return;
     const win = jnAudioIframeRef.current?.contentWindow;
     if (!win) return;
-    const factor = jnAudioPhase === 'theme' ? 0.78 : 0.22;
+    const factor = jnAudioPhase === 'theme' ? (voiceSpeaking ? 0.35 : 0.72) : voiceSpeaking ? 0.08 : 0.18;
     const vol = muted ? 0 : Math.max(0, Math.min(100, Math.round(effectiveAudioVolume * factor)));
     try {
       if (vol === 0) {
@@ -460,7 +467,7 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     } catch {
       // ignore cross-origin restrictions
     }
-  }, [isShowingPlantao, jnAudioPhase, effectiveAudioVolume, muted]);
+  }, [isShowingPlantao, jnAudioPhase, voiceSpeaking, effectiveAudioVolume, muted]);
 
   // Boot splash animation when TV wakes up
   useEffect(() => {
@@ -1603,45 +1610,15 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
         const ch = channelList[liveChIdx] ?? channelList[0];
         const showCityPlantao = Boolean(ch.isCityNews && crimeReport?.active);
         if (showCityPlantao && crimeReport) {
-          const titleMap: Record<CrimeSceneReport['type'], string> = {
-            homicidio: 'HOMICÍDIO',
-            tiroteio: 'TROCA DE TIROS',
-            trafico: 'APREENSÃO DE DROGAS',
-            armas: 'APREENSÃO DE ARMAS',
-            assalto: 'ASSALTO FRUSTRADO',
-            procurado: 'PROCURADO PELA POLÍCIA',
-          };
-          const shortTitle =
-            crimeReport.phase === 'iml_arriving'
-              ? 'IML CHEGA AO LOCAL'
-              : crimeReport.phase === 'iml_bagging'
-                ? 'IML RECOLHE O CORPO'
-                : crimeReport.phase === 'iml_leaving'
-                  ? 'IML DEIXA O LOCAL'
-                  : titleMap[crimeReport.type] ?? 'PLANTÃO DE POLÍCIA';
-
-          const subLine =
-            crimeReport.type === 'procurado'
-              ? `Suspeito em fuga${crimeReport.wantedClothes ? ` • ${crimeReport.wantedClothes}` : ''}`
-              : crimeReport.phase === 'iml_arriving'
-                ? `Equipe do Instituto Médico Legal se aproxima da ${crimeReport.streetName}`
-                : crimeReport.phase === 'iml_bagging'
-                  ? `Perícia isola a área enquanto corpo é colocado na bolsa preta em ${crimeReport.streetName}`
-                  : crimeReport.phase === 'iml_leaving'
-                    ? `Viatura do IML deixa a ocorrência na ${crimeReport.streetName}`
-                    : crimeReport.wantedClothes
-                      ? `Suspeito visto na ${crimeReport.streetName}: ${crimeReport.wantedClothes}`
-                      : `Autor desconhecido • Polícia faz ronda na ${crimeReport.streetName}`;
-
           const isThemePhase = jnAudioPhase === 'theme';
           const jnAudioSrc = isThemePhase
             ? `https://www.youtube-nocookie.com/embed/${JN_THEME_VIDEO_ID}?autoplay=1&enablejsapi=1&controls=0&rel=0&playsinline=1`
             : `https://www.youtube-nocookie.com/embed/${JN_SUSPENSE_VIDEO_ID}?autoplay=1&loop=1&playlist=${JN_SUSPENSE_VIDEO_ID}&enablejsapi=1&controls=0&rel=0&playsinline=1`;
-          const jnVolFactor = isThemePhase ? 0.78 : 0.22;
+          const jnVolFactor = isThemePhase ? (voiceSpeaking ? 0.35 : 0.72) : voiceSpeaking ? 0.08 : 0.18;
 
           return (
-            <div className="absolute inset-0 z-10 overflow-hidden bg-[#070b14]">
-              {/* Hidden JN theme (plays ONCE) -> low-volume looping suspense soundtrack (obeys TV spatial volume/mute) */}
+            <div className="absolute inset-0 z-10 overflow-hidden bg-[#061229]">
+              {/* Hidden JN theme (plays ONCE) -> low-volume looping suspense soundtrack (obeys TV spatial volume/mute & ducks under voice) */}
               <iframe
                 ref={jnAudioIframeRef}
                 key={`jn-audio-${crimeReport.id}-${jnAudioPhase}`}
@@ -1673,59 +1650,17 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
                 }}
               />
 
-              {/* Fallback snapshot underneath while live 3D camera warms up (or for wanted alerts) */}
-              {crimeReport.snapshotUrl && (
-                <img
-                  src={crimeReport.snapshotUrl}
-                  alt={shortTitle}
-                  className="absolute inset-0 w-full h-full object-cover bg-[#070b14]"
-                />
-              )}
-
-              {/* True live real-time 3D ENG camera feed (transparent until a valid varied 3D frame arrives) */}
-              {crimeReport.type !== 'procurado' && (
-                <canvas
-                  key={`live-feed-${crimeReport.id}`}
-                  ref={liveFeedCanvasRef}
-                  width={320}
-                  height={180}
-                  className="absolute inset-0 w-full h-full object-cover bg-transparent"
-                />
-              )}
-
-              {/* Subtle top-left corner broadcast tag matching classic Brazilian TV GC */}
-              <div className="pointer-events-none absolute top-3 left-4 text-[13px] font-black tracking-tight text-white/95 drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]">
-                #JN14
-              </div>
-
-              {/* Minimalist Jornal Nacional-style lower-third GC (no victim names, no clutter!) */}
-              <div className="pointer-events-none absolute bottom-3 left-3 right-4 flex items-stretch shadow-[0_6px_18px_rgba(0,0,0,0.55)]">
-                {/* Left stacked logo + orange clock bar */}
-                <div className="w-[74px] sm:w-[82px] shrink-0 flex flex-col">
-                  <div className="flex-1 bg-white flex items-center justify-center px-1.5 py-1">
-                    <span className="text-[19px] font-black leading-none tracking-tighter text-[#0052a5]">
-                      JN<span className="text-[#f59e0b]">.</span>
-                    </span>
-                  </div>
-                  <div className="bg-[#f59e0b] text-white text-[10px] font-black leading-none py-1 text-center tracking-wide">
-                    {crimeReport.timeLabel || clock}
-                  </div>
-                </div>
-
-                {/* Right stacked dark navy headline bar + crisp white subline bar */}
-                <div className="flex-1 min-w-0 flex flex-col justify-end">
-                  <div className="self-start max-w-full bg-[#0b1526]/95 px-3 py-1.5">
-                    <div className="text-base sm:text-xl font-black uppercase tracking-tight text-white leading-none truncate">
-                      {shortTitle}
-                    </div>
-                  </div>
-                  <div className="w-full bg-white/95 px-3 py-1">
-                    <div className="text-[10px] sm:text-[11px] font-bold text-[#0f172a] leading-tight truncate">
-                      {subLine}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              {/* MNC Notícias Broadcast Studio: Animated anchor, real player skin wanted poster, live victim interview & lip-synced pt-BR voice! */}
+              <MncNewsBroadcast
+                crimeReport={crimeReport}
+                clock={clock}
+                effectiveAudioVolume={effectiveAudioVolume}
+                muted={muted}
+                playerSkin={playerSkin}
+                playerName={playerName}
+                liveFeedCanvasRef={liveFeedCanvasRef}
+                onVoiceActiveChange={setVoiceSpeaking}
+              />
             </div>
           );
         }

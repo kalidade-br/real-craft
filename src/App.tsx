@@ -2604,6 +2604,8 @@ export default function App() {
             activeVideoId={screenYt.videoId && YT_ID_RE.test(screenYt.videoId) ? screenYt.videoId : undefined}
             activeVideoTitle={screenYt.title}
             crimeReport={crimeReport}
+            playerSkin={skin}
+            playerName={guestName}
             onBindLiveFeedCanvas={(c) => engineRef.current?.setCrimeLiveFeedCanvas(c)}
             onPlayVideo={(id, title) => engineRef.current?.setActiveTvYouTube(id, title)}
             onClearVideo={() => engineRef.current?.clearActiveTvYouTube()}
