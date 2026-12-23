@@ -1,4 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import {
+  drawMinecraftFacePixels,
+  drawMinecraftTorsoPixels,
+  getMinecraftSkinById,
+  isCitySkinId,
+} from '../game/minecraftSkins';
 import { PlayerSkinConfig } from '../game/skins';
 
 interface SkinPreview3DProps {
@@ -69,6 +75,30 @@ export function SkinPreview3D({ skin, playerName, size = 210 }: SkinPreview3DPro
       img.onload = () => {
         customImg = img;
       };
+    }
+
+    let cityFaceCanvas: HTMLCanvasElement | null = null;
+    let cityTorsoCanvas: HTMLCanvasElement | null = null;
+    if (!skin.imageUrl && isCitySkinId(skin.skinId)) {
+      const spec = getMinecraftSkinById(skin.skinId);
+      const fc = document.createElement('canvas');
+      fc.width = 64;
+      fc.height = 64;
+      const fctx = fc.getContext('2d');
+      if (fctx) {
+        fctx.imageSmoothingEnabled = false;
+        drawMinecraftFacePixels(fctx, spec, 64);
+        cityFaceCanvas = fc;
+      }
+      const tc = document.createElement('canvas');
+      tc.width = 64;
+      tc.height = 96;
+      const tctx = tc.getContext('2d');
+      if (tctx) {
+        tctx.imageSmoothingEnabled = false;
+        drawMinecraftTorsoPixels(tctx, spec, 64);
+        cityTorsoCanvas = tc;
+      }
     }
 
     let raf = 0;
@@ -265,6 +295,26 @@ export function SkinPreview3D({ skin, playerName, size = 210 }: SkinPreview3DPro
               Math.max(...ys) - Math.min(...ys)
             );
             ctx.restore();
+          } else if (cityFaceCanvas) {
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.beginPath();
+            ctx.moveTo(f.pts[0].x, f.pts[0].y);
+            ctx.lineTo(f.pts[1].x, f.pts[1].y);
+            ctx.lineTo(f.pts[2].x, f.pts[2].y);
+            ctx.lineTo(f.pts[3].x, f.pts[3].y);
+            ctx.closePath();
+            ctx.clip();
+            const xs = f.pts.map((p) => p.x);
+            const ys = f.pts.map((p) => p.y);
+            ctx.drawImage(
+              cityFaceCanvas,
+              Math.min(...xs),
+              Math.min(...ys),
+              Math.max(...xs) - Math.min(...xs),
+              Math.max(...ys) - Math.min(...ys)
+            );
+            ctx.restore();
           } else {
             // Hair
             drawPxRect(0, 0, 1, 0.25, c.hair);
@@ -279,6 +329,26 @@ export function SkinPreview3D({ skin, playerName, size = 210 }: SkinPreview3DPro
             drawPxRect(0.375, 0.625, 0.625, 0.75, shadeHex(c.skin, 0.84));
             drawPxRect(0.375, 0.78, 0.625, 0.89, 'rgba(60,28,16,0.55)');
           }
+        } else if (f.overlay === 'shirt' && cityTorsoCanvas) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.beginPath();
+          ctx.moveTo(f.pts[0].x, f.pts[0].y);
+          ctx.lineTo(f.pts[1].x, f.pts[1].y);
+          ctx.lineTo(f.pts[2].x, f.pts[2].y);
+          ctx.lineTo(f.pts[3].x, f.pts[3].y);
+          ctx.closePath();
+          ctx.clip();
+          const xs = f.pts.map((p) => p.x);
+          const ys = f.pts.map((p) => p.y);
+          ctx.drawImage(
+            cityTorsoCanvas,
+            Math.min(...xs),
+            Math.min(...ys),
+            Math.max(...xs) - Math.min(...xs),
+            Math.max(...ys) - Math.min(...ys)
+          );
+          ctx.restore();
         }
       }
 

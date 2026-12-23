@@ -35,6 +35,7 @@ import {
   WorldDetail,
   WorldSummary,
 } from '../game/multiplayerTypes';
+import { getCitySkinPresets } from '../game/minecraftSkins';
 import {
   PlayerSkinConfig,
   sanitizeSkinImageUrl,
@@ -157,9 +158,11 @@ export function MinecraftLobby({
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Skin editor draft
+  // Skin editor draft & category filter
   const [skinDraft, setSkinDraft] = useState<PlayerSkinConfig>(skin);
   const [savingSkin, setSavingSkin] = useState(false);
+  const [skinFilter, setSkinFilter] = useState<'todas' | 'cidade' | 'policia' | 'idosos' | 'criancas' | 'classicas'>('todas');
+  const citySkinPresets = getCitySkinPresets();
 
   useEffect(() => {
     setSkinDraft(skin);
@@ -1222,110 +1225,267 @@ export function MinecraftLobby({
           )}
 
           {/* ==================== STORE (SKIN PACKS) ==================== */}
-          {view === 'store' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2 bg-[#181a1f] border-2 border-black p-3">
-                <div className="flex items-center gap-2.5">
-                  <ShoppingBag className="w-6 h-6 text-[#ffd84d]" />
-                  <div>
-                    <div className="font-pixel text-xs text-white">Pacote de Skins REAL CRAFT</div>
-                    <div className="text-[11px] text-slate-300">Escolha qualquer visual grátis para usar offline ou online.</div>
-                  </div>
-                </div>
-                <button type="button" onClick={() => setView('skins')} className="mc-pe-btn h-9 px-3 text-[11px] shrink-0">
-                  Editor
-                </button>
-              </div>
+          {view === 'store' && (() => {
+            const filters: Array<{ id: typeof skinFilter; label: string }> = [
+              { id: 'todas', label: 'Todas' },
+              { id: 'cidade', label: 'Cidade' },
+              { id: 'policia', label: 'Polícia' },
+              { id: 'idosos', label: 'Idosos' },
+              { id: 'criancas', label: 'Crianças' },
+              { id: 'classicas', label: 'Clássicas' },
+            ];
+            const visibleCity =
+              skinFilter === 'classicas'
+                ? []
+                : citySkinPresets.filter((p) => {
+                    if (skinFilter === 'todas') return true;
+                    if (skinFilter === 'cidade') return p.ageGroup === 'adult';
+                    if (skinFilter === 'policia') return p.ageGroup === 'police';
+                    if (skinFilter === 'idosos') return p.ageGroup === 'elder';
+                    if (skinFilter === 'criancas') return p.ageGroup === 'child';
+                    return true;
+                  });
+            const visibleClassic =
+              skinFilter === 'todas' || skinFilter === 'classicas' ? SKIN_PRESETS : [];
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {SKIN_PRESETS.map((preset) => {
-                  const active = skin.skinId === preset.id && !skin.imageUrl;
-                  const nextSkin: PlayerSkinConfig = {
-                    skinId: preset.id,
-                    colors: { ...preset.colors },
-                    imageUrl: '',
-                  };
-                  return (
-                    <div
-                      key={preset.id}
-                      className={`bg-[#181a1f] border-2 p-2.5 flex flex-col items-center gap-2 ${
-                        active ? 'border-[#8cff66]' : 'border-black'
+            return (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 bg-[#181a1f] border-2 border-black p-3">
+                  <div className="flex items-center gap-2.5">
+                    <ShoppingBag className="w-6 h-6 text-[#ffd84d]" />
+                    <div>
+                      <div className="font-pixel text-xs text-white">Pacote de Skins REAL CRAFT</div>
+                      <div className="text-[11px] text-slate-300">
+                        A skin que você equipar sai das ruas automaticamente.
+                      </div>
+                    </div>
+                  </div>
+                  <button type="button" onClick={() => setView('skins')} className="mc-pe-btn h-9 px-3 text-[11px] shrink-0">
+                    Editor
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {filters.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setSkinFilter(f.id)}
+                      className={`px-2.5 py-1.5 text-[10px] font-bold border-2 ${
+                        skinFilter === f.id
+                          ? 'bg-[#2a3b23] border-[#8cff66] text-[#8cff66]'
+                          : 'bg-[#181a1f] border-black text-slate-300 hover:text-white'
                       }`}
                     >
-                      <div className="flex gap-1">
-                        <span className="w-5 h-5 border border-black" style={{ background: preset.colors.skin }} />
-                        <span className="w-5 h-5 border border-black" style={{ background: preset.colors.hair }} />
-                        <span className="w-5 h-5 border border-black" style={{ background: preset.colors.shirt }} />
-                        <span className="w-5 h-5 border border-black" style={{ background: preset.colors.pants }} />
-                      </div>
-                      <div className="font-pixel text-[11px] text-white text-center truncate w-full">{preset.name}</div>
-                      <button
-                        type="button"
-                        disabled={savingSkin}
-                        onClick={() => {
-                          setSkinDraft(nextSkin);
-                          void handleSaveSkin(nextSkin);
-                        }}
-                        className={`${active ? 'mc-pe-btn' : 'mc-pe-btn-green'} w-full h-9 text-[10px]`}
-                      >
-                        {active ? 'Equipada' : 'Equipar'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* ==================== SKINS EDITOR ==================== */}
-          {view === 'skins' && (
-            <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-4">
-              <div className="bg-[#181a1f] border-2 border-black p-3 flex flex-col items-center justify-center">
-                <SkinPreview3D skin={skinDraft} playerName={displayNameDraft || displayName} size={146} />
-              </div>
-
-              <div className="space-y-3">
-                <div className="bg-[#181a1f] border-2 border-black p-3">
-                  <label className="block text-[11px] font-semibold uppercase text-slate-300 mb-1">
-                    Nome exibido
-                  </label>
-                  <input
-                    type="text"
-                    value={displayNameDraft}
-                    onChange={(e) => setDisplayNameDraft(e.target.value.slice(0, 24))}
-                    placeholder="Seu apelido"
-                    className="w-full min-h-[40px] bg-[#101216] border-2 border-black px-3 text-sm text-white outline-none focus:border-[#8cff66]"
-                  />
+                      {f.label}
+                    </button>
+                  ))}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {SKIN_PRESETS.map((preset) => {
-                    const selected = skinDraft.skinId === preset.id && !skinDraft.imageUrl;
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-h-[52vh] overflow-y-auto pr-1">
+                  {visibleCity.map((preset) => {
+                    const active = skin.skinId === preset.id && !skin.imageUrl;
+                    const nextSkin: PlayerSkinConfig = {
+                      skinId: preset.id,
+                      colors: { ...preset.colors },
+                      imageUrl: '',
+                    };
                     return (
-                      <button
+                      <div
                         key={preset.id}
-                        type="button"
-                        onClick={() =>
-                          setSkinDraft({
-                            skinId: preset.id,
-                            colors: { ...preset.colors },
-                            imageUrl: '',
-                          })
-                        }
-                        className={`p-2 text-left border-2 ${
-                          selected ? 'bg-[#2a3b23] border-[#8cff66]' : 'bg-[#181a1f] border-black'
+                        className={`bg-[#181a1f] border-2 p-2.5 flex flex-col items-center gap-2 ${
+                          active ? 'border-[#8cff66]' : 'border-black'
                         }`}
                       >
-                        <div className="flex gap-1 mb-1">
-                          <span className="w-3.5 h-3.5 border border-black/50" style={{ background: preset.colors.skin }} />
-                          <span className="w-3.5 h-3.5 border border-black/50" style={{ background: preset.colors.shirt }} />
-                          <span className="w-3.5 h-3.5 border border-black/50" style={{ background: preset.colors.pants }} />
+                        <img
+                          src={preset.portraitUrl}
+                          alt={preset.name}
+                          className="w-12 h-12 border-2 border-black [image-rendering:pixelated]"
+                        />
+                        <div className="text-center w-full">
+                          <div className="font-pixel text-[10px] text-white truncate">{preset.name}</div>
+                          <div className="text-[9px] text-slate-400">{preset.tag}</div>
                         </div>
-                        <div className="text-[11px] font-bold text-white truncate">{preset.name}</div>
-                      </button>
+                        <button
+                          type="button"
+                          disabled={savingSkin}
+                          onClick={() => {
+                            setSkinDraft(nextSkin);
+                            void handleSaveSkin(nextSkin);
+                          }}
+                          className={`${active ? 'mc-pe-btn' : 'mc-pe-btn-green'} w-full h-9 text-[10px]`}
+                        >
+                          {active ? 'Equipada' : 'Equipar'}
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {visibleClassic.map((preset) => {
+                    const active = skin.skinId === preset.id && !skin.imageUrl;
+                    const nextSkin: PlayerSkinConfig = {
+                      skinId: preset.id,
+                      colors: { ...preset.colors },
+                      imageUrl: '',
+                    };
+                    return (
+                      <div
+                        key={preset.id}
+                        className={`bg-[#181a1f] border-2 p-2.5 flex flex-col items-center gap-2 ${
+                          active ? 'border-[#8cff66]' : 'border-black'
+                        }`}
+                      >
+                        <div className="flex gap-1 py-3">
+                          <span className="w-5 h-5 border border-black" style={{ background: preset.colors.skin }} />
+                          <span className="w-5 h-5 border border-black" style={{ background: preset.colors.hair }} />
+                          <span className="w-5 h-5 border border-black" style={{ background: preset.colors.shirt }} />
+                          <span className="w-5 h-5 border border-black" style={{ background: preset.colors.pants }} />
+                        </div>
+                        <div className="text-center w-full">
+                          <div className="font-pixel text-[10px] text-white truncate">{preset.name}</div>
+                          <div className="text-[9px] text-slate-400">{preset.tag}</div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingSkin}
+                          onClick={() => {
+                            setSkinDraft(nextSkin);
+                            void handleSaveSkin(nextSkin);
+                          }}
+                          className={`${active ? 'mc-pe-btn' : 'mc-pe-btn-green'} w-full h-9 text-[10px]`}
+                        >
+                          {active ? 'Equipada' : 'Equipar'}
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
+              </div>
+            );
+          })()}
+
+          {/* ==================== SKINS EDITOR ==================== */}
+          {view === 'skins' && (() => {
+            const filters: Array<{ id: typeof skinFilter; label: string }> = [
+              { id: 'todas', label: 'Todas' },
+              { id: 'cidade', label: 'Cidade' },
+              { id: 'policia', label: 'Polícia' },
+              { id: 'idosos', label: 'Idosos' },
+              { id: 'criancas', label: 'Crianças' },
+              { id: 'classicas', label: 'Clássicas' },
+            ];
+            const visibleCity =
+              skinFilter === 'classicas'
+                ? []
+                : citySkinPresets.filter((p) => {
+                    if (skinFilter === 'todas') return true;
+                    if (skinFilter === 'cidade') return p.ageGroup === 'adult';
+                    if (skinFilter === 'policia') return p.ageGroup === 'police';
+                    if (skinFilter === 'idosos') return p.ageGroup === 'elder';
+                    if (skinFilter === 'criancas') return p.ageGroup === 'child';
+                    return true;
+                  });
+            const visibleClassic =
+              skinFilter === 'todas' || skinFilter === 'classicas' ? SKIN_PRESETS : [];
+
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-4">
+                <div className="bg-[#181a1f] border-2 border-black p-3 flex flex-col items-center justify-center gap-2">
+                  <SkinPreview3D skin={skinDraft} playerName={displayNameDraft || displayName} size={146} />
+                  <p className="text-[10px] text-center text-[#8cff66] leading-tight">
+                    A skin equipada sai das ruas automaticamente.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="bg-[#181a1f] border-2 border-black p-3">
+                    <label className="block text-[11px] font-semibold uppercase text-slate-300 mb-1">
+                      Nome exibido
+                    </label>
+                    <input
+                      type="text"
+                      value={displayNameDraft}
+                      onChange={(e) => setDisplayNameDraft(e.target.value.slice(0, 24))}
+                      placeholder="Seu apelido"
+                      className="w-full min-h-[40px] bg-[#101216] border-2 border-black px-3 text-sm text-white outline-none focus:border-[#8cff66]"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {filters.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setSkinFilter(f.id)}
+                        className={`px-2 py-1 text-[10px] font-bold border-2 ${
+                          skinFilter === f.id
+                            ? 'bg-[#2a3b23] border-[#8cff66] text-[#8cff66]'
+                            : 'bg-[#181a1f] border-black text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-[210px] overflow-y-auto pr-1">
+                    {visibleCity.map((preset) => {
+                      const selected = skinDraft.skinId === preset.id && !skinDraft.imageUrl;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            setSkinDraft({
+                              skinId: preset.id,
+                              colors: { ...preset.colors },
+                              imageUrl: '',
+                            })
+                          }
+                          className={`p-2 flex items-center gap-2 text-left border-2 ${
+                            selected ? 'bg-[#2a3b23] border-[#8cff66]' : 'bg-[#181a1f] border-black'
+                          }`}
+                        >
+                          <img
+                            src={preset.portraitUrl}
+                            alt={preset.name}
+                            className="w-8 h-8 shrink-0 border border-black [image-rendering:pixelated]"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-bold text-white truncate">{preset.name}</div>
+                            <div className="text-[9px] text-slate-400 truncate">{preset.tag}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                    {visibleClassic.map((preset) => {
+                      const selected = skinDraft.skinId === preset.id && !skinDraft.imageUrl;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            setSkinDraft({
+                              skinId: preset.id,
+                              colors: { ...preset.colors },
+                              imageUrl: '',
+                            })
+                          }
+                          className={`p-2 text-left border-2 ${
+                            selected ? 'bg-[#2a3b23] border-[#8cff66]' : 'bg-[#181a1f] border-black'
+                          }`}
+                        >
+                          <div className="flex gap-1 mb-1">
+                            <span className="w-3.5 h-3.5 border border-black/50" style={{ background: preset.colors.skin }} />
+                            <span className="w-3.5 h-3.5 border border-black/50" style={{ background: preset.colors.shirt }} />
+                            <span className="w-3.5 h-3.5 border border-black/50" style={{ background: preset.colors.pants }} />
+                          </div>
+                          <div className="text-[10px] font-bold text-white truncate">{preset.name}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
 
                 <div className="bg-[#181a1f] border-2 border-black p-3">
                   <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
@@ -1379,8 +1539,9 @@ export function MinecraftLobby({
                   </button>
                 </div>
               </div>
-            </div>
-          )}
+              </div>
+            );
+          })()}
 
           {/* ==================== ACCOUNT ==================== */}
           {view === 'account' && (

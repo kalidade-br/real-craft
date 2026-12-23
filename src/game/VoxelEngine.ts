@@ -329,6 +329,18 @@ export class VoxelEngine {
   private modalOpen = false;
   private pendingBassShakeAmp = 0;
   private selectedBlock: BlockIdType = BlockId.PLANKS;
+  private playerSkinId: string = (() => {
+    try {
+      const raw = localStorage.getItem('blococraft_player_skin_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { skinId?: unknown };
+        if (typeof parsed.skinId === 'string' && parsed.skinId.trim()) return parsed.skinId.trim();
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'builder';
+  })();
   private playerClothingColors: { shirt: string; pants: string; hair: string; skin: string } = {
     shirt: '#02a8b8',
     pants: '#34479b',
@@ -1113,7 +1125,7 @@ export class VoxelEngine {
     await yieldFrame();
     if (this.disposed) return;
     this.callbacks.onLoadProgress?.(0.70, 'Colocando moradores e viaturas...');
-    this.npcCity3D = new NpcCity3D(this.scene);
+    this.npcCity3D = new NpcCity3D(this.scene, this.playerSkinId);
     this.npcCity3D.setWorldBlockQuery((bx, by, bz) => {
       if (!this.world.inYBounds(by)) return 'empty';
       const id = this.world.getBlock(bx, by, bz);
@@ -1639,6 +1651,20 @@ export class VoxelEngine {
     skin: string;
   }): void {
     this.playerClothingColors = { ...colors };
+  }
+
+  public setPlayerSkin(
+    skinId: string,
+    colors: {
+      shirt: string;
+      pants: string;
+      hair: string;
+      skin: string;
+    }
+  ): void {
+    this.playerSkinId = skinId;
+    this.playerClothingColors = { ...colors };
+    this.npcCity3D?.setExcludedPlayerSkinId(skinId);
   }
 
   public setVirtualSprint(sprinting: boolean): void {

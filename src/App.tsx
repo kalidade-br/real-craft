@@ -559,7 +559,7 @@ export default function App() {
   const skinRef = useRef<PlayerSkinConfig>(skin);
   skinRef.current = skin;
   useEffect(() => {
-    engineRef.current?.setPlayerClothingColors(skin.colors);
+    engineRef.current?.setPlayerSkin(skin.skinId, skin.colors);
   }, [skin]);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -4534,6 +4534,7 @@ export default function App() {
           setAccount(profile);
           setSkin(profile.skin);
           setGuestName(profile.displayName);
+          engineRef.current?.setPlayerSkin(profile.skin.skinId, profile.skin.colors);
           mpClientRef.current?.sendSkinUpdate(profile.displayName, profile.skin);
         }}
         onLogout={() => {
@@ -4543,6 +4544,7 @@ export default function App() {
         onSkinChange={(nextSkin, nextName) => {
           setSkin(nextSkin);
           setGuestName(nextName);
+          engineRef.current?.setPlayerSkin(nextSkin.skinId, nextSkin.colors);
           try {
             localStorage.setItem('blococraft_player_skin_v1', JSON.stringify(nextSkin));
             localStorage.setItem('blococraft_player_name', nextName);

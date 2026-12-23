@@ -164,6 +164,13 @@ interface PedestrianEntity {
   bloodMesh?: Mesh | null;
   handsUpTimer?: number;
   robbedCooldown?: number;
+  weaponKind?: 'pistol' | 'rifle';
+  customMeta?: {
+    name: string;
+    personalityLabel: string;
+    badgeColor: string;
+    thought: string;
+  };
 }
 
 interface PatrolWaypoint {
@@ -184,6 +191,8 @@ interface PoliceCarEntity {
   driverHeadPivot: TransformNode | null;
   driverNode: TransformNode | null;
   partnerNode: TransformNode | null;
+  driverSkinId?: string;
+  partnerSkinId?: string;
   steeringWheel: TransformNode | null;
   beaconLeftMat: StandardMaterial;
   beaconRightMat: StandardMaterial;
@@ -442,8 +451,11 @@ export class NpcCity3D {
     message: '',
   };
 
-  constructor(scene: Scene) {
+  private excludedPlayerSkinId: string | null = null;
+
+  constructor(scene: Scene, excludedPlayerSkinId?: string | null) {
     this.scene = scene;
+    this.excludedPlayerSkinId = excludedPlayerSkinId?.trim() || null;
     this.root = new TransformNode('npc_city_root', scene);
 
     // Create 2 shared ZERO-LAG crimson PointLights pooled across the 2 closest PM patrol cars!
@@ -521,6 +533,7 @@ export class NpcCity3D {
     this.footOffA = this.createPedestrian('pm_stop_off_a', 'police');
     this.footOffA.stationed = true;
     this.footOffA.visible = false;
+    this.footOffA.weaponKind = 'rifle';
     this.footOffA.root.setEnabled(false);
     this.attachRealisticWeapon(this.footOffA.armR, 'rifle', this.footOffA.ownMaterials, 'pm_stop_a_w');
     this.pedestrians.push(this.footOffA);
@@ -528,6 +541,7 @@ export class NpcCity3D {
     this.footOffB = this.createPedestrian('pm_stop_off_b', 'police');
     this.footOffB.stationed = true;
     this.footOffB.visible = false;
+    this.footOffB.weaponKind = 'pistol';
     this.footOffB.root.setEnabled(false);
     this.attachRealisticWeapon(this.footOffB.armR, 'pistol', this.footOffB.ownMaterials, 'pm_stop_b_w');
     this.pedestrians.push(this.footOffB);
@@ -804,6 +818,13 @@ export class NpcCity3D {
     ent.stationed = true;
     ent.behavior = 'idle_look';
     ent.profile.thought = thought;
+    ent.weaponKind = weapon;
+    ent.customMeta = {
+      name: ent.profile.name,
+      personalityLabel: ent.profile.personalityLabel,
+      badgeColor: ent.profile.badgeColor,
+      thought,
+    };
     ent.visible = true;
     ent.root.position.set(x, y, z);
     ent.root.rotation.y = yaw;
@@ -826,6 +847,12 @@ export class NpcCity3D {
     ent.profile.personalityLabel = 'Colega de cela';
     ent.profile.badgeColor = '#f59e0b';
     ent.profile.thought = thought;
+    ent.customMeta = {
+      name,
+      personalityLabel: 'Colega de cela',
+      badgeColor: '#f59e0b',
+      thought,
+    };
     ent.x = x;
     ent.y = y;
     ent.z = z;
@@ -840,6 +867,115 @@ export class NpcCity3D {
     ent.root.setEnabled(true);
     this.cellmateIds.add(id);
     this.pedestrians.push(ent);
+  }
+
+  /**
+   * Immediately updates the skin excluded from appearing on city streets, police, or cellmates.
+   * Any active NPC currently wearing that skin is cleanly rebuilt with a different allowed skin.
+   */
+  public setExcludedPlayerSkinId(skinId: string | null): void {
+    const next = skinId?.trim() || null;
+    if (next === this.excludedPlayerSkinId) return;
+    this.excludedPlayerSkinId = next;
+    if (!next) return;
+
+    // 1. Rebuild any pedestrian/officer/cellmate wearing the player's newly chosen skin
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      const old = this.pedestrians[i];
+      if (old.profile.skinSpec.id !== next) continue;
+
+      const fresh = this.createPedestrian(old.id, old.profile.ageGroup, old.policeCarId);
+      fresh.x = old.x;
+      fresh.y = old.y;
+      fresh.z = old.z;
+      fresh.yaw = old.yaw;
+      fresh.homeYaw = old.homeYaw;
+      fresh.cellKey = old.cellKey;
+      fresh.targetCellKey = old.targetCellKey;
+      fresh.prevCellKey = old.prevCellKey;
+      fresh.behavior = old.behavior;
+      fresh.behaviorTimer = old.behaviorTimer;
+      fresh.reactionType = old.reactionType;
+      fresh.visible = old.visible;
+      fresh.stationed = old.stationed;
+      fresh.hp = old.hp;
+      fresh.dead = old.dead;
+      fresh.corpseTimer = old.corpseTimer;
+      fresh.bloodMesh = old.bloodMesh;
+      fresh.handsUpTimer = old.handsUpTimer;
+      fresh.robbedCooldown = old.robbedCooldown;
+      fresh.weaponKind = old.weaponKind;
+      fresh.customMeta = old.customMeta;
+
+      if (old.customMeta) {
+        fresh.profile.name = old.customMeta.name;
+        fresh.profile.personalityLabel = old.customMeta.personalityLabel;
+        fresh.profile.badgeColor = old.customMeta.badgeColor;
+        fresh.profile.thought = old.customMeta.thought;
+      }
+
+      fresh.root.position.set(old.x, old.y, old.z);
+      fresh.root.rotation.y = old.yaw;
+      fresh.root.setEnabled(old.root.isEnabled());
+      if (old.dead) {
+        fresh.root.rotation.x = old.root.rotation.x;
+        fresh.root.rotation.z = old.root.rotation.z;
+      }
+      if (old.weaponKind) {
+        this.attachRealisticWeapon(fresh.armR, old.weaponKind, fresh.ownMaterials, `${fresh.id}_wpn`);
+      }
+
+      // Cleanly dispose old NPC visual resources
+      old.root.dispose(false, false);
+      old.ownMaterials.forEach((m) => m.dispose());
+      old.ownTextures.forEach((t) => t.dispose());
+      old.bubbleMat.dispose();
+      old.bubbleTex.dispose();
+
+      this.pedestrians[i] = fresh;
+      if (this.footOffA?.id === fresh.id) this.footOffA = fresh;
+      if (this.footOffB?.id === fresh.id) this.footOffB = fresh;
+    }
+
+    // 2. Refresh police car driver/partner meshes if either wore the excluded skin
+    for (const car of this.policeCars) {
+      if (car.parked) continue;
+      const isPickup = car.model === 'pickup';
+      const seatZ = isPickup ? 0.36 : 0.14;
+      const officer = this.pedestrians.find((p) => p.id === car.officerNpcId);
+      if (car.driverSkinId === next && officer) {
+        const wasEnabled = car.driverNode?.isEnabled() ?? true;
+        car.driverNode?.dispose(false, false);
+        const drv = this.buildCarOfficer(`${car.id}_drv`, officer.profile.skinSpec, car.root, -0.38, seatZ, true);
+        if (isPickup) drv.root.position.y = 0.76;
+        drv.root.setEnabled(wasEnabled);
+        car.driverNode = drv.root;
+        car.driverHeadPivot = drv.headPivot;
+        car.driverSkinId = officer.profile.skinSpec.id;
+      }
+      if (car.partnerSkinId === next) {
+        const wasEnabled = car.partnerNode?.isEnabled() ?? true;
+        car.partnerNode?.dispose(false, false);
+        const avoidDriver = car.driverSkinId ?? officer?.profile.skinSpec.id;
+        const partnerSkin =
+          MINECRAFT_PEOPLE_SKINS.find(
+            (s) => s.ageGroup === 'police' && s.id !== next && s.id !== avoidDriver
+          ) ??
+          MINECRAFT_PEOPLE_SKINS.find((s) => s.ageGroup === 'police' && s.id !== next) ??
+          MINECRAFT_PEOPLE_SKINS.find((s) => s.ageGroup === 'police')!;
+        const prt = this.buildCarOfficer(`${car.id}_prt`, partnerSkin, car.root, 0.38, seatZ - 0.04, false);
+        if (isPickup) prt.root.position.y = 0.76;
+        prt.root.setEnabled(wasEnabled);
+        car.partnerNode = prt.root;
+        car.partnerSkinId = partnerSkin.id;
+      }
+    }
+
+    // Recalculate active used face IDs cleanly so subsequent respawns stay diverse
+    this.usedFaceIds.clear();
+    for (const p of this.pedestrians) {
+      this.usedFaceIds.add(p.profile.faceId);
+    }
   }
 
   private getOrCreateFaceMat(skin: MinecraftSkinSpec): StandardMaterial {
@@ -993,7 +1129,14 @@ export class NpcCity3D {
     kind: NpcAgeGroup,
     policeCarId?: string
   ): PedestrianEntity {
-    const profile = generateNpcProfile(id, kind, this.usedFaceIds, this.usedCombos, this.usedNames);
+    const profile = generateNpcProfile(
+      id,
+      kind,
+      this.usedFaceIds,
+      this.usedCombos,
+      this.usedNames,
+      this.excludedPlayerSkinId ?? undefined
+    );
     const ownMats: StandardMaterial[] = [];
     const ownTex: DynamicTexture[] = [];
 
@@ -1544,6 +1687,8 @@ export class NpcCity3D {
     let driverHeadPivot: TransformNode | null = null;
     let driverNode: TransformNode | null = null;
     let partnerNode: TransformNode | null = null;
+    let driverSkinId: string | undefined;
+    let partnerSkinId: string | undefined;
     let steeringWheel: TransformNode | null = null;
     if (!parked) {
       steeringWheel = new TransformNode(`${carId}_swheel`, this.scene);
@@ -1559,14 +1704,24 @@ export class NpcCity3D {
       const drv = this.buildCarOfficer(`${carId}_drv`, officer.profile.skinSpec, carRoot, -0.38, seatZ, true);
       driverHeadPivot = drv.headPivot;
       driverNode = drv.root;
+      driverSkinId = officer.profile.skinSpec.id;
       if (isPickup) {
         drv.root.position.y = 0.76;
       }
       const partnerSkin =
-        MINECRAFT_PEOPLE_SKINS.find((s) => s.ageGroup === 'police' && s.id !== officer.profile.skinSpec.id) ??
+        MINECRAFT_PEOPLE_SKINS.find(
+          (s) =>
+            s.ageGroup === 'police' &&
+            s.id !== officer.profile.skinSpec.id &&
+            s.id !== this.excludedPlayerSkinId
+        ) ??
+        MINECRAFT_PEOPLE_SKINS.find(
+          (s) => s.ageGroup === 'police' && s.id !== this.excludedPlayerSkinId
+        ) ??
         officer.profile.skinSpec;
       const prt = this.buildCarOfficer(`${carId}_prt`, partnerSkin, carRoot, 0.38, seatZ - 0.04, false);
       partnerNode = prt.root;
+      partnerSkinId = partnerSkin.id;
       if (isPickup) {
         prt.root.position.y = 0.76;
       }
@@ -1716,6 +1871,8 @@ export class NpcCity3D {
       driverHeadPivot,
       driverNode,
       partnerNode,
+      driverSkinId,
+      partnerSkinId,
       steeringWheel,
       beaconLeftMat,
       beaconRightMat,

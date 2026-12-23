@@ -675,3 +675,75 @@ export function getMinecraftPortraitDataUrl(skinId: string): string {
 export function getMinecraftSkinById(skinId: string): MinecraftSkinSpec {
   return MINECRAFT_PEOPLE_SKINS.find((s) => s.id === skinId) ?? MINECRAFT_PEOPLE_SKINS[0];
 }
+
+export function isCitySkinId(skinId: string | undefined): boolean {
+  if (!skinId) return false;
+  return MINECRAFT_PEOPLE_SKINS.some((s) => s.id === skinId);
+}
+
+export interface CitySkinPreset {
+  id: string;
+  name: string;
+  tag: string;
+  ageGroup: NpcAgeGroup;
+  colors: {
+    skin: string;
+    hair: string;
+    shirt: string;
+    pants: string;
+    shoes: string;
+    eyes: string;
+  };
+  portraitUrl: string;
+}
+
+const CITY_SKIN_LABELS: Record<string, string> = {
+  mc_galaxy_hoodie: 'Moletom Galáxia',
+  mc_pastel_girl: 'Rosa Pastel',
+  mc_flannel_beard: 'Xadrez Barba',
+  mc_afro_street: 'Afro Street',
+  mc_denim_guy: 'Jaqueta Jeans',
+  mc_blonde_overalls: 'Jardineira',
+  mc_gamer_glasses: 'Gamer Óculos',
+  mc_mint_bob: 'Menta Bob',
+  mc_sport_jersey: 'Camisa Brasil',
+  mc_redhead_floral: 'Ruiva Floral',
+  mc_purple_polo: 'Polo Roxa',
+  mc_elder_woman: 'Dona Rosa',
+  mc_elder_man: 'Seu Antônio',
+  mc_kid_boy_school: 'Uniforme Escolar',
+  mc_kid_girl_pigtails: 'Maria-Chiquinha',
+  mc_kid_boy_gamer: 'Garoto Gamer',
+  mc_police_1: 'Policial 1',
+  mc_police_2: 'Policial 2',
+  mc_police_3: 'Policial Fem.',
+};
+
+const AGE_GROUP_TAGS: Record<NpcAgeGroup, string> = {
+  adult: 'Cidade',
+  elder: 'Idoso',
+  child: 'Criança',
+  police: 'Polícia',
+};
+
+let cachedCityPresets: CitySkinPreset[] | null = null;
+
+export function getCitySkinPresets(): CitySkinPreset[] {
+  if (cachedCityPresets) return cachedCityPresets;
+  cachedCityPresets = MINECRAFT_PEOPLE_SKINS.map((s) => ({
+    id: s.id,
+    name: CITY_SKIN_LABELS[s.id] ?? s.names[0] ?? s.id,
+    tag: AGE_GROUP_TAGS[s.ageGroup],
+    ageGroup: s.ageGroup,
+    colors: {
+      skin: s.skinHex,
+      hair: s.hairHex,
+      shirt: s.shirtHex,
+      pants: s.pantsHex,
+      shoes: s.shoeHex,
+      eyes: s.eyeHex,
+    },
+    portraitUrl: getMinecraftPortraitDataUrl(s.id),
+  }));
+  return cachedCityPresets;
+}

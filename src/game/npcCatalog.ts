@@ -563,17 +563,23 @@ export function generateNpcProfile(
   kind: NpcAgeGroup,
   usedFaceIds: Set<string>,
   usedCombos: Set<string>,
-  usedNames: Set<string>
+  usedNames: Set<string>,
+  excludeSkinId?: string
 ): NpcProfile {
-  // Pick a distinct Minecraft skin so active pedestrians never look like clones!
+  // Pick a distinct Minecraft skin so active pedestrians never look like clones,
+  // and NEVER spawn the exact skin currently equipped by the player!
   const candidates = MINECRAFT_PEOPLE_SKINS.filter((f) => {
     if (kind === 'police') return f.ageGroup === 'police';
     if (kind === 'child') return f.ageGroup === 'child';
     if (kind === 'elder') return f.ageGroup === 'elder';
     return f.ageGroup === 'adult';
   });
-  const unused = candidates.filter((f) => !usedFaceIds.has(f.id));
-  const skinPool = unused.length > 0 ? unused : candidates;
+  const allowed = excludeSkinId
+    ? candidates.filter((f) => f.id !== excludeSkinId)
+    : candidates;
+  const eligible = allowed.length > 0 ? allowed : candidates;
+  const unused = eligible.filter((f) => !usedFaceIds.has(f.id));
+  const skinPool = unused.length > 0 ? unused : eligible;
   const skin = pick(skinPool);
   usedFaceIds.add(skin.id);
   usedCombos.add(skin.id);
