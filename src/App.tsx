@@ -176,7 +176,7 @@ import {
 import { BlockRotation, BlockShape, BlockShapeType, NIB_SIZE_OPTIONS, NibSizeIndex } from './game/shapes';
 import { soundManager } from './game/sound';
 import { getBlockPreviewUrl } from './game/textures';
-import { ControlMode, ScreenYouTubeInfo, SeatedFurnitureInfo, TimeOfDay, TvRemoteInfo, VoxelEngine } from './game/VoxelEngine';
+import { ControlMode, ScreenYouTubeInfo, SeatedFurnitureInfo, TimeOfDay, TvRemoteInfo, VoxelEngine, WeaponHudState } from './game/VoxelEngine';
 import {
   getDefaultGraphicsSettings,
   GRAPHICS_PRESETS,
@@ -434,6 +434,7 @@ export default function App() {
     message: '',
   });
   const [crimeReport, setCrimeReport] = useState<CrimeSceneReport | null>(null);
+  const [weaponHud, setWeaponHud] = useState<WeaponHudState | null>(null);
   const [nearbyCitizens, setNearbyCitizens] = useState<NearbyCitizenOption[]>([]);
   const [npcDialog, setNpcDialog] = useState<NpcDialogSnapshot | null>(null);
   const [tvRemote, setTvRemote] = useState<TvRemoteInfo | null>(null);
@@ -1390,6 +1391,20 @@ export default function App() {
       },
       onCrimeReportChange: (report) => {
         setCrimeReport(report);
+      },
+      onWeaponStateChange: (st) => {
+        setWeaponHud(st);
+      },
+      onRobberyCashEarned: (amount) => {
+        const cur = bankAccountRef.current;
+        const credited: BankAccountState = {
+          ...cur,
+          cashBalance: Math.round((cur.cashBalance + amount) * 100) / 100,
+          updatedAt: new Date().toISOString(),
+        };
+        saveLocalAccount(credited);
+        bankAccountRef.current = credited;
+        setBankAccount(credited);
       },
       });
       setWebglUnavailable(false);
@@ -2589,6 +2604,7 @@ export default function App() {
             activeVideoId={screenYt.videoId && YT_ID_RE.test(screenYt.videoId) ? screenYt.videoId : undefined}
             activeVideoTitle={screenYt.title}
             crimeReport={crimeReport}
+            onBindLiveFeedCanvas={(c) => engineRef.current?.setCrimeLiveFeedCanvas(c)}
             onPlayVideo={(id, title) => engineRef.current?.setActiveTvYouTube(id, title)}
             onClearVideo={() => engineRef.current?.clearActiveTvYouTube()}
             onTogglePower={() => engineRef.current?.toggleActiveTvPower()}
@@ -3112,13 +3128,128 @@ export default function App() {
             </div>
           </div>
 
-          {/* Center Crosshair (PC Mode) */}
-          {isActivelyPlaying && controlMode === 'pc' && (
-            <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
-              <div className="relative w-5 h-5">
-                <div className="absolute left-1/2 top-0 -translate-x-1/2 w-[2px] h-full bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
-                <div className="absolute top-1/2 left-0 -translate-y-1/2 h-[2px] w-full bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+          {/* Center Crosshair / Weapon Aim Dot & Hitmarker (PC & Mobile when holding a gun) */}
+          {isActivelyPlaying && (controlMode === 'pc' || weaponHud) && (
+            <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+              {weaponHud ? (
+                <div className="relative flex items-center justify-center">
+                  {/* Always-visible crisp center dot */}
+                  <div
+                    className={`rounded-full shadow-[0_0_4px_rgba(0,0,0,0.95)] transition-all duration-75 ${
+                      weaponHud.ads
+                        ? 'w-1.5 h-1.5 bg-red-500 ring-1 ring-white/90'
+                        : 'w-1.5 h-1.5 bg-white ring-1 ring-black/75'
+                    }`}
+                  />
+                  {/* Dynamic crosshair ticks (tighten when aiming / ADS) */}
+                  {!weaponHud.ads && (() => {
+                    const gap = 7 + Math.round(weaponHud.spread * 16);
+                    return (
+                      <>
+                        <div className="absolute w-[2px] h-2.5 bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" style={{ transform: `translateY(-${gap}px)` }} />
+                        <div className="absolute w-[2px] h-2.5 bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" style={{ transform: `translateY(${gap}px)` }} />
+                        <div className="absolute h-[2px] w-2.5 bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" style={{ transform: `translateX(-${gap}px)` }} />
+                        <div className="absolute h-[2px] w-2.5 bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" style={{ transform: `translateX(${gap}px)` }} />
+                      </>
+                    );
+                  })()}
+                  {/* Crisp Hitmarker X on bullet impact */}
+                  {weaponHud.hitMarker !== 'none' && (
+                    <div
+                      className={`absolute w-5 h-5 flex items-center justify-center rotate-45 ${
+                        weaponHud.hitMarker === 'kill' || weaponHud.hitMarker === 'headshot'
+                          ? 'text-red-500'
+                          : 'text-white'
+                      }`}
+                    >
+                      <div className="absolute w-[2px] h-full bg-current shadow" />
+                      <div className="absolute h-[2px] w-full bg-current shadow" />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="relative w-5 h-5">
+                  <div className="absolute left-1/2 top-0 -translate-x-1/2 w-[2px] h-full bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+                  <div className="absolute top-1/2 left-0 -translate-y-1/2 h-[2px] w-full bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Contextual Robbery Prompt when aiming at a scared civilian */}
+          {isActivelyPlaying && weaponHud?.robTarget && (
+            <div className="pointer-events-auto fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-30">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.robAimedNpc()}
+                className="cursor-pointer flex items-center gap-2 rounded-xl bg-red-600/95 hover:bg-red-500 border border-yellow-300/80 px-3.5 py-2 text-xs font-black uppercase tracking-wide text-white shadow-2xl active:scale-95"
+              >
+                <span>💰</span>
+                <span>
+                  {controlMode === 'pc' ? '[E] Assaltar ' : 'Assaltar '}
+                  {weaponHud.robTarget.name}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {/* Compact Weapon Ammo & ADS Controls */}
+          {isActivelyPlaying && weaponHud && (
+            <div className="fixed bottom-20 sm:bottom-6 right-3 sm:right-5 z-30 flex flex-col items-end gap-2">
+              <div className="pointer-events-none rounded-xl bg-slate-950/85 border border-white/15 px-3 py-1.5 text-right shadow-xl">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                  {weaponHud.name}
+                  {weaponHud.ads ? ' • MIRA' : ''}
+                </div>
+                <div className="text-lg font-black leading-none text-white mt-0.5 tabular-nums">
+                  {weaponHud.reloading ? (
+                    <span className="text-xs text-yellow-300">Recarregando...</span>
+                  ) : (
+                    <>
+                      {weaponHud.ammo}
+                      <span className="text-xs text-white/60"> / {weaponHud.maxAmmo}</span>
+                    </>
+                  )}
+                </div>
+                {controlMode === 'pc' && (
+                  <div className="text-[9px] text-white/60 mt-0.5">
+                    Clique: Atirar • Botão dir: Mirar • R: Recarregar
+                  </div>
+                )}
               </div>
+
+              {controlMode === 'mobile' && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.reloadWeapon()}
+                    className="cursor-pointer rounded-xl bg-slate-900/90 border border-white/25 px-2.5 py-2 text-[10px] font-black uppercase text-white active:scale-95"
+                  >
+                    R
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.toggleWeaponAds()}
+                    className={`cursor-pointer rounded-xl border px-3 py-2 text-[11px] font-black uppercase active:scale-95 ${
+                      weaponHud.ads
+                        ? 'bg-amber-400 border-amber-200 text-slate-950'
+                        : 'bg-slate-900/90 border-white/25 text-white'
+                    }`}
+                  >
+                    Mirar
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.fireWeapon();
+                    }}
+                    className="cursor-pointer rounded-xl bg-red-600/95 border border-red-300/70 px-4 py-2.5 text-xs font-black uppercase text-white shadow-xl active:scale-95"
+                  >
+                    Atirar
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

@@ -627,6 +627,195 @@ class SoundManager {
       }, fireAtMs);
     }
   }
+
+  public playWeaponShot(kind: 'pistol' | 'revolver' | 'rifle' | 'shotgun'): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const cfg =
+      kind === 'shotgun'
+        ? { crackDur: 0.24, cutoff: 3400, crackGain: 0.62, boomFreq: 118, boomEnd: 30, boomGain: 0.56, echoDelay: 0.11 }
+        : kind === 'revolver'
+          ? { crackDur: 0.19, cutoff: 4200, crackGain: 0.56, boomFreq: 148, boomEnd: 34, boomGain: 0.48, echoDelay: 0.095 }
+          : kind === 'rifle'
+            ? { crackDur: 0.12, cutoff: 5800, crackGain: 0.52, boomFreq: 195, boomEnd: 48, boomGain: 0.36, echoDelay: 0.075 }
+            : { crackDur: 0.14, cutoff: 4900, crackGain: 0.46, boomFreq: 175, boomEnd: 42, boomGain: 0.38, echoDelay: 0.08 };
+
+    const crackSamples = Math.max(1, Math.floor(ctx.sampleRate * cfg.crackDur));
+    const crackBuf = ctx.createBuffer(1, crackSamples, ctx.sampleRate);
+    const data = crackBuf.getChannelData(0);
+    for (let i = 0; i < crackSamples; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (crackSamples * 0.13));
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = crackBuf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(cfg.cutoff, now);
+    filter.frequency.exponentialRampToValueAtTime(260, now + cfg.crackDur);
+    filter.Q.value = 1.25;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(cfg.crackGain, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + cfg.crackDur);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(cfg.boomFreq + Math.random() * 14, now);
+    osc.frequency.exponentialRampToValueAtTime(cfg.boomEnd, now + 0.15);
+    const bGain = ctx.createGain();
+    bGain.gain.setValueAtTime(cfg.boomGain, now);
+    bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    osc.connect(bGain);
+    bGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.18);
+
+    const echoSamples = Math.max(1, Math.floor(ctx.sampleRate * 0.28));
+    const echoBuf = ctx.createBuffer(1, echoSamples, ctx.sampleRate);
+    const eData = echoBuf.getChannelData(0);
+    for (let i = 0; i < echoSamples; i++) {
+      eData[i] = (Math.random() * 2 - 1) * Math.exp(-i / (echoSamples * 0.28));
+    }
+    const eSrc = ctx.createBufferSource();
+    eSrc.buffer = echoBuf;
+    const eFilter = ctx.createBiquadFilter();
+    eFilter.type = 'bandpass';
+    eFilter.frequency.value = 620;
+    eFilter.Q.value = 0.8;
+    const eGain = ctx.createGain();
+    eGain.gain.setValueAtTime(0.001, now);
+    eGain.gain.setValueAtTime(cfg.crackGain * 0.26, now + cfg.echoDelay);
+    eGain.gain.exponentialRampToValueAtTime(0.001, now + cfg.echoDelay + 0.26);
+    eSrc.connect(eFilter);
+    eFilter.connect(eGain);
+    eGain.connect(ctx.destination);
+    eSrc.start(now + cfg.echoDelay);
+  }
+
+  public playWeaponEmpty(): void {
+    this.playTone(1600, 680, 0.035, 'square', 0.06);
+  }
+
+  public playWeaponReload(): void {
+    this.playTone(320, 460, 0.06, 'triangle', 0.08);
+    window.setTimeout(() => this.playTone(520, 390, 0.055, 'triangle', 0.075), 140);
+    window.setTimeout(() => this.playTone(680, 880, 0.065, 'square', 0.055), 320);
+  }
+
+  public playHitMarker(headshot = false): void {
+    if (headshot) {
+      this.playTone(1480, 1980, 0.07, 'triangle', 0.14);
+      window.setTimeout(() => this.playTone(2120, 1620, 0.06, 'sine', 0.11), 45);
+    } else {
+      this.playTone(980, 620, 0.045, 'triangle', 0.11);
+    }
+  }
+
+  public playRobberySuccess(): void {
+    this.playTone(523.25, 659.25, 0.09, 'triangle', 0.1);
+    window.setTimeout(() => this.playTone(659.25, 880, 0.14, 'triangle', 0.11), 85);
+  }
+
+  private newsSuspenseActive = false;
+  private newsSuspenseTimer: number | null = null;
+  private newsSuspenseDrone: OscillatorNode | null = null;
+  private newsSuspenseGain: GainNode | null = null;
+  private newsSuspenseStep = 0;
+
+  public playNewsPlantaoSting(volumePct = 70): void {
+    if (this.muted || volumePct <= 1) return;
+    const c = this.ensureContext();
+    if (!c) return;
+    const v = Math.max(0.06, Math.min(1, volumePct / 100));
+    // Classic urgent Brazilian TV breaking news chime cadence
+    const notes: Array<[number, number, number, number]> = [
+      [0, 523.25, 0.14, 0.13],
+      [120, 659.25, 0.14, 0.14],
+      [240, 783.99, 0.16, 0.16],
+      [380, 1046.5, 0.42, 0.18],
+    ];
+    for (const [delay, freq, dur, amp] of notes) {
+      window.setTimeout(() => {
+        if (this.muted) return;
+        this.playTone(freq, freq * 0.996, dur, 'sawtooth', amp * v);
+        this.playTone(freq * 0.5, freq * 0.5, dur, 'triangle', amp * 0.7 * v);
+      }, delay);
+    }
+  }
+
+  public setNewsSuspense(active: boolean, volumePct = 65): void {
+    const shouldPlay = active && !this.muted && volumePct > 2;
+    if (!shouldPlay) {
+      this.newsSuspenseActive = false;
+      if (this.newsSuspenseTimer !== null) {
+        window.clearInterval(this.newsSuspenseTimer);
+        this.newsSuspenseTimer = null;
+      }
+      if (this.newsSuspenseDrone) {
+        try {
+          this.newsSuspenseDrone.stop();
+        } catch {
+          // already stopped
+        }
+        this.newsSuspenseDrone.disconnect();
+        this.newsSuspenseDrone = null;
+      }
+      if (this.newsSuspenseGain) {
+        this.newsSuspenseGain.disconnect();
+        this.newsSuspenseGain = null;
+      }
+      return;
+    }
+
+    const c = this.ensureContext();
+    if (!c) return;
+    const vol = Math.max(0.04, Math.min(1, volumePct / 100));
+
+    if (!this.newsSuspenseActive) {
+      this.newsSuspenseActive = true;
+      this.newsSuspenseStep = 0;
+
+      // Low tense newsroom drone
+      const drone = c.createOscillator();
+      drone.type = 'triangle';
+      drone.frequency.setValueAtTime(55, c.currentTime);
+      const gain = c.createGain();
+      gain.gain.setValueAtTime(0.032 * vol, c.currentTime);
+      drone.connect(gain);
+      gain.connect(c.destination);
+      drone.start();
+      this.newsSuspenseDrone = drone;
+      this.newsSuspenseGain = gain;
+
+      // Rhythmic suspense heartbeat + subtle urgent pulse
+      this.newsSuspenseTimer = window.setInterval(() => {
+        if (!this.newsSuspenseActive || this.muted) return;
+        const step = this.newsSuspenseStep++;
+        const level = this.newsSuspenseGain ? this.newsSuspenseGain.gain.value / 0.032 : 0.4;
+        const g = Math.max(0.05, Math.min(1, level));
+        // Double heartbeat kick
+        this.playTone(72, 42, 0.14, 'sine', 0.08 * g);
+        if (step % 2 === 0) {
+          window.setTimeout(() => {
+            if (this.newsSuspenseActive && !this.muted) {
+              this.playTone(62, 38, 0.12, 'sine', 0.055 * g);
+            }
+          }, 180);
+        }
+        // Subtle teleprompter tension tick
+        if (step % 4 === 2) {
+          this.playTone(880, 740, 0.04, 'triangle', 0.022 * g);
+        }
+      }, 950);
+    } else if (this.newsSuspenseGain) {
+      this.newsSuspenseGain.gain.setTargetAtTime(0.032 * vol, c.currentTime, 0.12);
+    }
+  }
 }
 
 export const soundManager = new SoundManager();

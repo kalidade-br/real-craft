@@ -26,7 +26,7 @@ import {
   RokuVideoItem,
 } from '../game/rokuTypes';
 import type { CrimeSceneReport } from '../game/crimeScene3D';
-import { generateCanal14Ad } from '../game/canal14Ads';
+import { CANAL14_REAL_AD_QUERIES, generateCanal14Ad, JN_THEME_VIDEO_ID } from '../game/canal14Ads';
 import { searchYouTube } from '../game/youtubeSearch';
 import { fetchOpenTvChannels, OpenTvChannel } from '../game/liveTvApi';
 import { soundManager } from '../game/sound';
@@ -84,6 +84,7 @@ interface RokuTvScreenProps {
   activeVideoId?: string;
   activeVideoTitle?: string;
   crimeReport?: CrimeSceneReport | null;
+  onBindLiveFeedCanvas?: (canvas: HTMLCanvasElement | null) => void;
   onPlayVideo: (videoId: string, title: string) => void;
   onClearVideo: () => void;
   onTogglePower: () => void;
@@ -107,6 +108,7 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     activeVideoId,
     activeVideoTitle,
     crimeReport,
+    onBindLiveFeedCanvas,
     onPlayVideo,
     onClearVideo,
     onTogglePower,
@@ -182,6 +184,25 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
   const [adTick, setAdTick] = useState(() => Math.floor(Math.random() * 50000));
   const [canal14IdleMode, setCanal14IdleMode] = useState<'ads' | 'tvbrasil'>('ads');
 
+  // Real YouTube commercial video queue for Canal 14 idle breaks
+  const [adQueue, setAdQueue] = useState<RokuVideoItem[]>([]);
+  const [adIdx, setAdIdx] = useState(0);
+  const [adOsd, setAdOsd] = useState(true);
+  const adFetchingRef = useRef(false);
+  const adUsedIdsRef = useRef<Set<string>>(new Set());
+  const adQueryIdxRef = useRef(Math.floor(Math.random() * CANAL14_REAL_AD_QUERIES.length));
+  const adIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const adIframeReadyRef = useRef(false);
+  const adOsdTimerRef = useRef<number | null>(null);
+
+  // Live real-time 3D ENG camera feed canvas + Jornal Nacional audio refs
+  const liveFeedCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onBindLiveFeedCanvasRef = useRef(onBindLiveFeedCanvas);
+  onBindLiveFeedCanvasRef.current = onBindLiveFeedCanvas;
+  const jnAudioIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const jnAudioReadyRef = useRef(false);
+  const lastPlantaoIdRef = useRef<number | null>(null);
+
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const liveIframeRef = useRef<HTMLIFrameElement | null>(null);
   const liveIframeReadyRef = useRef(false);
@@ -214,14 +235,136 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     return () => window.clearInterval(id);
   }, []);
 
-  // Rotate colorful TV commercials automatically when Canal 14 is in commercial break mode
+  const fetchMoreRealAds = useCallback(async () => {
+    if (adFetchingRef.current) return;
+    adFetchingRef.current = true;
+    try {
+      const qIdx = adQueryIdxRef.current % CANAL14_REAL_AD_QUERIES.length;
+      adQueryIdxRef.current += 1;
+      const query = CANAL14_REAL_AD_QUERIES[qIdx];
+      const res = await searchYouTube({ q: query, timeoutMs: 8000 });
+      const fresh = (res.items || []).filter(
+        (it) => it && YT_ID_RE.test(it.id) && !adUsedIdsRef.current.has(it.id)
+      );
+      if (fresh.length > 0) {
+        // Shuffle results so every break feels like real Brazilian TV
+        const shuffled = [...fresh].sort(() => Math.random() - 0.5);
+        for (const v of shuffled) adUsedIdsRef.current.add(v.id);
+        // Cap memory set so endless rotation never leaks
+        if (adUsedIdsRef.current.size > 400) adUsedIdsRef.current.clear();
+        setAdQueue((prev) => [...prev.slice(-40), ...shuffled]);
+      }
+    } catch {
+      // keep existing queue or loading fallback
+    } finally {
+      adFetchingRef.current = false;
+    }
+  }, []);
+
+  const currentChannel = channelList[liveChIdx] ?? channelList[0];
+  const isShowingCanal14 = Boolean(tvOn && page === 'antenna' && !activeVideoId && currentChannel?.isCityNews);
+  const isShowingPlantao = Boolean(isShowingCanal14 && crimeReport?.active);
+  const isShowingRealAds = Boolean(isShowingCanal14 && !crimeReport?.active && canal14IdleMode === 'ads');
+  const isLive3DFeedActive = Boolean(isShowingPlantao && crimeReport && crimeReport.type !== 'procurado');
+
+  // Bind live 3D crime scene RenderTargetTexture canvas ONLY while Canal 14 breaking news is on screen
   useEffect(() => {
-    if (!tvOn || page !== 'antenna' || activeVideoId) return;
-    const ch = channelList[liveChIdx] ?? channelList[0];
-    if (!ch?.isCityNews || crimeReport?.active || canal14IdleMode !== 'ads') return;
-    const t = window.setInterval(() => setAdTick((n) => n + 1), 9000);
+    if (isLive3DFeedActive && liveFeedCanvasRef.current) {
+      onBindLiveFeedCanvasRef.current?.(liveFeedCanvasRef.current);
+      return () => {
+        onBindLiveFeedCanvasRef.current?.(null);
+      };
+    }
+    onBindLiveFeedCanvasRef.current?.(null);
+    return undefined;
+  }, [isLive3DFeedActive, crimeReport?.id]);
+
+  // Fetch initial & rolling batches of real YouTube video commercials for Canal 14
+  useEffect(() => {
+    if (!isShowingRealAds) return;
+    if (adQueue.length === 0 || adQueue.length - adIdx <= 3) {
+      void fetchMoreRealAds();
+    }
+  }, [isShowingRealAds, adQueue.length, adIdx, fetchMoreRealAds]);
+
+  // Auto-advance real video commercials every 28s (and brief card fallback if still loading)
+  useEffect(() => {
+    if (!isShowingRealAds) return;
+    const intervalMs = adQueue.length > 0 ? 28000 : 8000;
+    const t = window.setInterval(() => {
+      if (adQueue.length > 0) {
+        adIframeReadyRef.current = false;
+        setAdIdx((i) => (i + 1) % adQueue.length);
+      } else {
+        setAdTick((n) => n + 1);
+      }
+    }, intervalMs);
     return () => window.clearInterval(t);
-  }, [tvOn, page, activeVideoId, liveChIdx, channelList, crimeReport?.active, canal14IdleMode]);
+  }, [isShowingRealAds, adQueue.length]);
+
+  // Briefly show minimal commercial corner label on ad switch, then fade cleanly
+  useEffect(() => {
+    if (!isShowingRealAds) return;
+    setAdOsd(true);
+    if (adOsdTimerRef.current) window.clearTimeout(adOsdTimerRef.current);
+    adOsdTimerRef.current = window.setTimeout(() => setAdOsd(false), 3800);
+    return () => {
+      if (adOsdTimerRef.current) window.clearTimeout(adOsdTimerRef.current);
+    };
+  }, [isShowingRealAds, adIdx]);
+
+  // Urgent Plantão sting + looping suspense bed during Canal 14 breaking news
+  useEffect(() => {
+    if (isShowingPlantao && crimeReport) {
+      const vol = muted ? 0 : Math.max(0, Math.min(100, effectiveAudioVolume));
+      if (lastPlantaoIdRef.current !== crimeReport.id) {
+        lastPlantaoIdRef.current = crimeReport.id;
+        if (vol > 0) soundManager.playNewsPlantaoSting(vol);
+      }
+      soundManager.setNewsSuspense(vol > 0, vol);
+      return () => {
+        soundManager.setNewsSuspense(false, 0);
+      };
+    }
+    soundManager.setNewsSuspense(false, 0);
+    return undefined;
+  }, [isShowingPlantao, crimeReport?.id, effectiveAudioVolume, muted]);
+
+  // Apply spatial distance volume to Canal 14 real video ad iframe
+  useEffect(() => {
+    if (!isShowingRealAds || !adIframeReadyRef.current) return;
+    const win = adIframeRef.current?.contentWindow;
+    if (!win) return;
+    const vol = muted ? 0 : Math.max(0, Math.min(100, effectiveAudioVolume));
+    try {
+      if (vol === 0) {
+        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [0] }), 'https://www.youtube-nocookie.com');
+      } else {
+        win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), 'https://www.youtube-nocookie.com');
+        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [vol] }), 'https://www.youtube-nocookie.com');
+      }
+    } catch {
+      // ignore cross-origin restrictions
+    }
+  }, [isShowingRealAds, adIdx, effectiveAudioVolume, muted]);
+
+  // Apply spatial distance volume to Jornal Nacional theme audio iframe
+  useEffect(() => {
+    if (!isShowingPlantao || !jnAudioReadyRef.current) return;
+    const win = jnAudioIframeRef.current?.contentWindow;
+    if (!win) return;
+    const vol = muted ? 0 : Math.max(0, Math.min(100, Math.round(effectiveAudioVolume * 0.85)));
+    try {
+      if (vol === 0) {
+        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [0] }), 'https://www.youtube-nocookie.com');
+      } else {
+        win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), 'https://www.youtube-nocookie.com');
+        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [vol] }), 'https://www.youtube-nocookie.com');
+      }
+    } catch {
+      // ignore cross-origin restrictions
+    }
+  }, [isShowingPlantao, effectiveAudioVolume, muted]);
 
   // Boot splash animation when TV wakes up
   useEffect(() => {
@@ -1364,120 +1507,208 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
         const ch = channelList[liveChIdx] ?? channelList[0];
         const showCityPlantao = Boolean(ch.isCityNews && crimeReport?.active);
         if (showCityPlantao && crimeReport) {
-          const badgeMap: Record<CrimeSceneReport['type'], { label: string; cls: string }> = {
-            homicidio: { label: 'HOMICÍDIO', cls: 'bg-red-600' },
-            tiroteio: { label: 'TROCA DE TIROS', cls: 'bg-rose-600' },
-            trafico: { label: 'TRÁFICO DE DROGAS', cls: 'bg-emerald-600' },
-            armas: { label: 'APREENSÃO DE ARMAS', cls: 'bg-amber-600' },
-            assalto: { label: 'ASSALTO FRUSTRADO', cls: 'bg-orange-600' },
-            procurado: { label: 'PROCURADO • 190', cls: 'bg-yellow-500 text-zinc-950' },
+          const titleMap: Record<CrimeSceneReport['type'], string> = {
+            homicidio: 'HOMICÍDIO',
+            tiroteio: 'TROCA DE TIROS',
+            trafico: 'APREENSÃO DE DROGAS',
+            armas: 'APREENSÃO DE ARMAS',
+            assalto: 'ASSALTO FRUSTRADO',
+            procurado: 'PROCURADO PELA POLÍCIA',
           };
-          const badge = badgeMap[crimeReport.type] ?? badgeMap.homicidio;
-          const phaseLabel =
+          const shortTitle =
             crimeReport.phase === 'iml_arriving'
-              ? 'IML CHEGANDO AO LOCAL'
+              ? 'IML CHEGA AO LOCAL'
               : crimeReport.phase === 'iml_bagging'
-                ? 'IML • BOLSA PRETA'
+                ? 'IML RECOLHE O CORPO'
                 : crimeReport.phase === 'iml_leaving'
-                  ? 'IML DEIXANDO O LOCAL'
-                  : crimeReport.type === 'procurado'
-                    ? 'FUGITIVO EM FUGA'
-                    : 'AO VIVO NA RUA';
+                  ? 'IML DEIXA O LOCAL'
+                  : titleMap[crimeReport.type] ?? 'PLANTÃO DE POLÍCIA';
+
+          const subLine =
+            crimeReport.type === 'procurado'
+              ? `Suspeito em fuga${crimeReport.wantedClothes ? ` • ${crimeReport.wantedClothes}` : ''}`
+              : crimeReport.phase === 'iml_arriving'
+                ? `Equipe do Instituto Médico Legal se aproxima da ${crimeReport.streetName}`
+                : crimeReport.phase === 'iml_bagging'
+                  ? `Perícia isola a área enquanto corpo é colocado na bolsa preta em ${crimeReport.streetName}`
+                  : crimeReport.phase === 'iml_leaving'
+                    ? `Viatura do IML deixa a ocorrência na ${crimeReport.streetName}`
+                    : crimeReport.wantedClothes
+                      ? `Suspeito visto na ${crimeReport.streetName}: ${crimeReport.wantedClothes}`
+                      : `Autor desconhecido • Polícia faz ronda na ${crimeReport.streetName}`;
 
           return (
-            <div className="absolute inset-0 z-10 flex flex-col justify-between bg-gradient-to-br from-[#2a0606] via-[#0f172a] to-[#09090b] overflow-hidden">
-              <div className="flex items-center justify-between px-4 py-1.5 bg-red-700/95 border-b border-red-400/50 shadow-lg shrink-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-2.5 h-2.5 rounded-full bg-white animate-pulse shrink-0" />
-                  <span className="text-[11px] font-black tracking-wider uppercase text-white truncate">
-                    PLANTÃO URGENTE • CANAL 14 • {phaseLabel}
-                  </span>
-                </div>
-                <div className="text-[11px] font-bold text-yellow-200 shrink-0 ml-2">{clock}</div>
+            <div className="absolute inset-0 z-10 overflow-hidden bg-black">
+              {/* Hidden looping Jornal Nacional theme music (obeys TV spatial volume/mute) */}
+              <iframe
+                ref={jnAudioIframeRef}
+                key={`jn-theme-${crimeReport.id}`}
+                src={`https://www.youtube-nocookie.com/embed/${JN_THEME_VIDEO_ID}?autoplay=1&loop=1&playlist=${JN_THEME_VIDEO_ID}&enablejsapi=1&controls=0&rel=0&playsinline=1`}
+                title="JN Audio"
+                className="pointer-events-none absolute w-px h-px opacity-0 -left-10 -top-10 border-0"
+                allow="autoplay; encrypted-media"
+                referrerPolicy="strict-origin-when-cross-origin"
+                onLoad={() => {
+                  jnAudioReadyRef.current = true;
+                  window.setTimeout(() => {
+                    const win = jnAudioIframeRef.current?.contentWindow;
+                    if (!win) return;
+                    const vol = muted ? 0 : Math.max(0, Math.min(100, Math.round(effectiveAudioVolume * 0.85)));
+                    try {
+                      win.postMessage(JSON.stringify({ event: 'listening' }), 'https://www.youtube-nocookie.com');
+                      if (vol === 0) {
+                        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [0] }), 'https://www.youtube-nocookie.com');
+                      } else {
+                        win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), 'https://www.youtube-nocookie.com');
+                        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [vol] }), 'https://www.youtube-nocookie.com');
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  }, 350);
+                }}
+              />
+
+              {/* Fallback snapshot underneath while live 3D camera warms up (or for wanted alerts) */}
+              {crimeReport.snapshotUrl && (
+                <img
+                  src={crimeReport.snapshotUrl}
+                  alt={shortTitle}
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              )}
+
+              {/* True live real-time 3D ENG camera feed (100% full-bleed edge-to-edge) */}
+              {crimeReport.type !== 'procurado' && (
+                <canvas
+                  ref={liveFeedCanvasRef}
+                  width={320}
+                  height={180}
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              )}
+
+              {/* Subtle top-left corner broadcast tag matching classic Brazilian TV GC */}
+              <div className="pointer-events-none absolute top-3 left-4 text-[13px] font-black tracking-tight text-white/95 drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]">
+                #JN14
               </div>
 
-              <div className="flex-1 flex gap-3 p-3 min-h-0 overflow-hidden">
-                {/* Real in-game snapshot camera view */}
-                <div className="relative w-[44%] rounded-lg overflow-hidden border-2 border-yellow-400/60 bg-black shadow-xl shrink-0">
-                  {crimeReport.snapshotUrl ? (
-                    <img
-                      src={crimeReport.snapshotUrl}
-                      alt={crimeReport.headline}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center text-xs text-slate-300">
-                      Sinal da câmera ao vivo...
-                    </div>
-                  )}
-                  <div className="absolute top-1.5 left-1.5 flex items-center gap-1 rounded bg-red-600/95 px-1.5 py-0.5 text-[9px] font-black uppercase text-white">
-                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                    REC • {crimeReport.timeLabel}
+              {/* Minimalist Jornal Nacional-style lower-third GC (no victim names, no clutter!) */}
+              <div className="pointer-events-none absolute bottom-3 left-3 right-4 flex items-stretch shadow-[0_6px_18px_rgba(0,0,0,0.55)]">
+                {/* Left stacked logo + orange clock bar */}
+                <div className="w-[74px] sm:w-[82px] shrink-0 flex flex-col">
+                  <div className="flex-1 bg-white flex items-center justify-center px-1.5 py-1">
+                    <span className="text-[19px] font-black leading-none tracking-tighter text-[#0052a5]">
+                      JN<span className="text-[#f59e0b]">.</span>
+                    </span>
                   </div>
-                  <div className="absolute bottom-1.5 left-1.5 right-1.5 rounded bg-black/75 px-2 py-0.5 text-[9px] font-bold text-yellow-300 truncate">
-                    📍 {crimeReport.streetName}
+                  <div className="bg-[#f59e0b] text-white text-[10px] font-black leading-none py-1 text-center tracking-wide">
+                    {crimeReport.timeLabel || clock}
                   </div>
                 </div>
 
-                {/* Broadcast report details + speaking reporter box */}
-                <div className="flex-1 min-w-0 flex flex-col justify-between">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                      <span className={`inline-block rounded px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-white ${badge.cls}`}>
-                        {badge.label}
-                      </span>
-                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-semibold text-sky-200">
-                        Repórter: {crimeReport.reporterName}
-                      </span>
+                {/* Right stacked dark navy headline bar + crisp white subline bar */}
+                <div className="flex-1 min-w-0 flex flex-col justify-end">
+                  <div className="self-start max-w-full bg-[#0b1526]/95 px-3 py-1.5">
+                    <div className="text-base sm:text-xl font-black uppercase tracking-tight text-white leading-none truncate">
+                      {shortTitle}
                     </div>
-                    <div className="text-base sm:text-lg font-black text-yellow-300 leading-tight line-clamp-2">
-                      {crimeReport.headline}
-                    </div>
-                    <div className="text-[11px] text-slate-200 mt-1 leading-snug line-clamp-3">
-                      {crimeReport.detail}
-                    </div>
-
-                    {crimeReport.seizedItems && crimeReport.seizedItems.length > 0 && (
-                      <div className="flex flex-wrap gap-1 mt-1.5">
-                        {crimeReport.seizedItems.slice(0, 4).map((item) => (
-                          <span key={item} className="rounded bg-emerald-900/70 border border-emerald-400/35 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
-                            {item}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {crimeReport.wantedClothes && (
-                      <div className="mt-1.5 rounded bg-yellow-500/20 border border-yellow-400/50 px-2 py-1 text-[10px] font-bold text-yellow-200">
-                        Descrição: {crimeReport.wantedClothes}
-                      </div>
-                    )}
                   </div>
-
-                  {/* Animated live reporter speaking box */}
-                  <div className="mt-2 rounded-lg border border-red-400/45 bg-zinc-950/90 px-2.5 py-1.5">
-                    <div className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-wider text-red-400 mb-0.5">
-                      <span>🎙️ {crimeReport.reporterName} ao vivo:</span>
-                    </div>
-                    <div className="text-[11px] font-semibold text-white leading-snug line-clamp-2">
-                      “{crimeReport.reporterLine}”
+                  <div className="w-full bg-white/95 px-3 py-1">
+                    <div className="text-[10px] sm:text-[11px] font-bold text-[#0f172a] leading-tight truncate">
+                      {subLine}
                     </div>
                   </div>
                 </div>
-              </div>
-
-              <div className="bg-yellow-400 border-t-2 border-zinc-950 px-3 py-1 text-[10px] font-black text-zinc-950 flex items-center justify-between gap-2 shrink-0">
-                <span className="truncate uppercase tracking-wider">
-                  ⚠️ POLÍCIA • {crimeReport.type === 'procurado' ? `DENUNCIE NO 190 • SUSPEITO COM ${crimeReport.wantedClothes?.toUpperCase()}` : `NÃO ULTRAPASSE • ÁREA ISOLADA EM ${crimeReport.streetName.toUpperCase()}`}
-                </span>
-                <span className="shrink-0 bg-zinc-950 text-yellow-300 px-1.5 py-0.5 rounded text-[9px]">▲▼ Canal</span>
               </div>
             </div>
           );
         }
 
-        // Canal 14 Commercial Break (thousands of lively Brazilian TV-style ads when no crime alert!)
+        // Canal 14 Real YouTube Video Commercials Break (continuous real Brazilian TV ads!)
         if (ch.isCityNews && canal14IdleMode === 'ads') {
+          const currentAd = adQueue.length > 0 ? adQueue[adIdx % adQueue.length] : null;
+          if (currentAd) {
+            return (
+              <div
+                className="absolute inset-0 z-10 overflow-hidden bg-black"
+                onClick={() => {
+                  setAdOsd(true);
+                  if (adOsdTimerRef.current) window.clearTimeout(adOsdTimerRef.current);
+                  adOsdTimerRef.current = window.setTimeout(() => setAdOsd(false), 3800);
+                }}
+              >
+                <div className="pointer-events-none absolute inset-0 overflow-hidden bg-black">
+                  <iframe
+                    ref={adIframeRef}
+                    key={`ad-${currentAd.id}`}
+                    src={`https://www.youtube-nocookie.com/embed/${currentAd.id}?autoplay=1&enablejsapi=1&controls=0&rel=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&playsinline=1&cc_load_policy=0`}
+                    title="Comercial Canal 14"
+                    className="w-full h-full border-0 block scale-[1.06] origin-center"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    sandbox="allow-scripts allow-same-origin allow-presentation"
+                    onLoad={() => {
+                      adIframeReadyRef.current = true;
+                      window.setTimeout(() => {
+                        const win = adIframeRef.current?.contentWindow;
+                        if (!win) return;
+                        const vol = muted ? 0 : Math.max(0, Math.min(100, effectiveAudioVolume));
+                        try {
+                          win.postMessage(JSON.stringify({ event: 'listening' }), 'https://www.youtube-nocookie.com');
+                          if (vol === 0) {
+                            win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [0] }), 'https://www.youtube-nocookie.com');
+                          } else {
+                            win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), 'https://www.youtube-nocookie.com');
+                            win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [vol] }), 'https://www.youtube-nocookie.com');
+                          }
+                        } catch {
+                          // ignore
+                        }
+                      }, 350);
+                    }}
+                  />
+                </div>
+
+                {/* Minimal corner broadcast tag + quick controls */}
+                <div
+                  className={`absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2 transition-opacity duration-500 ${
+                    adOsd ? 'opacity-100' : 'opacity-40'
+                  }`}
+                >
+                  <div className="pointer-events-none flex items-center gap-2 rounded bg-black/65 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-white">
+                    <span className="rounded bg-[#0052a5] px-1.5 py-0.5 text-[9px]">JN14</span>
+                    <span>Comercial</span>
+                  </div>
+                  <div className={`flex items-center gap-1.5 ${adOsd ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        adIframeReadyRef.current = false;
+                        setAdIdx((i) => (i + 1) % Math.max(1, adQueue.length));
+                      }}
+                      className="cursor-pointer rounded bg-black/75 hover:bg-black/95 border border-white/20 px-2.5 py-1 text-[10px] font-bold text-white"
+                    >
+                      Próximo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCanal14IdleMode('tvbrasil');
+                      }}
+                      className="cursor-pointer rounded bg-[#0052a5]/90 hover:bg-[#0052a5] px-2.5 py-1 text-[10px] font-bold text-white"
+                    >
+                      TV Aberta
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
+          // Brief stylized loading commercial while first YouTube video ad loads
           const ad = generateCanal14Ad(adTick);
           return (
             <div
@@ -1486,89 +1717,37 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
                 background: `linear-gradient(135deg, ${ad.bgFromHex} 0%, ${ad.bgToHex} 75%, #09090b 100%)`,
               }}
             >
-              {/* Top station bug & commercial indicator */}
               <div className="flex items-center justify-between px-4 py-2 bg-black/40 border-b border-white/15 shrink-0">
                 <div className="flex items-center gap-2">
-                  <span className="rounded bg-red-600 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider">
+                  <span className="rounded bg-[#0052a5] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider">
                     CANAL 14 HD
                   </span>
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-white/80">
-                    Intervalo Comercial • {ad.category}
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-white/80 flex items-center gap-1.5">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Carregando comerciais em vídeo...
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setAdTick((n) => n + 1);
-                    }}
-                    className="cursor-pointer rounded bg-white/15 hover:bg-white/25 px-2 py-0.5 text-[9px] font-bold"
-                  >
-                    Próximo anúncio
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setCanal14IdleMode('tvbrasil');
-                    }}
-                    className="cursor-pointer rounded bg-blue-600/80 hover:bg-blue-500 px-2 py-0.5 text-[9px] font-bold"
-                  >
-                    TV Aberta
-                  </button>
-                  <span className="text-[11px] font-semibold text-white/90">{clock}</span>
-                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCanal14IdleMode('tvbrasil');
+                  }}
+                  className="cursor-pointer rounded bg-blue-600/80 hover:bg-blue-500 px-2 py-0.5 text-[9px] font-bold"
+                >
+                  TV Aberta
+                </button>
               </div>
-
-              {/* Bold TV commercial body */}
-              <div className="relative flex-1 flex items-center justify-between gap-4 px-6 py-3 min-h-0">
-                <div className="flex-1 min-w-0">
-                  <div
-                    className="inline-block rounded-md px-2.5 py-0.5 text-[10px] font-black uppercase tracking-widest text-slate-950 mb-2 shadow"
-                    style={{ backgroundColor: ad.accentHex }}
-                  >
-                    {ad.badge}
-                  </div>
-                  <div className="text-2xl sm:text-3xl font-black tracking-tight leading-none drop-shadow">
-                    {ad.brand}
-                  </div>
-                  <div
-                    className="text-lg sm:text-xl font-extrabold mt-2 leading-tight"
-                    style={{ color: ad.accentHex }}
-                  >
-                    {ad.headline}
-                  </div>
-                  <div className="text-xs sm:text-sm text-white/90 mt-1.5 font-medium">
-                    {ad.slogan}
-                  </div>
-                  <div className="mt-2 inline-flex items-center gap-2 rounded-lg bg-black/45 border border-white/20 px-3 py-1 text-[11px] font-semibold text-white">
-                    <span>✓ {ad.offer}</span>
-                  </div>
-                  <div className="mt-2 text-[10px] italic text-white/75">{ad.jingle}</div>
+              <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
+                <div className="text-3xl font-black tracking-tight">{ad.brand}</div>
+                <div className="text-lg font-extrabold mt-2" style={{ color: ad.accentHex }}>
+                  {ad.headline}
                 </div>
-
-                {/* Price burst badge */}
-                <div className="shrink-0 flex flex-col items-center justify-center">
-                  <div
-                    className="w-32 h-32 sm:w-36 sm:h-36 rounded-2xl flex flex-col items-center justify-center p-2 text-center shadow-2xl rotate-[-3deg] border-4 border-white/90"
-                    style={{ backgroundColor: ad.accentHex, color: '#09090b' }}
-                  >
-                    <span className="text-2xl leading-none mb-0.5">{ad.emoji}</span>
-                    <span className="text-[9px] font-black uppercase tracking-wider opacity-85">Apenas</span>
-                    <span className="text-lg sm:text-xl font-black leading-tight">{ad.priceTag}</span>
-                  </div>
-                  <div className="mt-2.5 text-center bg-black/55 rounded-lg px-2.5 py-1 border border-white/15">
-                    <div className="text-[11px] font-black tracking-wide">{ad.phone}</div>
-                    <div className="text-[9px] text-white/75">{ad.address}</div>
-                  </div>
-                </div>
+                <div className="text-xs text-white/85 mt-1">{ad.slogan}</div>
               </div>
-
-              {/* Legal fine print + ticker */}
-              <div className="bg-black/65 px-4 py-1.5 flex items-center justify-between gap-3 text-[9px] text-white/70 shrink-0">
-                <span className="truncate">{ad.disclaimer}</span>
-                <span className="shrink-0 font-bold text-yellow-300">▲▼ Canal • OK Guia</span>
+              <div className="bg-black/60 px-4 py-1.5 flex items-center justify-between text-[9px] text-white/75 shrink-0">
+                <span>{ad.offer}</span>
+                <span className="font-bold text-yellow-300">{clock}</span>
               </div>
             </div>
           );

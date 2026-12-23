@@ -5,6 +5,7 @@ import {
   FreeCamera,
   Mesh,
   MeshBuilder,
+  RenderTargetTexture,
   Scene,
   StandardMaterial,
   Texture,
@@ -257,6 +258,20 @@ export class CrimeScene3D {
   private getTimeLabel: (() => string) | null = null;
   private lastPlayerPos: Vector3 = new Vector3(0, 6, 0);
   private disposed = false;
+
+  // Live real-time ENG broadcast camera feed (zero overhead unless Canal 14 TV is actively watching!)
+  private liveFeedCanvas: HTMLCanvasElement | null = null;
+  private liveCam: FreeCamera | null = null;
+  private liveRtt: RenderTargetTexture | null = null;
+  private liveOffscreen: HTMLCanvasElement | null = null;
+  private liveOffscreenCtx: CanvasRenderingContext2D | null = null;
+  private liveFeedAttached = false;
+  private liveReadTimer = 0;
+  private liveReadInFlight = false;
+  private liveAngleTimer = 0;
+  private liveCamTarget = new Vector3(0, ROAD_Y + 1, 0);
+  private liveCamPos = new Vector3(0, ROAD_Y + 3, 0);
+  private liveCamNeedsSnap = true;
 
   constructor(scene: Scene) {
     this.scene = scene;
@@ -1127,6 +1142,143 @@ export class CrimeScene3D {
     this.onToast?.('📺 Seu retrato e descrição de roupa apareceram no Canal 14 como PROCURADO!');
   }
 
+  public triggerCustomCrimeScene(opts: {
+    type: 'homicidio' | 'assalto' | 'tiroteio';
+    x: number;
+    z: number;
+    streetName: string;
+    victimName: string;
+    witnessed: boolean;
+    clothesDesc?: string;
+  }): void {
+    this.clearActiveScene(true);
+    const { type, x, z, streetName, witnessed, clothesDesc } = opts;
+    const spot: CrimeSpot = {
+      x,
+      z,
+      streetName,
+      carOffsetX: 0,
+      carOffsetZ: -6.2,
+      carYaw: 0,
+      imlApproachX: x,
+      imlApproachZ: z + 22,
+      imlStopX: x,
+      imlStopZ: z + 6.0,
+      imlYaw: Math.PI,
+    };
+    this.currentSpot = spot;
+    this.caseCounter += 1;
+
+    const grp = new TransformNode(`crime-scene-player-${this.caseCounter}`, this.scene);
+    grp.parent = this.root;
+    this.activeNode = grp;
+    this.muzzleNodes = [];
+
+    const hasBody = type === 'homicidio' || type === 'tiroteio';
+    if (hasBody) {
+      const bloodTex = this.makeBloodTexture();
+      const bloodMat = new StandardMaterial('crime-blood-mat-p', this.scene);
+      bloodMat.diffuseTexture = bloodTex;
+      bloodMat.useAlphaFromDiffuseTexture = true;
+      bloodMat.specularColor = new Color3(0.35, 0.08, 0.08);
+      bloodMat.zOffset = -3;
+      this.activeMats.push(bloodMat);
+
+      const bloodPlane = MeshBuilder.CreateDisc('crime-blood-pool-p', { radius: 2.0, tessellation: 18 }, this.scene);
+      bloodPlane.rotation.x = Math.PI / 2;
+      bloodPlane.position.set(x, ROAD_Y + 0.015, z);
+      bloodPlane.material = bloodMat;
+      bloodPlane.isPickable = false;
+      bloodPlane.parent = grp;
+
+      const vic = new TransformNode('crime-victim-p', this.scene);
+      vic.position.set(x, ROAD_Y + 0.14, z);
+      vic.rotation.set(Math.PI / 2, 0.55, 0);
+      vic.parent = grp;
+      this.victimNode = vic;
+
+      const vTorso = MeshBuilder.CreateBox('vic-tp', { width: 0.46, height: 0.62, depth: 0.22 }, this.scene);
+      vTorso.material = this.mkMat('vic-shp', '#e2e8f0');
+      vTorso.parent = vic;
+      const vStain = MeshBuilder.CreateBox('vic-stp', { width: 0.34, height: 0.38, depth: 0.24 }, this.scene);
+      vStain.position.set(0.03, 0.05, 0);
+      vStain.material = this.mkMat('vic-blp', '#7f1d1d', 0.28);
+      vStain.parent = vic;
+      const vHead = MeshBuilder.CreateBox('vic-hp', { width: 0.36, height: 0.36, depth: 0.36 }, this.scene);
+      vHead.position.set(0.04, 0.5, 0);
+      vHead.material = this.mkMat('vic-skp', '#d4a373');
+      vHead.parent = vic;
+
+      this.bodyBagNode = this.buildBodyBag(grp, x, z);
+      this.bodyBagNode.setEnabled(false);
+    }
+
+    this.buildParkedCrimeCar(grp, x + spot.carOffsetX, z + spot.carOffsetZ, spot.carYaw);
+
+    this.buildSimplePerson('crime-off-p1', grp, x - 2.2, z - 2.0, Math.atan2(2.2, 2.0), {
+      shirtHex: '#1e293b',
+      pantsHex: '#0f172a',
+      skinHex: '#c68642',
+      hairHex: '#111827',
+      police: true,
+    });
+    this.buildSimplePerson('crime-off-p2', grp, x + 2.4, z + 1.8, Math.atan2(-2.4, -1.8), {
+      shirtHex: '#1e293b',
+      pantsHex: '#0f172a',
+      skinHex: '#e0ac69',
+      hairHex: '#27272a',
+      police: true,
+    });
+
+    const reporterName = REPORTER_NAMES[Math.floor(Math.random() * REPORTER_NAMES.length)];
+    const timeLabel = this.getTimeLabel?.() ?? 'Agora';
+    const knownText = witnessed && clothesDesc ? `Suspeito: ${clothesDesc}` : 'Autor desconhecido';
+
+    const headline =
+      type === 'assalto'
+        ? 'ASSALTO À MÃO ARMADA'
+        : type === 'tiroteio'
+          ? 'TROCA DE TIROS'
+          : 'HOMICÍDIO';
+
+    const detail = witnessed && clothesDesc
+      ? `${headline} na ${streetName}. Testemunhas descreveram o autor (${clothesDesc}). A PM realiza buscas.`
+      : `${headline} na ${streetName}. Ninguém presenciou o autor; a polícia faz ronda no local em busca de pistas.`;
+
+    this.activeTimeLeft = hasBody ? 42 : 55;
+    this.reporterLineIdx = 0;
+    this.reporterLineTimer = 6.5;
+
+    const fallbackImg = this.drawFallbackSnapshot(type, streetName, headline, knownText);
+    this.report = {
+      id: this.caseCounter,
+      active: true,
+      type,
+      phase: 'active',
+      streetName,
+      victimName: opts.victimName,
+      reporterName,
+      headline,
+      detail,
+      reporterLine: detail,
+      reporterLines: [detail],
+      snapshotUrl: fallbackImg,
+      wantedClothes: witnessed && clothesDesc ? clothesDesc : undefined,
+      suspectDesc: witnessed && clothesDesc ? clothesDesc : undefined,
+      timeLabel,
+      x,
+      z,
+    };
+
+    this.onReportChange?.(this.report);
+    this.captureSceneSnapshot(spot, type, headline);
+    this.onToast?.(
+      witnessed
+        ? `📺 Plantão Canal 14 noticiou o crime com sua descrição!`
+        : `📺 Plantão Canal 14 noticiou o crime — autor desconhecido!`
+    );
+  }
+
   public triggerCrimeSceneNow(forcedType?: CrimeType): void {
     this.clearActiveScene(true);
     let idx = Math.floor(Math.random() * CRIME_SPOTS.length);
@@ -1584,6 +1736,7 @@ export class CrimeScene3D {
       this.activeNode.dispose(false, true);
       this.activeNode = null;
     }
+    this.syncLiveRttAttachment();
     this.activeMats.forEach((m) => m.dispose());
     this.activeMats = [];
     this.activeTexs.forEach((t) => t.dispose());
@@ -1591,6 +1744,201 @@ export class CrimeScene3D {
     if (!silent && this.report && this.report.active) {
       this.report = { ...this.report, active: false };
       this.onReportChange?.(this.report);
+    }
+  }
+
+  public setLiveFeedCanvas(canvas: HTMLCanvasElement | null): void {
+    this.liveFeedCanvas = canvas;
+    this.liveReadTimer = 0;
+    this.syncLiveRttAttachment();
+  }
+
+  private ensureLiveRtt(): void {
+    if (this.liveRtt && this.liveCam) return;
+    const w = 320;
+    const h = 180;
+    const cam = new FreeCamera('crime-live-cam', new Vector3(0, ROAD_Y + 3.2, 0), this.scene);
+    cam.minZ = 0.25;
+    cam.maxZ = 140;
+    cam.fov = 0.88;
+    const rtt = new RenderTargetTexture('crime-live-rtt', { width: w, height: h }, this.scene, false, true);
+    rtt.activeCamera = cam;
+    rtt.refreshRate = 1;
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    this.liveOffscreen = off;
+    this.liveOffscreenCtx = off.getContext('2d');
+    this.liveCam = cam;
+    this.liveRtt = rtt;
+  }
+
+  private syncLiveRttAttachment(): void {
+    const shouldAttach = Boolean(
+      !this.disposed &&
+      this.liveFeedCanvas &&
+      this.activeNode &&
+      this.currentSpot &&
+      this.report?.active &&
+      this.report.type !== 'procurado'
+    );
+    if (shouldAttach) {
+      this.ensureLiveRtt();
+      if (this.liveRtt && !this.liveFeedAttached) {
+        this.scene.customRenderTargets.push(this.liveRtt);
+        this.liveFeedAttached = true;
+        this.liveAngleTimer = 0;
+        this.liveCamNeedsSnap = true;
+      }
+    } else if (this.liveRtt && this.liveFeedAttached) {
+      const idx = this.scene.customRenderTargets.indexOf(this.liveRtt);
+      if (idx !== -1) this.scene.customRenderTargets.splice(idx, 1);
+      this.liveFeedAttached = false;
+    }
+  }
+
+  private updateLiveFeed(dt: number): void {
+    if (!this.liveFeedCanvas || !this.activeNode || !this.currentSpot || !this.report?.active) {
+      if (this.liveFeedAttached) this.syncLiveRttAttachment();
+      return;
+    }
+    if (!this.liveFeedAttached) this.syncLiveRttAttachment();
+    if (!this.liveRtt || !this.liveCam || !this.liveOffscreen || !this.liveOffscreenCtx) return;
+
+    const spot = this.currentSpot;
+    const phase = this.report.phase;
+    this.liveAngleTimer += dt;
+
+    // Smooth handheld ENG camera sway (subtle realistic broadcast operator motion)
+    const swayX = Math.sin(this.animTime * 0.9) * 0.22;
+    const swayY = Math.sin(this.animTime * 1.45) * 0.09;
+    const swayZ = Math.cos(this.animTime * 0.72) * 0.18;
+
+    let desiredPos: Vector3;
+    let desiredTarget: Vector3;
+
+    if (phase === 'iml_arriving' && this.imlVanNode) {
+      // Track approaching white IML van with flashing blue beacon
+      const vx = this.imlPos.x;
+      const vz = this.imlPos.z;
+      const sideX = Math.cos(this.imlPos.yaw) * 6.5;
+      const sideZ = -Math.sin(this.imlPos.yaw) * 6.5;
+      desiredPos = new Vector3(
+        vx + sideX + Math.sin(this.imlPos.yaw) * 4.2 + swayX,
+        ROAD_Y + 2.6 + swayY,
+        vz + sideZ + Math.cos(this.imlPos.yaw) * 4.2 + swayZ
+      );
+      desiredTarget = new Vector3(vx, ROAD_Y + 1.25, vz);
+    } else if (phase === 'iml_bagging') {
+      // Dramatic close-medium framing of forensic techs placing body inside black zippered bag & carrying to van
+      const midX = this.imlTechA && this.imlTechB ? (this.imlTechA.x + this.imlTechB.x) * 0.5 : spot.x;
+      const midZ = this.imlTechA && this.imlTechB ? (this.imlTechA.z + this.imlTechB.z) * 0.5 : spot.z;
+      const angle = this.animTime * 0.18;
+      desiredPos = new Vector3(
+        midX + Math.cos(angle) * 5.2 + swayX,
+        ROAD_Y + 2.15 + swayY,
+        midZ + Math.sin(angle) * 5.2 + swayZ
+      );
+      desiredTarget = new Vector3(midX, ROAD_Y + 0.8, midZ);
+    } else if (phase === 'iml_leaving' && this.imlVanNode) {
+      // Pan following the departing IML van down the street
+      const vx = this.imlPos.x;
+      const vz = this.imlPos.z;
+      desiredPos = new Vector3(spot.x + 5.6 + swayX, ROAD_Y + 2.5 + swayY, spot.z + 5.2 + swayZ);
+      desiredTarget = new Vector3(vx, ROAD_Y + 1.2, vz);
+    } else {
+      // Active crime scene: cycle 3 cinematic live TV camera angles every ~7s
+      const shot = Math.floor(this.liveAngleTimer / 7) % 3;
+      const carX = spot.x + spot.carOffsetX;
+      const carZ = spot.z + spot.carOffsetZ;
+      if (shot === 0) {
+        // Angle 1: Low-medium establishing shot showing victim/evidence + flashing police car behind
+        const dx = spot.x - carX;
+        const dz = spot.z - carZ;
+        const len = Math.max(0.1, Math.hypot(dx, dz));
+        const perpX = -dz / len;
+        const perpZ = dx / len;
+        desiredPos = new Vector3(
+          spot.x + (dx / len) * 5.2 + perpX * 4.4 + swayX,
+          ROAD_Y + 2.25 + swayY,
+          spot.z + (dz / len) * 5.2 + perpZ * 4.4 + swayZ
+        );
+        desiredTarget = new Vector3((spot.x + carX) * 0.5, ROAD_Y + 1.0, (spot.z + carZ) * 0.5);
+      } else if (shot === 1) {
+        // Angle 2: Police viatura flashing giroflex close angle + officers / yellow tape
+        const orbit = this.animTime * 0.2;
+        desiredPos = new Vector3(
+          carX + Math.cos(orbit) * 6.4 + swayX,
+          ROAD_Y + 2.4 + swayY,
+          carZ + Math.sin(orbit) * 6.4 + swayZ
+        );
+        desiredTarget = new Vector3(carX * 0.7 + spot.x * 0.3, ROAD_Y + 1.15, carZ * 0.7 + spot.z * 0.3);
+      } else {
+        // Angle 3: Elevated wide street shot (police tape, crying crowd, reporter, flashing lights)
+        const orbit = this.animTime * 0.14 + 2.1;
+        desiredPos = new Vector3(
+          spot.x + Math.cos(orbit) * 8.6 + swayX,
+          ROAD_Y + 4.35 + swayY,
+          spot.z + Math.sin(orbit) * 8.6 + swayZ
+        );
+        desiredTarget = new Vector3(spot.x, ROAD_Y + 0.9, spot.z);
+      }
+    }
+
+    if (this.liveCamNeedsSnap) {
+      this.liveCamPos.copyFrom(desiredPos);
+      this.liveCamTarget.copyFrom(desiredTarget);
+      this.liveCamNeedsSnap = false;
+    } else {
+      const lerpAmt = Math.min(1, dt * 4.5);
+      this.liveCamPos = Vector3.Lerp(this.liveCamPos, desiredPos, lerpAmt);
+      this.liveCamTarget = Vector3.Lerp(this.liveCamTarget, desiredTarget, lerpAmt);
+    }
+    this.liveCam.position.copyFrom(this.liveCamPos);
+    this.liveCam.setTarget(this.liveCamTarget);
+
+    // Throttled readPixels (~9.5 fps) safe for Redmi Note 11 & weak GPUs
+    this.liveReadTimer -= dt;
+    if (this.liveReadTimer <= 0 && !this.liveReadInFlight) {
+      this.liveReadTimer = 0.105;
+      this.liveReadInFlight = true;
+      const w = 320;
+      const h = 180;
+      const rtt = this.liveRtt;
+      const targetCanvas = this.liveFeedCanvas;
+      const off = this.liveOffscreen;
+      const offCtx = this.liveOffscreenCtx;
+      rtt.readPixels(undefined, undefined, undefined, false)?.then((buf) => {
+        try {
+          if (!buf || !targetCanvas || this.disposed) return;
+          const bytes =
+            buf instanceof Uint8Array
+              ? buf
+              : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+          if (bytes.length !== w * h * 4) return;
+          const imgData = offCtx.createImageData(w, h);
+          imgData.data.set(bytes);
+          offCtx.putImageData(imgData, 0, 0);
+          if (targetCanvas.width !== w || targetCanvas.height !== h) {
+            targetCanvas.width = w;
+            targetCanvas.height = h;
+          }
+          const ctx = targetCanvas.getContext('2d');
+          if (ctx) {
+            ctx.save();
+            ctx.translate(0, h);
+            ctx.scale(1, -1);
+            ctx.drawImage(off, 0, 0);
+            ctx.restore();
+          }
+        } catch {
+          // ignore transient GPU readback errors
+        } finally {
+          this.liveReadInFlight = false;
+        }
+      }).catch(() => {
+        this.liveReadInFlight = false;
+      });
     }
   }
 
@@ -1795,10 +2143,25 @@ export class CrimeScene3D {
         this.drawSpeechBubble(b, b.lines[b.idx]);
       }
     }
+
+    // Stream live real-time 3D ENG camera feed to Canal 14 TV screen when watching
+    this.updateLiveFeed(dt);
   }
 
   public dispose(): void {
     this.disposed = true;
+    this.liveFeedCanvas = null;
+    this.syncLiveRttAttachment();
+    if (this.liveRtt) {
+      this.liveRtt.dispose();
+      this.liveRtt = null;
+    }
+    if (this.liveCam) {
+      this.liveCam.dispose();
+      this.liveCam = null;
+    }
+    this.liveOffscreen = null;
+    this.liveOffscreenCtx = null;
     this.clearActiveScene(true);
     this.root.dispose();
   }

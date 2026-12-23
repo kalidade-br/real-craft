@@ -417,3 +417,42 @@ export function generateCanal14Ad(seed: number): Canal14Ad {
 
 /** Approximate count of unique ad combinations available on Canal 14. */
 export const CANAL_14_AD_COMBINATIONS = 250_000;
+
+/** Classic Jornal Nacional theme music requested by user for breaking news. */
+export const JN_THEME_VIDEO_ID = 'Y4qSjOehs80';
+
+/** Diverse Brazilian TV commercial queries so Canal 14 plays thousands of real YouTube video ads. */
+export const CANAL14_REAL_AD_QUERIES: string[] = [
+  'comercial tv brasileiro',
+  'propaganda supermercado brasil',
+  'comercial carro brasil',
+  'comercial refrigerante brasil',
+  'comercial cerveja brasil',
+  'propaganda farmacia brasil',
+  'comercial banco brasil',
+  'comercial fast food brasil',
+  'propaganda loja moveis brasil',
+  'comercial celular brasil',
+  'comercial internet fibra brasil',
+  'comercial tv brasil 2024',
+  'comercial tv brasil 2025',
+  'comercial eletrodomestico brasil',
+  'propaganda delivery brasil',
+  'comercial chocolate brasil',
+  'comercial cafe brasil',
+  'propaganda tenis esportivo brasil',
+  'comercial sabao detergente brasil',
+  'comercial colchao brasil',
+  'comercial seguro carro brasil',
+  'comercial moto brasil',
+  'comercial shampoo perfume brasil',
+  'propaganda construcao brasil',
+  'comercial faculdade curso brasil',
+  'comercial tv antigo brasil classico',
+  'melhores comerciais brasileiros tv',
+  'propaganda varejo black friday brasil',
+  'comercial loja departamento brasil',
+  'comercial companhia aerea viagem brasil',
+  'comercial posto gasolina brasil',
+  'propaganda pizza lanches brasil',
+];

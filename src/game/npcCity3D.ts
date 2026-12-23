@@ -158,6 +158,12 @@ interface PedestrianEntity {
   stationed?: boolean;
   homeYaw?: number;
   jailTimer?: number;
+  hp?: number;
+  dead?: boolean;
+  corpseTimer?: number;
+  bloodMesh?: Mesh | null;
+  handsUpTimer?: number;
+  robbedCooldown?: number;
 }
 
 interface PatrolWaypoint {
@@ -410,6 +416,7 @@ export class NpcCity3D {
     searchTimer: number;
     searchIdx: number;
     searchPoints: Array<{ x: number; z: number }>;
+    searchKnowsSuspect?: boolean;
     rideTimer: number;
     arrestGameMinutes: number;
     releaseGameMinutes: number;
@@ -425,6 +432,7 @@ export class NpcCity3D {
     searchTimer: 0,
     searchIdx: 0,
     searchPoints: [],
+    searchKnowsSuspect: true,
     rideTimer: 0,
     arrestGameMinutes: 0,
     releaseGameMinutes: 0,
@@ -2222,6 +2230,53 @@ export class NpcCity3D {
       if (ent.bubbleTimer > 0) {
         ent.bubbleTimer -= dt;
       }
+      if (ent.dead) {
+        ent.corpseTimer = (ent.corpseTimer ?? 140) - dt;
+        if (ent.bubbleShown) {
+          ent.bubbleShown = false;
+          ent.bubbleMesh.setEnabled(false);
+        }
+        // Keep body lying flat on the street until cleanup timer finishes
+        ent.root.rotation.x = Math.PI / 2;
+        ent.root.position.set(ent.x, ent.y + 0.16, ent.z);
+        if (ent.corpseTimer <= 0) {
+          ent.dead = false;
+          ent.hp = 100;
+          ent.root.rotation.x = 0;
+          if (ent.bloodMesh) {
+            ent.bloodMesh.dispose();
+            ent.bloodMesh = null;
+          }
+          const spawnKey = this.pickSpawnCellKey();
+          const sc = this.sidewalkMap.get(spawnKey) ?? { x: 10, z: 42 };
+          ent.x = sc.x + 0.5;
+          ent.y = SIDEWALK_SURFACE_Y;
+          ent.z = sc.z + 0.5;
+          ent.behavior = 'walk';
+          ent.cellKey = spawnKey;
+          ent.targetCellKey = this.getNextCellKey(spawnKey, '');
+        }
+        continue;
+      }
+
+      if (ent.robbedCooldown && ent.robbedCooldown > 0) ent.robbedCooldown -= dt;
+      if (ent.handsUpTimer && ent.handsUpTimer > 0) {
+        ent.handsUpTimer -= dt;
+        const faceYaw = Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z);
+        ent.yaw = lerpAngle(ent.yaw, faceYaw, dt * 8);
+        ent.armL.rotation.x = -2.85 + Math.sin(performance.now() * 0.015) * 0.08;
+        ent.armR.rotation.x = -2.85 - Math.sin(performance.now() * 0.015) * 0.08;
+        ent.legL.rotation.x *= 0.85;
+        ent.legR.rotation.x *= 0.85;
+        ent.root.position.set(ent.x, ent.y, ent.z);
+        ent.root.rotation.y = ent.yaw;
+        if (ent.bubbleTimer > 0 && distPlayer < 14) {
+          ent.bubbleShown = true;
+          ent.bubbleMesh.setEnabled(true);
+        }
+        continue;
+      }
+
       const wantBubble = ent.bubbleTimer > 0 && distPlayer < 13.5;
       if (wantBubble !== ent.bubbleShown) {
         ent.bubbleShown = wantBubble;
@@ -3221,31 +3276,46 @@ export class NpcCity3D {
       const dB = Math.hypot(this.footOffB.x - playerPos.x, this.footOffB.z - playerPos.z);
       const minDist = Math.min(dA, dB);
 
-      if (!hiddenInside && minDist < 8.5) {
+      const knows = enc.searchKnowsSuspect !== false;
+      const pSt = this.playerStateQuery?.();
+      const caughtRedHanded = !knows && Boolean(pSt?.holdingWeapon) && minDist < 6.8;
+
+      if (!hiddenInside && ((knows && minDist < 8.5) || caughtRedHanded)) {
         enc.phase = 'chasing';
-        enc.message = 'Os policiais te avistaram de novo! Corra!';
-        this.showBubble(this.footOffA, 'Ali tá ele! Pega!', 3.8);
-        this.onToast?.('🚨 A polícia te encontrou!');
+        enc.searchKnowsSuspect = true;
+        enc.message = caughtRedHanded
+          ? 'Os policiais viram você armado na cena do crime! Corra!'
+          : 'Os policiais te avistaram de novo! Corra!';
+        this.showBubble(this.footOffA, caughtRedHanded ? 'Mão na cabeça! Solta essa arma!' : 'Ali tá ele! Pega!', 3.8);
+        this.onToast?.(caughtRedHanded ? '🚨 Você foi flagrado armado pela ronda!' : '🚨 A polícia te encontrou!');
         this.emitEncounterSnapshot(true);
         return;
       }
 
       if (enc.searchTimer <= 0) {
         const carId = enc.carId;
-        const clothes = this.buildWantedClothingDescription();
+        const shouldBroadcastWanted = knows;
+        const clothes = shouldBroadcastWanted ? this.buildWantedClothingDescription() : '';
         enc.phase = 'idle';
         enc.carId = null;
         enc.message = '';
+        enc.searchKnowsSuspect = true;
         this.playerStopCooldown = 55;
         if (carId) this.beginOfficersReturn(carId);
         else this.hideStopOfficers();
-        this.onTriggerWantedBroadcast?.(clothes, 'Região Central');
-        this.onToast?.('🏃 Os policiais desistiram da busca — seu caso foi para a TV!');
+        if (shouldBroadcastWanted && clothes) {
+          this.onTriggerWantedBroadcast?.(clothes, this.getStreetNameAt(playerPos.x, playerPos.z));
+          this.onToast?.('🏃 Os policiais desistiram da busca — seu caso foi para a TV!');
+        } else {
+          this.onToast?.('🕵️ A ronda não encontrou o suspeito e encerrou as buscas no local.');
+        }
         this.emitEncounterSnapshot(true);
         return;
       }
 
-      enc.message = `Polícia procurando nas casas próximas (${Math.ceil(enc.searchTimer)}s)... Fique escondido!`;
+      enc.message = knows
+        ? `Polícia procurando nas casas próximas (${Math.ceil(enc.searchTimer)}s)... Fique escondido!`
+        : `Polícia fazendo ronda no local sem pistas do suspeito (${Math.ceil(enc.searchTimer)}s).`;
       this.emitEncounterSnapshot(false);
       return;
     }
@@ -3611,7 +3681,7 @@ export class NpcCity3D {
         continue;
       }
 
-      if (!ent.visible) continue;
+      if (!ent.visible || ent.dead) continue;
       const d = Math.hypot(ent.x - px, ent.z - pz);
       if (d < bestDist && Math.abs(ent.y - py) < 3.0) {
         bestDist = d;
@@ -3628,6 +3698,337 @@ export class NpcCity3D {
     }
 
     return best;
+  }
+
+  public getStreetNameAt(x: number, z: number): string {
+    if (Math.abs(x - 38) < 16) return 'Av. Horizonte Central';
+    if (Math.abs(x + 6) < 14) return 'Rua das Acácias';
+    if (Math.abs(z + 47) < 14) return 'Av. do Sol Poente';
+    if (Math.abs(z - 47) < 14) return 'Rua das Bromélias';
+    if (x >= 4 && x <= 20 && z >= -15 && z <= 14) return 'Delegacia do 7º BPM';
+    return 'Região Central';
+  }
+
+  public checkWitnesses(
+    eventX: number,
+    eventZ: number,
+    excludeNpcId?: string
+  ): { witnessed: boolean; witnessCount: number; policeSaw: boolean; clothesDesc?: string } {
+    let witnessCount = 0;
+    let policeSaw = false;
+    const playerInside = this.isInsideAnyBuildingOrDelegacia(eventX, eventZ);
+
+    for (const ent of this.pedestrians) {
+      if (ent.id === excludeNpcId || !ent.visible || ent.dead || ent.policeCarId || ent.behavior === 'jailed') {
+        continue;
+      }
+      const d = Math.hypot(ent.x - eventX, ent.z - eventZ);
+      const isPolice = ent.profile.ageGroup === 'police';
+      const maxSight = isPolice ? 32 : 24;
+      if (d > maxSight) continue;
+
+      const npcInside = this.isInsideAnyBuildingOrDelegacia(ent.x, ent.z);
+      if (playerInside !== npcInside && d > 9) continue;
+
+      // Wall occlusion check along line of sight
+      let blocked = false;
+      if (this.worldBlockQuery && d > 2.5) {
+        for (const t of [0.28, 0.52, 0.76]) {
+          const sx = eventX + (ent.x - eventX) * t;
+          const sz = eventZ + (ent.z - eventZ) * t;
+          const blk = this.worldBlockQuery(Math.floor(sx), 7, Math.floor(sz));
+          if (blk === 'opaque') {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (blocked) continue;
+
+      witnessCount += 1;
+      if (isPolice) policeSaw = true;
+      else if (ent.id !== 'pm_stop_off_a' && ent.id !== 'pm_stop_off_b') {
+        ent.behavior = 'flee';
+        ent.behaviorTimer = 9 + Math.random() * 5;
+        this.showBubble(ent, 'SOCORRO! ASSASSINO!', 4.2);
+      }
+    }
+
+    const witnessed = witnessCount > 0;
+    return {
+      witnessed,
+      witnessCount,
+      policeSaw,
+      clothesDesc: witnessed ? this.buildWantedClothingDescription() : undefined,
+    };
+  }
+
+  public panicNearbyNpcs(x: number, z: number, radius = 22): void {
+    for (const ent of this.pedestrians) {
+      if (!ent.visible || ent.dead || ent.policeCarId || ent.behavior === 'jailed' || ent.stationed) continue;
+      if (ent.id === 'pm_stop_off_a' || ent.id === 'pm_stop_off_b') continue;
+      if (ent.profile.ageGroup === 'police') continue;
+      const d = Math.hypot(ent.x - x, ent.z - z);
+      if (d <= radius) {
+        ent.behavior = 'flee';
+        ent.behaviorTimer = 8 + Math.random() * 5;
+        if (Math.random() < 0.45) {
+          this.showBubble(ent, 'TIRO! CORRE!', 3.6);
+        }
+      }
+    }
+  }
+
+  public hitscanShootNpc(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number,
+    damage: number
+  ): {
+    hit: boolean;
+    headshot?: boolean;
+    killed?: boolean;
+    npcId?: string;
+    name?: string;
+    isPolice?: boolean;
+    x?: number;
+    y?: number;
+    z?: number;
+    dist?: number;
+  } {
+    let bestT = maxDist;
+    let bestEnt: PedestrianEntity | null = null;
+    let bestHead = false;
+
+    const invLen = 1 / Math.max(0.0001, Math.hypot(dx, dy, dz));
+    const ndx = dx * invLen;
+    const ndy = dy * invLen;
+    const ndz = dz * invLen;
+
+    for (const ent of this.pedestrians) {
+      if (!ent.visible || ent.dead || ent.policeCarId) continue;
+      if (ent.id === 'pm_stop_off_a' && this.playerEncounter.phase === 'idle') continue;
+      if (ent.id === 'pm_stop_off_b' && this.playerEncounter.phase === 'idle') continue;
+
+      const cx = ent.x;
+      const cz = ent.z;
+      const toX = cx - ox;
+      const toZ = cz - oz;
+      const horizLenSq = ndx * ndx + ndz * ndz;
+      if (horizLenSq < 0.0001) continue;
+
+      const t = (toX * ndx + toZ * ndz) / horizLenSq;
+      if (t <= 0.4 || t >= bestT) continue;
+
+      const px = ox + ndx * t;
+      const py = oy + ndy * t;
+      const pz = oz + ndz * t;
+      const rDist = Math.hypot(px - cx, pz - cz);
+      const h = 1.85 * ent.heightScale;
+
+      if (rDist <= 0.46 && py >= ent.y - 0.1 && py <= ent.y + h + 0.15) {
+        bestT = t;
+        bestEnt = ent;
+        bestHead = py >= ent.y + h * 0.72;
+      }
+    }
+
+    if (!bestEnt) return { hit: false };
+
+    const dealt = bestHead ? damage * 2.4 : damage;
+    bestEnt.hp = (bestEnt.hp ?? 100) - dealt;
+    bestEnt.handsUpTimer = 0;
+
+    let killed = false;
+    if (bestEnt.hp <= 0) {
+      killed = true;
+      bestEnt.dead = true;
+      bestEnt.corpseTimer = 140;
+      bestEnt.behavior = 'idle_look';
+      bestEnt.bubbleShown = false;
+      bestEnt.bubbleMesh.setEnabled(false);
+      bestEnt.root.rotation.x = Math.PI / 2;
+      bestEnt.root.position.set(bestEnt.x, bestEnt.y + 0.16, bestEnt.z);
+
+      if (!bestEnt.bloodMesh) {
+        const bMat = new StandardMaterial(`npc_blood_${bestEnt.id}`, this.scene);
+        bMat.diffuseColor = new Color3(0.42, 0.03, 0.03);
+        bMat.specularColor = new Color3(0.25, 0.06, 0.06);
+        bMat.zOffset = -3;
+        const disc = MeshBuilder.CreateDisc(`npc_blood_disc_${bestEnt.id}`, { radius: 1.05, tessellation: 14 }, this.scene);
+        disc.rotation.x = Math.PI / 2;
+        disc.position.set(bestEnt.x, bestEnt.y + 0.02, bestEnt.z);
+        disc.material = bMat;
+        disc.isPickable = false;
+        disc.parent = this.root;
+        bestEnt.bloodMesh = disc;
+      }
+    } else if (bestEnt.profile.ageGroup !== 'police') {
+      bestEnt.behavior = 'flee';
+      bestEnt.behaviorTimer = 12;
+      this.showBubble(bestEnt, 'AI! ME AJUDA, LEVEI UM TIRO!', 4.2);
+    } else {
+      this.showBubble(bestEnt, 'POLÍCIA ALVEJADA! REFORÇO!', 4.0);
+    }
+
+    return {
+      hit: true,
+      headshot: bestHead,
+      killed,
+      npcId: bestEnt.id,
+      name: bestEnt.profile.name,
+      isPolice: bestEnt.profile.ageGroup === 'police',
+      x: bestEnt.x,
+      y: bestEnt.y,
+      z: bestEnt.z,
+      dist: bestT,
+    };
+  }
+
+  public findAimedRobberyTarget(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist = 8.5
+  ): { id: string; name: string; dist: number } | null {
+    const invLen = 1 / Math.max(0.0001, Math.hypot(dx, dy, dz));
+    const ndx = dx * invLen;
+    const ndy = dy * invLen;
+    const ndz = dz * invLen;
+    let best: { id: string; name: string; dist: number } | null = null;
+    let bestEnt: PedestrianEntity | null = null;
+    let bestDist = maxDist;
+
+    for (const ent of this.pedestrians) {
+      if (
+        !ent.visible ||
+        ent.dead ||
+        ent.policeCarId ||
+        ent.behavior === 'jailed' ||
+        ent.profile.ageGroup === 'police' ||
+        (ent.robbedCooldown && ent.robbedCooldown > 0)
+      ) {
+        continue;
+      }
+      const toX = ent.x - ox;
+      const toZ = ent.z - oz;
+      const horizLenSq = ndx * ndx + ndz * ndz;
+      if (horizLenSq < 0.0001) continue;
+      const t = (toX * ndx + toZ * ndz) / horizLenSq;
+      if (t <= 0.5 || t >= bestDist) continue;
+      const px = ox + ndx * t;
+      const py = oy + ndy * t;
+      const pz = oz + ndz * t;
+      if (Math.hypot(px - ent.x, pz - ent.z) <= 0.72 && py >= ent.y - 0.2 && py <= ent.y + 2.2) {
+        bestDist = t;
+        bestEnt = ent;
+        best = { id: ent.id, name: ent.profile.name, dist: t };
+      }
+    }
+
+    if (bestEnt) {
+      bestEnt.handsUpTimer = 0.75;
+      if (bestEnt.bubbleTimer <= 0.2) {
+        this.showBubble(bestEnt, 'Calma! Não atira!', 2.2);
+      }
+    }
+    return best;
+  }
+
+  public robNpc(npcId: string): {
+    ok: boolean;
+    amount: number;
+    name: string;
+    x: number;
+    z: number;
+    streetName: string;
+    witnessed: boolean;
+    clothesDesc?: string;
+  } | null {
+    const ent = this.pedestrians.find((p) => p.id === npcId);
+    if (!ent || ent.dead || !ent.visible || (ent.robbedCooldown && ent.robbedCooldown > 0)) {
+      return null;
+    }
+    const amount = Math.round((85 + Math.random() * 595) / 5) * 5;
+    ent.robbedCooldown = 180;
+    ent.handsUpTimer = 0;
+    ent.behavior = 'flee';
+    ent.behaviorTimer = 11;
+    this.showBubble(ent, `Toma os R$ ${amount}! Me deixa ir!`, 4.5);
+
+    const w = this.checkWitnesses(ent.x, ent.z, ent.id);
+    const streetName = this.getStreetNameAt(ent.x, ent.z);
+    return {
+      ok: true,
+      amount,
+      name: ent.profile.name,
+      x: ent.x,
+      z: ent.z,
+      streetName,
+      witnessed: w.witnessed,
+      clothesDesc: w.clothesDesc,
+    };
+  }
+
+  public alertPolicePatrolAt(x: number, z: number, witnessed: boolean, reasonLabel = 'Disparos'): void {
+    const enc = this.playerEncounter;
+    if (enc.phase === 'jailed' || enc.phase === 'arrested_ride') return;
+
+    let car = this.policeCars.find((c) => c.id === enc.carId);
+    if (!car) {
+      let bestDist = Infinity;
+      for (const c of this.policeCars) {
+        if (c.parked || !c.active) continue;
+        const d = Math.hypot(c.x - x, c.z - z);
+        if (d < bestDist) {
+          bestDist = d;
+          car = c;
+        }
+      }
+    }
+
+    if (car) {
+      this.footOffA.x = x + 4.5;
+      this.footOffA.y = SIDEWALK_SURFACE_Y;
+      this.footOffA.z = z - 3.5;
+      this.footOffB.x = x - 4.2;
+      this.footOffB.y = SIDEWALK_SURFACE_Y;
+      this.footOffB.z = z + 3.2;
+      this.footOffA.visible = true;
+      this.footOffB.visible = true;
+      this.footOffA.root.setEnabled(true);
+      this.footOffB.root.setEnabled(true);
+      enc.carId = car.id;
+    }
+
+    enc.phase = 'searching';
+    enc.searchTimer = witnessed ? 28 : 22;
+    enc.searchIdx = 0;
+    enc.searchKnowsSuspect = witnessed;
+    enc.searchPoints = [
+      { x: x + 3.2, z: z - 2.4 },
+      { x: x - 4.5, z: z + 3.8 },
+      { x: x + 6.5, z: z + 5.2 },
+    ];
+    enc.message = witnessed
+      ? `Polícia acionada (${reasonLabel}) com suas características! Fuja!`
+      : `Polícia faz ronda no local (${reasonLabel}) — ninguém te viu!`;
+
+    if (witnessed) {
+      this.showBubble(this.footOffA, 'Suspeito identificado! Fecha o cerco!', 4.2);
+      this.onToast?.('🚨 Testemunhas descreveram sua roupa para a polícia!');
+    } else {
+      this.showBubble(this.footOffA, 'Alguém viu quem fez isso? Fazendo ronda...', 4.5);
+      this.onToast?.('🕵️ Ninguém te viu! A polícia faz ronda no local sem saber quem foi.');
+    }
+    this.emitEncounterSnapshot(true);
   }
 
   private buildSnapshot(ent: PedestrianEntity): NpcDialogSnapshot {

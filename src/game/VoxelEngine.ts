@@ -12,12 +12,14 @@ import {
   Mesh,
   MeshBuilder,
   PointLight,
+  Quaternion,
   RenderTargetTexture,
   Scene,
   ShaderMaterial,
   ShadowGenerator,
   StandardMaterial,
   Texture,
+  TransformNode,
   Vector3,
   Viewport,
 } from '@babylonjs/core';
@@ -199,7 +201,21 @@ export interface EngineCallbacks {
   onAdvanceGameDay?: () => void;
   onSetGameMinutes?: (totalMinutes: number) => void;
   onCrimeReportChange?: (report: CrimeSceneReport | null) => void;
+  onWeaponStateChange?: (state: WeaponHudState | null) => void;
+  onRobberyCashEarned?: (amount: number, victimName: string, witnessed: boolean) => void;
   onLoadProgress?: (progress: number, label: string) => void;
+}
+
+export interface WeaponHudState {
+  weaponId: BlockIdType;
+  name: string;
+  ammo: number;
+  maxAmmo: number;
+  reloading: boolean;
+  ads: boolean;
+  hitMarker: 'none' | 'hit' | 'headshot' | 'kill';
+  spread: number;
+  robTarget: { id: string; name: string; dist: number } | null;
 }
 
 type CombinedTarget =
@@ -359,6 +375,30 @@ export class VoxelEngine {
   private npcNearbyThrottle = 0;
   private lastNearbyNpcKey = '';
   private activeNpcDialogId: string | null = null;
+
+  // First-person realistic weapon combat & robbery state
+  private weaponRoot: TransformNode | null = null;
+  private weaponGroups = new Map<BlockIdType, TransformNode>();
+  private weaponMuzzleFlash: Mesh | null = null;
+  private weaponTracers: Array<{ mesh: Mesh; mat: StandardMaterial; life: number }> = [];
+  private weaponAmmo: Partial<Record<BlockIdType, number>> = {
+    [BlockId.PISTOL_9MM]: 12,
+    [BlockId.REVOLVER_38]: 6,
+    [BlockId.RIFLE_AR15]: 30,
+    [BlockId.SHOTGUN_12]: 8,
+  };
+  private weaponAds = false;
+  private weaponAdsBlend = 0;
+  private weaponRecoil = 0;
+  private weaponFlashTimer = 0;
+  private weaponFireCooldown = 0;
+  private weaponReloadTimer = 0;
+  private weaponHitMarker: 'none' | 'hit' | 'headshot' | 'kill' = 'none';
+  private weaponHitMarkerTimer = 0;
+  private weaponRobTarget: { id: string; name: string; dist: number } | null = null;
+  private weaponHudThrottle = 0;
+  private weaponLastEmitKey = '';
+
   private activeVehicle: { carId: string; seat: VehicleSeatIndex } | null = null;
   private vehicleSelfId = 'local';
   private vehicleNetThrottle = 0;
@@ -436,6 +476,7 @@ export class VoxelEngine {
   private onKeyUpBound: (e: KeyboardEvent) => void;
   private onMouseMoveBound: (e: MouseEvent) => void;
   private onMouseDownBound: (e: MouseEvent) => void;
+  private onMouseUpBound: (e: MouseEvent) => void;
   private onPointerDownBound: (e: PointerEvent) => void;
   private onPointerMoveBound: (e: PointerEvent) => void;
   private onPointerUpBound: (e: PointerEvent) => void;
@@ -890,8 +931,9 @@ export class VoxelEngine {
 
     this.createClouds();
 
-    // First-person held block
+    // First-person held block + 3D firearms viewmodel
     this.handMesh = this.createHandBlockMesh();
+    this.createFirstPersonWeapons();
     this.updateHandBlockUVs(this.selectedBlock);
 
     // 3D Furniture Manager (GLB loader + town interior decor + placement)
@@ -923,6 +965,7 @@ export class VoxelEngine {
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
     this.onMouseMoveBound = (e) => this.handleMouseMove(e);
     this.onMouseDownBound = (e) => this.handleMouseDown(e);
+    this.onMouseUpBound = (e) => this.handleMouseUp(e);
     this.onPointerDownBound = (e) => this.handleCanvasPointerDown(e);
     this.onPointerMoveBound = (e) => this.handleCanvasPointerMove(e);
     this.onPointerUpBound = (e) => this.handleCanvasPointerUp(e);
@@ -946,6 +989,7 @@ export class VoxelEngine {
       this.virtualStrafe = 0;
       this.virtualJump = false;
       this.virtualDescend = false;
+      this.weaponAds = false;
       this.resetTouchHold();
     };
 
@@ -954,6 +998,7 @@ export class VoxelEngine {
     window.addEventListener('keyup', this.onKeyUpBound);
     document.addEventListener('mousemove', this.onMouseMoveBound);
     this.canvas.addEventListener('mousedown', this.onMouseDownBound);
+    window.addEventListener('mouseup', this.onMouseUpBound);
     this.canvas.addEventListener('pointerdown', this.onPointerDownBound);
     window.addEventListener('pointermove', this.onPointerMoveBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
@@ -1329,7 +1374,9 @@ export class VoxelEngine {
 
   private updateHandBlockUVs(blockId: BlockIdType): void {
     const def = BLOCKS[blockId];
-    if (!def || blockId === BlockId.AIR || this.heldFurnitureId !== null) {
+    const holdingGun = isWeaponBlock(blockId);
+    this.syncWeaponViewmodelVisibility();
+    if (!def || blockId === BlockId.AIR || this.heldFurnitureId !== null || holdingGun) {
       this.handMesh.setEnabled(false);
       return;
     }
@@ -1448,10 +1495,16 @@ export class VoxelEngine {
 
   public setSelectedBlock(blockId: BlockIdType, slotIndex?: number): void {
     this.selectedBlock = blockId;
+    if (!isWeaponBlock(blockId)) {
+      this.weaponAds = false;
+      this.weaponReloadTimer = 0;
+      this.weaponRobTarget = null;
+    }
     if (typeof slotIndex === 'number') {
       this.activeSlot = slotIndex;
     }
     this.updateHandBlockUVs(blockId);
+    this.emitWeaponState(true);
   }
 
   public setSculptShape(shape: BlockShapeType): void {
@@ -1537,13 +1590,17 @@ export class VoxelEngine {
         document.exitPointerLock();
       }
     }
-    this.handMesh.setEnabled(this.started && !open && !this.activeVehicle && this.heldFurnitureId === null);
+    const holdingGun = isWeaponBlock(this.selectedBlock);
+    this.handMesh.setEnabled(this.started && !open && !this.activeVehicle && this.heldFurnitureId === null && !holdingGun);
+    this.syncWeaponViewmodelVisibility();
   }
 
   public enterGame(): void {
     this.started = true;
     this.modalOpen = false;
-    this.handMesh.setEnabled(!this.activeVehicle && this.heldFurnitureId === null);
+    const holdingGun = isWeaponBlock(this.selectedBlock);
+    this.handMesh.setEnabled(!this.activeVehicle && this.heldFurnitureId === null && !holdingGun);
+    this.syncWeaponViewmodelVisibility();
     if (this.controlMode === 'pc') {
       this.requestLock();
     }
@@ -2602,6 +2659,10 @@ export class VoxelEngine {
           this.handleContextUseOrPlace(this.lastTarget, e.shiftKey);
         }
       } else if (e.code === 'KeyE') {
+        if (isWeaponBlock(this.selectedBlock) && this.weaponRobTarget) {
+          this.robAimedNpc();
+          return;
+        }
         const nearCar = this.vehicles3D?.findNearestCar(this.pos.x, this.pos.y, this.pos.z) ?? null;
         const targetingInteractiveFurniture = this.lastTarget.kind === 'furniture';
         const targetingDoor =
@@ -2619,6 +2680,8 @@ export class VoxelEngine {
         if (this.lastTarget.kind !== 'none') {
           this.handleContextUseOrPlace(this.lastTarget, e.shiftKey);
         }
+      } else if (e.code === 'KeyR' && isWeaponBlock(this.selectedBlock)) {
+        this.reloadWeapon();
       } else if (e.code === 'KeyX' && this.lastTarget.kind !== 'none') {
         this.breakTarget(this.lastTarget);
       } else if (e.code === 'KeyQ') {
@@ -2633,7 +2696,7 @@ export class VoxelEngine {
 
   private handleMouseMove(e: MouseEvent): void {
     if (!this.pointerLocked || this.modalOpen) return;
-    const zoomScale = this.tvZoomLevel === 2 ? 0.45 : this.tvZoomLevel === 1 ? 0.68 : 1;
+    const zoomScale = this.weaponAds ? 0.56 : this.tvZoomLevel === 2 ? 0.45 : this.tvZoomLevel === 1 ? 0.68 : 1;
     const sens = 0.0022 * zoomScale;
     this.yaw += e.movementX * sens;
     this.pitch -= e.movementY * sens;
@@ -2654,6 +2717,17 @@ export class VoxelEngine {
 
     if (this.activeVehicle) return;
 
+    if (isWeaponBlock(this.selectedBlock) && this.heldFurnitureId === null) {
+      if (e.button === 0) {
+        this.fireWeapon();
+        return;
+      }
+      if (e.button === 2) {
+        this.setWeaponAds(true);
+        return;
+      }
+    }
+
     if (e.button === 0 && this.lastTarget.kind !== 'none') {
       this.breakTarget(this.lastTarget);
     } else if (e.button === 2 && this.lastTarget.kind !== 'none') {
@@ -2662,6 +2736,12 @@ export class VoxelEngine {
     } else if (e.button === 1) {
       e.preventDefault();
       this.pickTargetedBlock();
+    }
+  }
+
+  private handleMouseUp(e: MouseEvent): void {
+    if (e.button === 2 && this.weaponAds) {
+      this.setWeaponAds(false);
     }
   }
 
@@ -3606,6 +3686,458 @@ export class VoxelEngine {
     if (!st) return;
     this.emitTvRemoteState(this.activeTvUid);
     this.updateTvScreenProjection();
+  }
+
+  public setCrimeLiveFeedCanvas(canvas: HTMLCanvasElement | null): void {
+    this.crimeScene3D?.setLiveFeedCanvas(canvas);
+  }
+
+  private getWeaponSpec(blockId: BlockIdType): {
+    kind: 'pistol' | 'revolver' | 'rifle' | 'shotgun';
+    maxAmmo: number;
+    damage: number;
+    fireRate: number;
+    reloadSec: number;
+    range: number;
+    pellets: number;
+    spread: number;
+    recoilKick: number;
+    adsFov: number;
+    adsPos: [number, number, number];
+    hipPos: [number, number, number];
+    muzzleZ: number;
+    muzzleY: number;
+  } {
+    if (blockId === BlockId.REVOLVER_38) {
+      return {
+        kind: 'revolver',
+        maxAmmo: 6,
+        damage: 78,
+        fireRate: 0.44,
+        reloadSec: 1.65,
+        range: 68,
+        pellets: 1,
+        spread: 0.008,
+        recoilKick: 0.095,
+        adsFov: BASE_FOV * 0.68,
+        adsPos: [0, -0.148, 0.42],
+        hipPos: [0.27, -0.22, 0.48],
+        muzzleZ: 0.36,
+        muzzleY: 0.055,
+      };
+    }
+    if (blockId === BlockId.RIFLE_AR15) {
+      return {
+        kind: 'rifle',
+        maxAmmo: 30,
+        damage: 42,
+        fireRate: 0.125,
+        reloadSec: 1.85,
+        range: 95,
+        pellets: 1,
+        spread: 0.012,
+        recoilKick: 0.055,
+        adsFov: BASE_FOV * 0.6,
+        adsPos: [0, -0.135, 0.38],
+        hipPos: [0.25, -0.22, 0.46],
+        muzzleZ: 0.56,
+        muzzleY: 0.055,
+      };
+    }
+    if (blockId === BlockId.SHOTGUN_12) {
+      return {
+        kind: 'shotgun',
+        maxAmmo: 8,
+        damage: 24,
+        fireRate: 0.78,
+        reloadSec: 2.0,
+        range: 34,
+        pellets: 6,
+        spread: 0.068,
+        recoilKick: 0.13,
+        adsFov: BASE_FOV * 0.76,
+        adsPos: [0, -0.142, 0.42],
+        hipPos: [0.26, -0.23, 0.48],
+        muzzleZ: 0.58,
+        muzzleY: 0.052,
+      };
+    }
+    return {
+      kind: 'pistol',
+      maxAmmo: 12,
+      damage: 48,
+      fireRate: 0.24,
+      reloadSec: 1.25,
+      range: 58,
+      pellets: 1,
+      spread: 0.012,
+      recoilKick: 0.062,
+      adsFov: BASE_FOV * 0.72,
+      adsPos: [0, -0.142, 0.42],
+      hipPos: [0.27, -0.215, 0.48],
+      muzzleZ: 0.29,
+      muzzleY: 0.052,
+    };
+  }
+
+  private createFirstPersonWeapons(): void {
+    const root = new TransformNode('fp-weapon-root', this.scene);
+    root.parent = this.camera;
+    root.position.set(0.27, -0.22, 0.48);
+    this.weaponRoot = root;
+
+    const mkMetal = (name: string, hex: string, spec = 0.55) => {
+      const m = new StandardMaterial(name, this.scene);
+      m.diffuseColor = Color3.FromHexString(hex);
+      m.specularColor = new Color3(spec, spec, spec);
+      return m;
+    };
+    const darkSteel = mkMetal('wpn-dark', '#1f2937', 0.65);
+    const chrome = mkMetal('wpn-chrome', '#9ca3af', 0.85);
+    const matteBlack = mkMetal('wpn-black', '#111827', 0.35);
+    const wood = mkMetal('wpn-wood', '#713f12', 0.16);
+
+    const addBox = (parent: TransformNode, name: string, w: number, h: number, d: number, x: number, y: number, z: number, mat: StandardMaterial, rx = 0) => {
+      const b = MeshBuilder.CreateBox(name, { width: w, height: h, depth: d }, this.scene);
+      b.position.set(x, y, z);
+      b.rotation.x = rx;
+      b.material = mat;
+      b.isPickable = false;
+      b.renderingGroupId = 1;
+      b.parent = parent;
+      return b;
+    };
+
+    // 1. PISTOL 9MM
+    const pistol = new TransformNode('wpn-pistol', this.scene);
+    pistol.parent = root;
+    addBox(pistol, 'p-slide', 0.056, 0.058, 0.28, 0, 0.045, 0.1, darkSteel);
+    addBox(pistol, 'p-frame', 0.048, 0.036, 0.25, 0, 0.008, 0.085, matteBlack);
+    addBox(pistol, 'p-grip', 0.046, 0.14, 0.068, 0, -0.065, -0.01, matteBlack, 0.26);
+    addBox(pistol, 'p-sight-f', 0.01, 0.016, 0.014, 0, 0.08, 0.22, chrome);
+    addBox(pistol, 'p-sight-r', 0.028, 0.014, 0.012, 0, 0.079, -0.02, chrome);
+    this.weaponGroups.set(BlockId.PISTOL_9MM, pistol);
+
+    // 2. REVOLVER .38 (classic chrome/steel barrel + cylinder + wood grip)
+    const rev = new TransformNode('wpn-revolver', this.scene);
+    rev.parent = root;
+    addBox(rev, 'r-barrel', 0.042, 0.048, 0.24, 0, 0.052, 0.2, chrome);
+    addBox(rev, 'r-frame', 0.052, 0.07, 0.12, 0, 0.04, 0.03, chrome);
+    const cyl = MeshBuilder.CreateCylinder('r-cyl', { diameter: 0.072, height: 0.075, tessellation: 10 }, this.scene);
+    cyl.rotation.x = Math.PI / 2;
+    cyl.position.set(0, 0.038, 0.045);
+    cyl.material = darkSteel;
+    cyl.isPickable = false;
+    cyl.renderingGroupId = 1;
+    cyl.parent = rev;
+    addBox(rev, 'r-grip', 0.048, 0.145, 0.07, 0, -0.055, -0.035, wood, 0.34);
+    addBox(rev, 'r-sight', 0.01, 0.02, 0.016, 0, 0.082, 0.31, matteBlack);
+    this.weaponGroups.set(BlockId.REVOLVER_38, rev);
+
+    // 3. RIFLE AR-15
+    const rifle = new TransformNode('wpn-rifle', this.scene);
+    rifle.parent = root;
+    addBox(rifle, 'ar-body', 0.062, 0.082, 0.36, 0, 0.03, 0.08, matteBlack);
+    addBox(rifle, 'ar-hand', 0.056, 0.062, 0.24, 0, 0.035, 0.34, darkSteel);
+    addBox(rifle, 'ar-barrel', 0.026, 0.026, 0.22, 0, 0.042, 0.52, chrome);
+    addBox(rifle, 'ar-mag', 0.034, 0.15, 0.062, 0, -0.065, 0.12, matteBlack, 0.16);
+    addBox(rifle, 'ar-grip', 0.04, 0.12, 0.052, 0, -0.055, -0.06, matteBlack, 0.28);
+    addBox(rifle, 'ar-stock', 0.048, 0.095, 0.22, 0, 0.01, -0.2, matteBlack);
+    addBox(rifle, 'ar-sight', 0.024, 0.03, 0.016, 0, 0.086, 0.02, chrome);
+    this.weaponGroups.set(BlockId.RIFLE_AR15, rifle);
+
+    // 4. SHOTGUN 12
+    const shot = new TransformNode('wpn-shotgun', this.scene);
+    shot.parent = root;
+    addBox(shot, 'sg-body', 0.064, 0.074, 0.32, 0, 0.032, 0.06, darkSteel);
+    addBox(shot, 'sg-barrel', 0.036, 0.036, 0.42, 0, 0.052, 0.36, matteBlack);
+    addBox(shot, 'sg-tube', 0.032, 0.03, 0.3, 0, 0.014, 0.32, darkSteel);
+    addBox(shot, 'sg-pump', 0.058, 0.058, 0.14, 0, 0.01, 0.28, wood);
+    addBox(shot, 'sg-stock', 0.052, 0.095, 0.24, 0, -0.01, -0.18, wood, -0.14);
+    this.weaponGroups.set(BlockId.SHOTGUN_12, shot);
+
+    // Shared muzzle flash sphere
+    const mfMat = new StandardMaterial('wpn-muzzle-mat', this.scene);
+    mfMat.emissiveColor = new Color3(1, 0.78, 0.25);
+    mfMat.diffuseColor = new Color3(1, 0.9, 0.4);
+    mfMat.disableLighting = true;
+    const mf = MeshBuilder.CreateSphere('wpn-muzzle-flash', { diameter: 0.18, segments: 6 }, this.scene);
+    mf.material = mfMat;
+    mf.isPickable = false;
+    mf.renderingGroupId = 1;
+    mf.setEnabled(false);
+    mf.parent = root;
+    this.weaponMuzzleFlash = mf;
+
+    this.syncWeaponViewmodelVisibility();
+  }
+
+  private syncWeaponViewmodelVisibility(): void {
+    if (!this.weaponRoot) return;
+    const showAny =
+      this.started &&
+      !this.modalOpen &&
+      !this.activeVehicle &&
+      this.heldFurnitureId === null &&
+      isWeaponBlock(this.selectedBlock);
+    this.weaponRoot.setEnabled(showAny);
+    for (const [id, node] of this.weaponGroups.entries()) {
+      node.setEnabled(showAny && id === this.selectedBlock);
+    }
+    if (!showAny && this.weaponMuzzleFlash) {
+      this.weaponMuzzleFlash.setEnabled(false);
+    }
+  }
+
+  private spawnBulletTracer(start: Vector3, end: Vector3): void {
+    const dir = end.subtract(start);
+    const len = dir.length();
+    if (len < 0.6) return;
+    const mat = new StandardMaterial(`tr-mat-${performance.now()}`, this.scene);
+    mat.emissiveColor = new Color3(1, 0.88, 0.42);
+    mat.diffuseColor = new Color3(1, 0.88, 0.42);
+    mat.disableLighting = true;
+    mat.alpha = 0.9;
+    const cyl = MeshBuilder.CreateCylinder('tr-beam', { diameter: 0.025, height: len, tessellation: 5 }, this.scene);
+    cyl.position.copyFrom(start.add(end).scale(0.5));
+    const up = new Vector3(0, 1, 0);
+    const nDir = dir.scale(1 / len);
+    const axis = Vector3.Cross(up, nDir);
+    const dot = Math.max(-1, Math.min(1, Vector3.Dot(up, nDir)));
+    if (axis.lengthSquared() > 0.0001) {
+      cyl.rotationQuaternion = Quaternion.RotationAxis(axis.normalize(), Math.acos(dot));
+    }
+    cyl.material = mat;
+    cyl.isPickable = false;
+    this.weaponTracers.push({ mesh: cyl, mat, life: 0.085 });
+  }
+
+  private spawnBloodParticles(x: number, y: number, z: number, count = 8): void {
+    for (let i = 0; i < count; i++) {
+      const m = MeshBuilder.CreateBox(`blp-${i}-${performance.now()}`, { size: 0.09 }, this.scene);
+      m.position.set(x, y, z);
+      const mat = new StandardMaterial(`blm-${i}-${performance.now()}`, this.scene);
+      mat.diffuseColor = new Color3(0.62, 0.04, 0.04);
+      mat.specularColor = Color3.Black();
+      m.material = mat;
+      m.isPickable = false;
+      this.particles.push({
+        mesh: m,
+        vx: (Math.random() - 0.5) * 3.8,
+        vy: 1.5 + Math.random() * 2.8,
+        vz: (Math.random() - 0.5) * 3.8,
+        life: 0.55 + Math.random() * 0.25,
+        maxLife: 0.75,
+      });
+    }
+  }
+
+  public setWeaponAds(active: boolean): void {
+    if (!isWeaponBlock(this.selectedBlock)) {
+      this.weaponAds = false;
+      return;
+    }
+    this.weaponAds = active;
+    this.emitWeaponState(true);
+  }
+
+  public toggleWeaponAds(): void {
+    this.setWeaponAds(!this.weaponAds);
+  }
+
+  public reloadWeapon(): void {
+    if (!isWeaponBlock(this.selectedBlock) || this.weaponReloadTimer > 0) return;
+    const spec = this.getWeaponSpec(this.selectedBlock);
+    const cur = this.weaponAmmo[this.selectedBlock] ?? spec.maxAmmo;
+    if (cur >= spec.maxAmmo) return;
+    this.weaponReloadTimer = spec.reloadSec;
+    soundManager.playWeaponReload();
+    this.emitWeaponState(true);
+  }
+
+  public fireWeapon(): void {
+    if (
+      !this.started ||
+      this.modalOpen ||
+      this.activeVehicle ||
+      !isWeaponBlock(this.selectedBlock) ||
+      this.weaponReloadTimer > 0 ||
+      this.weaponFireCooldown > 0
+    ) {
+      return;
+    }
+
+    const spec = this.getWeaponSpec(this.selectedBlock);
+    const curAmmo = this.weaponAmmo[this.selectedBlock] ?? spec.maxAmmo;
+    if (curAmmo <= 0) {
+      soundManager.playWeaponEmpty();
+      this.reloadWeapon();
+      return;
+    }
+
+    this.weaponAmmo[this.selectedBlock] = curAmmo - 1;
+    this.weaponFireCooldown = spec.fireRate;
+    this.weaponRecoil = Math.min(1, this.weaponRecoil + spec.recoilKick * 8);
+    this.weaponFlashTimer = 0.055;
+    // Kick camera pitch slightly upward for punchy recoil
+    this.pitch = Math.min(1.52, this.pitch + spec.recoilKick * (this.weaponAds ? 0.24 : 0.36));
+
+    soundManager.playWeaponShot(spec.kind);
+    if (this.weaponMuzzleFlash) {
+      this.weaponMuzzleFlash.position.set(0, spec.muzzleY, spec.muzzleZ);
+      this.weaponMuzzleFlash.setEnabled(true);
+      this.weaponMuzzleFlash.scaling.setAll(0.85 + Math.random() * 0.45);
+    }
+
+    const eyePos = new Vector3(this.pos.x, this.pos.y + PLAYER_EYE_H, this.pos.z);
+    const baseDir = this.getLookDirection();
+    const muzzleWorld = this.weaponMuzzleFlash
+      ? this.weaponMuzzleFlash.getAbsolutePosition().clone()
+      : eyePos.add(baseDir.scale(0.6));
+
+    let anyHit = false;
+    let anyHead = false;
+    let anyKilled = false;
+    let killedInfo: { x: number; z: number; name: string; npcId: string; isPolice: boolean } | null = null;
+
+    const spreadFactor = this.weaponAds ? spec.spread * 0.35 : spec.spread;
+    for (let p = 0; p < spec.pellets; p++) {
+      const sx = (Math.random() - 0.5) * spreadFactor * 2;
+      const sy = (Math.random() - 0.5) * spreadFactor * 2;
+      const sz = (Math.random() - 0.5) * spreadFactor * 2;
+      const shotDir = new Vector3(baseDir.x + sx, baseDir.y + sy, baseDir.z + sz).normalize();
+
+      const blockHit = this.raycastCombined(eyePos.x, eyePos.y, eyePos.z, shotDir.x, shotDir.y, shotDir.z, spec.range);
+      const maxNpcDist = blockHit.kind === 'voxel' ? blockHit.voxel.distance : blockHit.kind === 'furniture' ? blockHit.furn.distance : spec.range;
+
+      const npcRes = this.npcCity3D?.hitscanShootNpc(
+        eyePos.x,
+        eyePos.y,
+        eyePos.z,
+        shotDir.x,
+        shotDir.y,
+        shotDir.z,
+        maxNpcDist,
+        spec.damage
+      );
+
+      let endPt = eyePos.add(shotDir.scale(maxNpcDist));
+      if (npcRes?.hit && npcRes.x !== undefined && npcRes.y !== undefined && npcRes.z !== undefined) {
+        anyHit = true;
+        if (npcRes.headshot) anyHead = true;
+        if (npcRes.killed) {
+          anyKilled = true;
+          killedInfo = {
+            x: npcRes.x,
+            z: npcRes.z,
+            name: npcRes.name ?? 'Morador',
+            npcId: npcRes.npcId ?? '',
+            isPolice: Boolean(npcRes.isPolice),
+          };
+        }
+        const hitY = npcRes.y + (npcRes.headshot ? 1.55 : 1.05);
+        endPt = new Vector3(npcRes.x, hitY, npcRes.z);
+        this.spawnBloodParticles(endPt.x, endPt.y, endPt.z, npcRes.killed ? 12 : 6);
+      }
+
+      if (p < 2 || spec.pellets === 1) {
+        this.spawnBulletTracer(muzzleWorld, endPt);
+      }
+    }
+
+    if (anyHit) {
+      this.weaponHitMarker = anyKilled ? 'kill' : anyHead ? 'headshot' : 'hit';
+      this.weaponHitMarkerTimer = anyKilled ? 0.34 : 0.2;
+      soundManager.playHitMarker(anyHead || anyKilled);
+    }
+
+    // Panic nearby civilians on gunshot
+    this.npcCity3D?.panicNearbyNpcs(this.pos.x, this.pos.z, 24);
+
+    if (killedInfo && this.npcCity3D) {
+      // Real witness line-of-sight check: did anyone see you kill them?
+      const witness = this.npcCity3D.checkWitnesses(killedInfo.x, killedInfo.z, killedInfo.npcId);
+      const streetName = this.npcCity3D.getStreetNameAt(killedInfo.x, killedInfo.z);
+      this.crimeScene3D?.triggerCustomCrimeScene({
+        type: killedInfo.isPolice ? 'tiroteio' : 'homicidio',
+        x: killedInfo.x,
+        z: killedInfo.z,
+        streetName,
+        victimName: killedInfo.name,
+        witnessed: witness.witnessed,
+        clothesDesc: witness.clothesDesc,
+      });
+      this.npcCity3D.alertPolicePatrolAt(
+        killedInfo.x,
+        killedInfo.z,
+        witness.witnessed,
+        killedInfo.isPolice ? 'Policial alvejado' : 'Homicídio'
+      );
+    } else if (this.npcCity3D && Math.random() < 0.42) {
+      // Stray shots still draw police patrol to check the street noise!
+      const witness = this.npcCity3D.checkWitnesses(this.pos.x, this.pos.z);
+      if (witness.policeSaw) {
+        this.npcCity3D.alertPolicePatrolAt(this.pos.x, this.pos.z, true, 'Disparos em via pública');
+      }
+    }
+
+    if ((this.weaponAmmo[this.selectedBlock] ?? 0) === 0) {
+      this.reloadWeapon();
+    }
+    this.emitWeaponState(true);
+  }
+
+  public robAimedNpc(): void {
+    if (!this.npcCity3D || !isWeaponBlock(this.selectedBlock) || !this.weaponRobTarget) return;
+    const res = this.npcCity3D.robNpc(this.weaponRobTarget.id);
+    if (!res) return;
+    this.weaponRobTarget = null;
+    soundManager.playRobberySuccess();
+    this.callbacks.onRobberyCashEarned?.(res.amount, res.name, res.witnessed);
+    this.callbacks.onToast?.(
+      res.witnessed
+        ? `💰 Você roubou R$ ${res.amount} de ${res.name}! Testemunhas viram sua roupa!`
+        : `💰 Você roubou R$ ${res.amount} de ${res.name}! Ninguém viu quem foi!`
+    );
+    this.crimeScene3D?.triggerCustomCrimeScene({
+      type: 'assalto',
+      x: res.x,
+      z: res.z,
+      streetName: res.streetName,
+      victimName: res.name,
+      witnessed: res.witnessed,
+      clothesDesc: res.clothesDesc,
+    });
+    this.npcCity3D.alertPolicePatrolAt(res.x, res.z, res.witnessed, 'Assalto à mão armada');
+    this.emitWeaponState(true);
+  }
+
+  private emitWeaponState(force = false): void {
+    if (!this.callbacks.onWeaponStateChange) return;
+    if (!isWeaponBlock(this.selectedBlock) || this.heldFurnitureId !== null || this.activeVehicle) {
+      if (this.weaponLastEmitKey !== 'none') {
+        this.weaponLastEmitKey = 'none';
+        this.callbacks.onWeaponStateChange(null);
+      }
+      return;
+    }
+    const spec = this.getWeaponSpec(this.selectedBlock);
+    const ammo = this.weaponAmmo[this.selectedBlock] ?? spec.maxAmmo;
+    const hm = this.weaponHitMarkerTimer > 0 ? this.weaponHitMarker : 'none';
+    const key = `${this.selectedBlock}|${ammo}|${this.weaponReloadTimer > 0 ? 1 : 0}|${this.weaponAds ? 1 : 0}|${hm}|${this.weaponRobTarget?.id ?? ''}`;
+    if (!force && key === this.weaponLastEmitKey) return;
+    this.weaponLastEmitKey = key;
+    this.callbacks.onWeaponStateChange({
+      weaponId: this.selectedBlock,
+      name: BLOCKS[this.selectedBlock]?.name ?? 'Arma',
+      ammo,
+      maxAmmo: spec.maxAmmo,
+      reloading: this.weaponReloadTimer > 0,
+      ads: this.weaponAds,
+      hitMarker: hm,
+      spread: this.weaponRecoil + (this.weaponAds ? 0 : 0.25),
+      robTarget: this.weaponRobTarget,
+    });
   }
 
   private lastActiveTvDefMap = new Map<string, string>();
@@ -6356,6 +6888,76 @@ export class VoxelEngine {
       const handBobY = this.onGround ? Math.abs(Math.sin(this.walkBobPhase * 0.5)) * 0.018 : 0;
       this.handMesh.position.set(0.42 + handBobX - swing * 0.14, -0.34 - handBobY + swing * 0.06, 0.68 - swing * 0.12);
       this.handMesh.rotation.set(0.15 - swing * 0.65, -0.55 + swing * 0.2, 0.08 + swing * 0.25);
+
+      // Update first-person weapon viewmodel (ADS aim smoothing, recoil kick, reload, muzzle flash, tracers & robbery check)
+      if (this.weaponFireCooldown > 0) this.weaponFireCooldown = Math.max(0, this.weaponFireCooldown - dt);
+      if (this.weaponRecoil > 0) this.weaponRecoil = Math.max(0, this.weaponRecoil - dt * 5.2);
+      if (this.weaponHitMarkerTimer > 0) {
+        this.weaponHitMarkerTimer = Math.max(0, this.weaponHitMarkerTimer - dt);
+        if (this.weaponHitMarkerTimer === 0) this.weaponHitMarker = 'none';
+      }
+      if (this.weaponFlashTimer > 0) {
+        this.weaponFlashTimer -= dt;
+        if (this.weaponFlashTimer <= 0 && this.weaponMuzzleFlash) {
+          this.weaponMuzzleFlash.setEnabled(false);
+        }
+      }
+      if (this.weaponReloadTimer > 0) {
+        this.weaponReloadTimer -= dt;
+        if (this.weaponReloadTimer <= 0 && isWeaponBlock(this.selectedBlock)) {
+          this.weaponAmmo[this.selectedBlock] = this.getWeaponSpec(this.selectedBlock).maxAmmo;
+          this.weaponReloadTimer = 0;
+          this.emitWeaponState(true);
+        }
+      }
+
+      if (isWeaponBlock(this.selectedBlock) && this.heldFurnitureId === null && !this.activeVehicle && this.weaponRoot) {
+        const spec = this.getWeaponSpec(this.selectedBlock);
+        const targetAds = this.weaponAds ? 1 : 0;
+        this.weaponAdsBlend += (targetAds - this.weaponAdsBlend) * Math.min(1, dt * 14);
+        const targetFov = BASE_FOV + (spec.adsFov - BASE_FOV) * this.weaponAdsBlend;
+        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 12);
+        const px = spec.hipPos[0] + (spec.adsPos[0] - spec.hipPos[0]) * this.weaponAdsBlend + handBobX * (1 - this.weaponAdsBlend * 0.8);
+        const py = spec.hipPos[1] + (spec.adsPos[1] - spec.hipPos[1]) * this.weaponAdsBlend - handBobY * (1 - this.weaponAdsBlend * 0.8) - (this.weaponReloadTimer > 0 ? 0.14 : 0);
+        const pz = spec.hipPos[2] + (spec.adsPos[2] - spec.hipPos[2]) * this.weaponAdsBlend - this.weaponRecoil * 0.08;
+        this.weaponRoot.position.set(px, py, pz);
+        this.weaponRoot.rotation.set(-this.weaponRecoil * 0.24 - (this.weaponReloadTimer > 0 ? 0.35 : 0), 0, 0);
+
+        // Aimed civilian robbery detection (raises hands scared!)
+        this.weaponHudThrottle += dt;
+        if (this.weaponHudThrottle >= 0.08) {
+          this.weaponHudThrottle = 0;
+          this.weaponRobTarget =
+            this.npcCity3D?.findAimedRobberyTarget(
+              eyePos.x,
+              eyePos.y,
+              eyePos.z,
+              lookDir.x,
+              lookDir.y,
+              lookDir.z,
+              8.5
+            ) ?? null;
+          this.emitWeaponState(false);
+        }
+      } else {
+        this.weaponAdsBlend = Math.max(0, this.weaponAdsBlend - dt * 10);
+        if (this.weaponLastEmitKey !== 'none') {
+          this.emitWeaponState(true);
+        }
+      }
+
+      // Fade bullet tracers
+      for (let i = this.weaponTracers.length - 1; i >= 0; i--) {
+        const tr = this.weaponTracers[i];
+        tr.life -= dt;
+        if (tr.life <= 0) {
+          tr.mesh.dispose();
+          tr.mat.dispose();
+          this.weaponTracers.splice(i, 1);
+        } else {
+          tr.mat.alpha = Math.max(0, tr.life / 0.085);
+        }
+      }
     }
 
     // Raycast for targeted block or furniture (screen touch point when holding in Mobile mode, or center look ray)
@@ -6706,6 +7308,7 @@ export class VoxelEngine {
     window.removeEventListener('keyup', this.onKeyUpBound);
     document.removeEventListener('mousemove', this.onMouseMoveBound);
     this.canvas.removeEventListener('mousedown', this.onMouseDownBound);
+    window.removeEventListener('mouseup', this.onMouseUpBound);
     this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
     window.removeEventListener('pointermove', this.onPointerMoveBound);
     window.removeEventListener('pointerup', this.onPointerUpBound);
