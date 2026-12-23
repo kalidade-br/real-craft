@@ -418,8 +418,11 @@ export function generateCanal14Ad(seed: number): Canal14Ad {
 /** Approximate count of unique ad combinations available on Canal 14. */
 export const CANAL_14_AD_COMBINATIONS = 250_000;
 
-/** Classic Jornal Nacional theme music requested by user for breaking news. */
+/** Classic Jornal Nacional theme music requested by user for breaking news (plays once). */
 export const JN_THEME_VIDEO_ID = 'Y4qSjOehs80';
+
+/** Low-volume looping suspense soundtrack requested by user after JN theme finishes. */
+export const JN_SUSPENSE_VIDEO_ID = '7y4kJtkioFk';
 
 /** Diverse Brazilian TV commercial queries so Canal 14 plays thousands of real YouTube video ads. */
 export const CANAL14_REAL_AD_QUERIES: string[] = [

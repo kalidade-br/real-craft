@@ -26,7 +26,7 @@ import {
   RokuVideoItem,
 } from '../game/rokuTypes';
 import type { CrimeSceneReport } from '../game/crimeScene3D';
-import { CANAL14_REAL_AD_QUERIES, generateCanal14Ad, JN_THEME_VIDEO_ID } from '../game/canal14Ads';
+import { CANAL14_REAL_AD_QUERIES, JN_SUSPENSE_VIDEO_ID, JN_THEME_VIDEO_ID } from '../game/canal14Ads';
 import { searchYouTube } from '../game/youtubeSearch';
 import { fetchOpenTvChannels, OpenTvChannel } from '../game/liveTvApi';
 import { soundManager } from '../game/sound';
@@ -67,6 +67,20 @@ function formatClock(): string {
   const suffix = h >= 12 ? 'pm' : 'am';
   const h12 = h % 12 || 12;
   return `${h12}:${m} ${suffix}`;
+}
+
+const AD_SKIP_TITLE_RE =
+  /ao vivo|live|compilad|1 hora|2 horas|3 horas|podcast|react|reagindo|colet[aâ]nea|top\s*10|top\s*20|maratona|compilation/i;
+
+function parseYouTubeDurationSec(dur: string | undefined): number {
+  if (!dur) return 0;
+  const clean = dur.trim().toLowerCase();
+  if (!clean || clean.includes('vivo') || clean.includes('live')) return 99999;
+  const parts = clean.split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] ?? 0;
 }
 
 export interface RokuTvScreenHandle {
@@ -181,13 +195,15 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
   const [liveLoadingCh, setLiveLoadingCh] = useState<number | null>(null);
   const [liveErrorCh, setLiveErrorCh] = useState<Record<number, string>>({});
   const [channelOsd, setChannelOsd] = useState(true);
-  const [adTick, setAdTick] = useState(() => Math.floor(Math.random() * 50000));
   const [canal14IdleMode, setCanal14IdleMode] = useState<'ads' | 'tvbrasil'>('ads');
 
   // Real YouTube commercial video queue for Canal 14 idle breaks
   const [adQueue, setAdQueue] = useState<RokuVideoItem[]>([]);
   const [adIdx, setAdIdx] = useState(0);
   const [adOsd, setAdOsd] = useState(true);
+  const [adRetryTick, setAdRetryTick] = useState(0);
+  const adQueueRef = useRef<RokuVideoItem[]>([]);
+  adQueueRef.current = adQueue;
   const adFetchingRef = useRef(false);
   const adUsedIdsRef = useRef<Set<string>>(new Set());
   const adQueryIdxRef = useRef(Math.floor(Math.random() * CANAL14_REAL_AD_QUERIES.length));
@@ -201,6 +217,9 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
   onBindLiveFeedCanvasRef.current = onBindLiveFeedCanvas;
   const jnAudioIframeRef = useRef<HTMLIFrameElement | null>(null);
   const jnAudioReadyRef = useRef(false);
+  const [jnAudioPhase, setJnAudioPhase] = useState<'theme' | 'suspense'>('theme');
+  const jnAudioPhaseRef = useRef<'theme' | 'suspense'>('theme');
+  jnAudioPhaseRef.current = jnAudioPhase;
   const lastPlantaoIdRef = useRef<number | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -239,23 +258,45 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     if (adFetchingRef.current) return;
     adFetchingRef.current = true;
     try {
-      const qIdx = adQueryIdxRef.current % CANAL14_REAL_AD_QUERIES.length;
-      adQueryIdxRef.current += 1;
-      const query = CANAL14_REAL_AD_QUERIES[qIdx];
-      const res = await searchYouTube({ q: query, timeoutMs: 8000 });
-      const fresh = (res.items || []).filter(
-        (it) => it && YT_ID_RE.test(it.id) && !adUsedIdsRef.current.has(it.id)
-      );
-      if (fresh.length > 0) {
-        // Shuffle results so every break feels like real Brazilian TV
-        const shuffled = [...fresh].sort(() => Math.random() - 0.5);
+      const collected: RokuVideoItem[] = [];
+      const localSeen = new Set<string>();
+      for (let attempt = 0; attempt < 3 && collected.length < 5; attempt++) {
+        const qIdx = adQueryIdxRef.current % CANAL14_REAL_AD_QUERIES.length;
+        adQueryIdxRef.current += 1;
+        const query = CANAL14_REAL_AD_QUERIES[qIdx];
+        const res = await searchYouTube({ q: query, timeoutMs: 8500 });
+        const raw = (res.items || []).filter(
+          (it) =>
+            it &&
+            YT_ID_RE.test(it.id) &&
+            !adUsedIdsRef.current.has(it.id) &&
+            !localSeen.has(it.id) &&
+            !AD_SKIP_TITLE_RE.test(it.title || '')
+        );
+        // Prefer short real commercials (<= 4 min); relax to <= 7 min only if none found
+        let picked = raw.filter((it) => {
+          const sec = parseYouTubeDurationSec(it.duration);
+          return sec === 0 || sec <= 240;
+        });
+        if (picked.length === 0) {
+          picked = raw.filter((it) => {
+            const sec = parseYouTubeDurationSec(it.duration);
+            return sec <= 420;
+          });
+        }
+        for (const v of picked) {
+          localSeen.add(v.id);
+          collected.push(v);
+        }
+      }
+      if (collected.length > 0) {
+        const shuffled = [...collected].sort(() => Math.random() - 0.5);
         for (const v of shuffled) adUsedIdsRef.current.add(v.id);
-        // Cap memory set so endless rotation never leaks
         if (adUsedIdsRef.current.size > 400) adUsedIdsRef.current.clear();
         setAdQueue((prev) => [...prev.slice(-40), ...shuffled]);
       }
     } catch {
-      // keep existing queue or loading fallback
+      // keep existing queue or retry shortly
     } finally {
       adFetchingRef.current = false;
     }
@@ -285,18 +326,18 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     if (adQueue.length === 0 || adQueue.length - adIdx <= 3) {
       void fetchMoreRealAds();
     }
-  }, [isShowingRealAds, adQueue.length, adIdx, fetchMoreRealAds]);
+  }, [isShowingRealAds, adQueue.length, adIdx, adRetryTick, fetchMoreRealAds]);
 
-  // Auto-advance real video commercials every 28s (and brief card fallback if still loading)
+  // Auto-advance commercials (safety fallback if YouTube ended event doesn't arrive) + retry when empty
   useEffect(() => {
     if (!isShowingRealAds) return;
-    const intervalMs = adQueue.length > 0 ? 28000 : 8000;
+    const intervalMs = adQueue.length > 0 ? 35000 : 6000;
     const t = window.setInterval(() => {
       if (adQueue.length > 0) {
         adIframeReadyRef.current = false;
         setAdIdx((i) => (i + 1) % adQueue.length);
       } else {
-        setAdTick((n) => n + 1);
+        setAdRetryTick((n) => n + 1);
       }
     }, intervalMs);
     return () => window.clearInterval(t);
@@ -313,22 +354,76 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     };
   }, [isShowingRealAds, adIdx]);
 
-  // Urgent Plantão sting + looping suspense bed during Canal 14 breaking news
+  // Reset JN audio back to opening theme once per new breaking report, and never clash with Web Audio drone
   useEffect(() => {
     if (isShowingPlantao && crimeReport) {
       const vol = muted ? 0 : Math.max(0, Math.min(100, effectiveAudioVolume));
       if (lastPlantaoIdRef.current !== crimeReport.id) {
         lastPlantaoIdRef.current = crimeReport.id;
+        jnAudioReadyRef.current = false;
+        setJnAudioPhase('theme');
         if (vol > 0) soundManager.playNewsPlantaoSting(vol);
       }
-      soundManager.setNewsSuspense(vol > 0, vol);
-      return () => {
-        soundManager.setNewsSuspense(false, 0);
-      };
+      soundManager.setNewsSuspense(false, 0);
+      return undefined;
     }
     soundManager.setNewsSuspense(false, 0);
     return undefined;
   }, [isShowingPlantao, crimeReport?.id, effectiveAudioVolume, muted]);
+
+  // Fallback timer: after ~22s (when the single JN opening theme finishes), transition to low-volume suspense loop
+  useEffect(() => {
+    if (!isShowingPlantao || jnAudioPhase !== 'theme') return;
+    const t = window.setTimeout(() => {
+      jnAudioReadyRef.current = false;
+      setJnAudioPhase('suspense');
+    }, 22000);
+    return () => window.clearTimeout(t);
+  }, [isShowingPlantao, jnAudioPhase, crimeReport?.id]);
+
+  // Listen for YouTube IFrame postMessage events (theme ended -> suspense; ad ended/error -> skip to next ad)
+  useEffect(() => {
+    if (!tvOn) return;
+    const onMessage = (ev: MessageEvent) => {
+      if (typeof ev.origin !== 'string' || !ev.origin.includes('youtube')) return;
+      let data: { event?: string; info?: unknown } | null = null;
+      if (typeof ev.data === 'string') {
+        try {
+          data = JSON.parse(ev.data) as { event?: string; info?: unknown };
+        } catch {
+          return;
+        }
+      } else if (ev.data && typeof ev.data === 'object') {
+        data = ev.data as { event?: string; info?: unknown };
+      }
+      if (!data) return;
+
+      const isEnded =
+        (data.event === 'onStateChange' && data.info === 0) ||
+        (data.event === 'infoDelivery' &&
+          typeof data.info === 'object' &&
+          data.info !== null &&
+          (data.info as { playerState?: number }).playerState === 0);
+      const isError = data.event === 'onError';
+
+      if (!isEnded && !isError) return;
+
+      if (ev.source === jnAudioIframeRef.current?.contentWindow) {
+        if (jnAudioPhaseRef.current === 'theme') {
+          jnAudioReadyRef.current = false;
+          setJnAudioPhase('suspense');
+        }
+      } else if (ev.source === adIframeRef.current?.contentWindow) {
+        const len = adQueueRef.current.length;
+        if (len > 0) {
+          adIframeReadyRef.current = false;
+          setAdIdx((i) => (i + 1) % len);
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [tvOn]);
 
   // Apply spatial distance volume to Canal 14 real video ad iframe
   useEffect(() => {
@@ -348,12 +443,13 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     }
   }, [isShowingRealAds, adIdx, effectiveAudioVolume, muted]);
 
-  // Apply spatial distance volume to Jornal Nacional theme audio iframe
+  // Apply spatial distance volume to Jornal Nacional theme (full) / suspense bed (very low) iframe
   useEffect(() => {
     if (!isShowingPlantao || !jnAudioReadyRef.current) return;
     const win = jnAudioIframeRef.current?.contentWindow;
     if (!win) return;
-    const vol = muted ? 0 : Math.max(0, Math.min(100, Math.round(effectiveAudioVolume * 0.85)));
+    const factor = jnAudioPhase === 'theme' ? 0.78 : 0.22;
+    const vol = muted ? 0 : Math.max(0, Math.min(100, Math.round(effectiveAudioVolume * factor)));
     try {
       if (vol === 0) {
         win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [0] }), 'https://www.youtube-nocookie.com');
@@ -364,7 +460,7 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     } catch {
       // ignore cross-origin restrictions
     }
-  }, [isShowingPlantao, effectiveAudioVolume, muted]);
+  }, [isShowingPlantao, jnAudioPhase, effectiveAudioVolume, muted]);
 
   // Boot splash animation when TV wakes up
   useEffect(() => {
@@ -1537,13 +1633,19 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
                       ? `Suspeito visto na ${crimeReport.streetName}: ${crimeReport.wantedClothes}`
                       : `Autor desconhecido • Polícia faz ronda na ${crimeReport.streetName}`;
 
+          const isThemePhase = jnAudioPhase === 'theme';
+          const jnAudioSrc = isThemePhase
+            ? `https://www.youtube-nocookie.com/embed/${JN_THEME_VIDEO_ID}?autoplay=1&enablejsapi=1&controls=0&rel=0&playsinline=1`
+            : `https://www.youtube-nocookie.com/embed/${JN_SUSPENSE_VIDEO_ID}?autoplay=1&loop=1&playlist=${JN_SUSPENSE_VIDEO_ID}&enablejsapi=1&controls=0&rel=0&playsinline=1`;
+          const jnVolFactor = isThemePhase ? 0.78 : 0.22;
+
           return (
-            <div className="absolute inset-0 z-10 overflow-hidden bg-black">
-              {/* Hidden looping Jornal Nacional theme music (obeys TV spatial volume/mute) */}
+            <div className="absolute inset-0 z-10 overflow-hidden bg-[#070b14]">
+              {/* Hidden JN theme (plays ONCE) -> low-volume looping suspense soundtrack (obeys TV spatial volume/mute) */}
               <iframe
                 ref={jnAudioIframeRef}
-                key={`jn-theme-${crimeReport.id}`}
-                src={`https://www.youtube-nocookie.com/embed/${JN_THEME_VIDEO_ID}?autoplay=1&loop=1&playlist=${JN_THEME_VIDEO_ID}&enablejsapi=1&controls=0&rel=0&playsinline=1`}
+                key={`jn-audio-${crimeReport.id}-${jnAudioPhase}`}
+                src={jnAudioSrc}
                 title="JN Audio"
                 className="pointer-events-none absolute w-px h-px opacity-0 -left-10 -top-10 border-0"
                 allow="autoplay; encrypted-media"
@@ -1553,9 +1655,11 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
                   window.setTimeout(() => {
                     const win = jnAudioIframeRef.current?.contentWindow;
                     if (!win) return;
-                    const vol = muted ? 0 : Math.max(0, Math.min(100, Math.round(effectiveAudioVolume * 0.85)));
+                    const vol = muted ? 0 : Math.max(0, Math.min(100, Math.round(effectiveAudioVolume * jnVolFactor)));
                     try {
-                      win.postMessage(JSON.stringify({ event: 'listening' }), 'https://www.youtube-nocookie.com');
+                      win.postMessage(JSON.stringify({ event: 'listening', id: 'jn-audio' }), 'https://www.youtube-nocookie.com');
+                      win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }), 'https://www.youtube-nocookie.com');
+                      win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onError'] }), 'https://www.youtube-nocookie.com');
                       if (vol === 0) {
                         win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [0] }), 'https://www.youtube-nocookie.com');
                       } else {
@@ -1574,17 +1678,18 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
                 <img
                   src={crimeReport.snapshotUrl}
                   alt={shortTitle}
-                  className="absolute inset-0 w-full h-full object-cover"
+                  className="absolute inset-0 w-full h-full object-cover bg-[#070b14]"
                 />
               )}
 
-              {/* True live real-time 3D ENG camera feed (100% full-bleed edge-to-edge) */}
+              {/* True live real-time 3D ENG camera feed (transparent until a valid varied 3D frame arrives) */}
               {crimeReport.type !== 'procurado' && (
                 <canvas
+                  key={`live-feed-${crimeReport.id}`}
                   ref={liveFeedCanvasRef}
                   width={320}
                   height={180}
-                  className="absolute inset-0 w-full h-full object-cover"
+                  className="absolute inset-0 w-full h-full object-cover bg-transparent"
                 />
               )}
 
@@ -1655,7 +1760,9 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
                         if (!win) return;
                         const vol = muted ? 0 : Math.max(0, Math.min(100, effectiveAudioVolume));
                         try {
-                          win.postMessage(JSON.stringify({ event: 'listening' }), 'https://www.youtube-nocookie.com');
+                          win.postMessage(JSON.stringify({ event: 'listening', id: 'c14-ad' }), 'https://www.youtube-nocookie.com');
+                          win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }), 'https://www.youtube-nocookie.com');
+                          win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onError'] }), 'https://www.youtube-nocookie.com');
                           if (vol === 0) {
                             win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [0] }), 'https://www.youtube-nocookie.com');
                           } else {
@@ -1708,46 +1815,55 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
             );
           }
 
-          // Brief stylized loading commercial while first YouTube video ad loads
-          const ad = generateCanal14Ad(adTick);
+          // Clean dark broadcast slate while real YouTube video commercials load
           return (
-            <div
-              className="absolute inset-0 z-10 flex flex-col justify-between overflow-hidden text-white"
-              style={{
-                background: `linear-gradient(135deg, ${ad.bgFromHex} 0%, ${ad.bgToHex} 75%, #09090b 100%)`,
-              }}
-            >
-              <div className="flex items-center justify-between px-4 py-2 bg-black/40 border-b border-white/15 shrink-0">
+            <div className="absolute inset-0 z-10 flex flex-col justify-between overflow-hidden bg-[#070b14] text-white">
+              <div className="flex items-center justify-between px-4 py-2 bg-black/50 border-b border-white/10 shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="rounded bg-[#0052a5] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider">
                     CANAL 14 HD
                   </span>
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-white/80 flex items-center gap-1.5">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    Carregando comerciais em vídeo...
+                  <span className="text-[10px] font-semibold uppercase tracking-widest text-white/75">
+                    Intervalo Comercial
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCanal14IdleMode('tvbrasil');
-                  }}
-                  className="cursor-pointer rounded bg-blue-600/80 hover:bg-blue-500 px-2 py-0.5 text-[9px] font-bold"
-                >
-                  TV Aberta
-                </button>
-              </div>
-              <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
-                <div className="text-3xl font-black tracking-tight">{ad.brand}</div>
-                <div className="text-lg font-extrabold mt-2" style={{ color: ad.accentHex }}>
-                  {ad.headline}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void fetchMoreRealAds();
+                    }}
+                    className="cursor-pointer rounded bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[9px] font-bold"
+                  >
+                    Tentar agora
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCanal14IdleMode('tvbrasil');
+                    }}
+                    className="cursor-pointer rounded bg-[#0052a5] hover:bg-blue-600 px-2 py-0.5 text-[9px] font-bold"
+                  >
+                    TV Aberta
+                  </button>
                 </div>
-                <div className="text-xs text-white/85 mt-1">{ad.slogan}</div>
               </div>
-              <div className="bg-black/60 px-4 py-1.5 flex items-center justify-between text-[9px] text-white/75 shrink-0">
-                <span>{ad.offer}</span>
-                <span className="font-bold text-yellow-300">{clock}</span>
+              <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
+                <div className="flex items-center gap-2 text-2xl font-black tracking-tighter text-white">
+                  <span className="text-[#3b82f6]">JN</span>
+                  <span className="text-[#f59e0b]">.</span>
+                  <span className="text-white/90 text-xl font-extrabold">14</span>
+                </div>
+                <div className="flex items-center gap-2 text-xs font-semibold text-white/70">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3b82f6]" />
+                  <span>Buscando comercial em vídeo...</span>
+                </div>
+              </div>
+              <div className="bg-black/60 px-4 py-1.5 flex items-center justify-between text-[9px] text-white/60 shrink-0 border-t border-white/10">
+                <span>CANAL 14 • Programação comercial</span>
+                <span className="font-bold text-[#f59e0b]">{clock}</span>
               </div>
             </div>
           );

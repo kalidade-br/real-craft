@@ -1,5 +1,6 @@
 import {
   Color3,
+  Color4,
   DynamicTexture,
   Engine,
   FreeCamera,
@@ -1075,8 +1076,13 @@ export class CrimeScene3D {
     const caseId = this.caseCounter;
     try {
       const snapCam = new FreeCamera('crime-snap-cam', new Vector3(spot.x + 5.8, ROAD_Y + 3.2, spot.z + 5.2), this.scene);
+      snapCam.minZ = 0.2;
+      snapCam.maxZ = 420;
       snapCam.setTarget(new Vector3(spot.x, ROAD_Y + 0.65, spot.z));
       snapCam.fov = 0.85;
+      snapCam.computeWorldMatrix();
+      snapCam.getViewMatrix(true);
+      snapCam.getProjectionMatrix(true);
       Tools.CreateScreenshotUsingRenderTarget(
         engine,
         snapCam,
@@ -1084,13 +1090,45 @@ export class CrimeScene3D {
         (dataUrl) => {
           snapCam.dispose();
           if (this.disposed || !this.report || this.report.id !== caseId) return;
-          if (dataUrl && dataUrl.length > 200) {
-            this.report = { ...this.report, snapshotUrl: dataUrl };
-            this.onReportChange?.(this.report);
-          }
+          if (!dataUrl || dataUrl.length < 1000) return;
+          // Guard against solid-blue/blank sky-only WebGL frames overwriting the stylized preview
+          const probe = new Image();
+          probe.onload = () => {
+            if (this.disposed || !this.report || this.report.id !== caseId) return;
+            try {
+              const pc = document.createElement('canvas');
+              pc.width = 42;
+              pc.height = 24;
+              const pctx = pc.getContext('2d');
+              if (!pctx) return;
+              pctx.drawImage(probe, 0, 0, 42, 24);
+              const px = pctx.getImageData(0, 0, 42, 24).data;
+              const r0 = px[0];
+              const g0 = px[1];
+              const b0 = px[2];
+              let varied = false;
+              for (let i = 4; i < px.length; i += 28) {
+                if (
+                  Math.abs(px[i] - r0) > 10 ||
+                  Math.abs(px[i + 1] - g0) > 10 ||
+                  Math.abs(px[i + 2] - b0) > 10
+                ) {
+                  varied = true;
+                  break;
+                }
+              }
+              if (varied) {
+                this.report = { ...this.report, snapshotUrl: dataUrl };
+                this.onReportChange?.(this.report);
+              }
+            } catch {
+              // keep fallback snapshot
+            }
+          };
+          probe.src = dataUrl;
         },
         'image/jpeg',
-        0.72
+        0.78
       );
     } catch {
       // Keep fallback snapshot safely on weak mobile GPUs
@@ -1758,12 +1796,23 @@ export class CrimeScene3D {
     const w = 320;
     const h = 180;
     const cam = new FreeCamera('crime-live-cam', new Vector3(0, ROAD_Y + 3.2, 0), this.scene);
-    cam.minZ = 0.25;
-    cam.maxZ = 140;
-    cam.fov = 0.88;
-    const rtt = new RenderTargetTexture('crime-live-rtt', { width: w, height: h }, this.scene, false, true);
+    cam.minZ = 0.2;
+    cam.maxZ = 420;
+    cam.fov = 0.86;
+    const rtt = new RenderTargetTexture(
+      'crime-live-rtt',
+      { width: w, height: h },
+      this.scene,
+      false,
+      false,
+      Engine.TEXTURETYPE_UNSIGNED_BYTE
+    );
     rtt.activeCamera = cam;
-    rtt.refreshRate = 1;
+    rtt.ignoreCameraViewport = true;
+    rtt.clearColor = new Color4(0.08, 0.12, 0.18, 1);
+    rtt.renderParticles = false;
+    rtt.renderSprites = false;
+    rtt.refreshRate = 0; // Rendered explicitly on our throttled timer for 100% reliability & 3x speed
     const off = document.createElement('canvas');
     off.width = w;
     off.height = h;
@@ -1784,16 +1833,15 @@ export class CrimeScene3D {
     );
     if (shouldAttach) {
       this.ensureLiveRtt();
-      if (this.liveRtt && !this.liveFeedAttached) {
-        this.scene.customRenderTargets.push(this.liveRtt);
+      if (!this.liveFeedAttached) {
         this.liveFeedAttached = true;
         this.liveAngleTimer = 0;
         this.liveCamNeedsSnap = true;
+        this.liveReadTimer = 0;
       }
-    } else if (this.liveRtt && this.liveFeedAttached) {
-      const idx = this.scene.customRenderTargets.indexOf(this.liveRtt);
-      if (idx !== -1) this.scene.customRenderTargets.splice(idx, 1);
+    } else if (this.liveFeedAttached) {
       this.liveFeedAttached = false;
+      if (this.liveRtt) this.liveRtt.renderList = [];
     }
   }
 
@@ -1897,18 +1945,41 @@ export class CrimeScene3D {
     this.liveCam.position.copyFrom(this.liveCamPos);
     this.liveCam.setTarget(this.liveCamTarget);
 
-    // Throttled readPixels (~9.5 fps) safe for Redmi Note 11 & weak GPUs
+    // Explicit throttled RenderTargetTexture render + readPixels (~8.5 fps), safe on Redmi Note 11
     this.liveReadTimer -= dt;
     if (this.liveReadTimer <= 0 && !this.liveReadInFlight) {
-      this.liveReadTimer = 0.105;
+      this.liveReadTimer = 0.115;
       this.liveReadInFlight = true;
       const w = 320;
       const h = 180;
       const rtt = this.liveRtt;
+      const cam = this.liveCam;
       const targetCanvas = this.liveFeedCanvas;
       const off = this.liveOffscreen;
       const offCtx = this.liveOffscreenCtx;
-      rtt.readPixels(undefined, undefined, undefined, false)?.then((buf) => {
+
+      // Render world + crime scene + vehicles + NPCs (exclude renderingGroupId === 1 first-person hand/gun!)
+      const prevCam = this.scene.activeCamera;
+      try {
+        rtt.clearColor = this.scene.clearColor
+          ? this.scene.clearColor.clone()
+          : new Color4(0.08, 0.12, 0.18, 1);
+        rtt.renderList = this.scene.meshes.filter(
+          (m) => m.isEnabled() && m.isVisible && m.renderingGroupId === 0
+        );
+        this.scene.activeCamera = cam;
+        cam.computeWorldMatrix();
+        cam.getViewMatrix(true);
+        cam.getProjectionMatrix(true);
+        rtt.render(false, false);
+      } catch {
+        this.liveReadInFlight = false;
+        return;
+      } finally {
+        this.scene.activeCamera = prevCam;
+      }
+
+      rtt.readPixels(0, 0, undefined, false)?.then((buf) => {
         try {
           if (!buf || !targetCanvas || this.disposed) return;
           const bytes =
@@ -1916,6 +1987,25 @@ export class CrimeScene3D {
               ? buf
               : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
           if (bytes.length !== w * h * 4) return;
+
+          // Guard: NEVER paint a blank solid-blue / uniform empty frame over the fallback image!
+          const r0 = bytes[0];
+          const g0 = bytes[1];
+          const b0 = bytes[2];
+          let varied = false;
+          for (let s = 1; s <= 18; s++) {
+            const idx = Math.floor((s / 19) * (w * h - 1)) * 4;
+            if (
+              Math.abs(bytes[idx] - r0) > 6 ||
+              Math.abs(bytes[idx + 1] - g0) > 6 ||
+              Math.abs(bytes[idx + 2] - b0) > 6
+            ) {
+              varied = true;
+              break;
+            }
+          }
+          if (!varied) return;
+
           const imgData = offCtx.createImageData(w, h);
           imgData.data.set(bytes);
           offCtx.putImageData(imgData, 0, 0);
