@@ -43,6 +43,7 @@ import {
   SkinColors,
 } from '../game/skins';
 import { logOutGoogle, signInWithGoogle } from '../lib/firebase';
+import { soundManager } from '../game/sound';
 import { GamepadSettingsPanel } from './GamepadSettingsModal';
 import { GraphicsSettingsPanel } from './GraphicsSettingsPanel';
 import { McPeLogo } from './McPeLogo';
@@ -575,6 +576,7 @@ export function MinecraftLobby({
   if (view === 'title') {
     return (
       <div
+        onClickCapture={(e) => soundManager.playUiClickFromTarget(e.target)}
         onPointerDown={(e) => e.stopPropagation()}
         onPointerUp={(e) => e.stopPropagation()}
         className="fixed inset-0 z-30 flex flex-col justify-between overflow-hidden select-none"
@@ -742,6 +744,7 @@ export function MinecraftLobby({
 
   return (
     <div
+      onClickCapture={(e) => soundManager.playUiClickFromTarget(e.target)}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       className="fixed inset-0 z-30 flex items-center justify-center p-2 sm:p-4 select-none"

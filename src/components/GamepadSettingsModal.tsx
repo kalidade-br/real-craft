@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Gamepad2, RotateCcw, Vibrate, X } from 'lucide-react';
+import { soundManager } from '../game/sound';
 import {
   captureGamepadBaseline,
   createDefaultGamepadConfig,
@@ -457,6 +458,7 @@ export function GamepadSettingsModal({ open, config, onChange, onClose }: Gamepa
 
   return (
     <div
+      onClickCapture={(e) => soundManager.playUiClickFromTarget(e.target)}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-2 sm:p-4 select-none"

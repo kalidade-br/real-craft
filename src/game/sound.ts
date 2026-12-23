@@ -1,8 +1,15 @@
 import { BLOCKS, BlockIdType, SoundMaterial } from './blocks';
 
+const UI_CLICK_SOUND_URL =
+  '/assets/aistudio/Button_Plate_Click__Minecraft_Sound__-_Sound_Effect_for_editing_-_Sound_Library_dd777934.mp3';
+
 class SoundManager {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private uiClickBuffer: AudioBuffer | null = null;
+  private uiClickLoading = false;
+  private uiClickFallback: HTMLAudioElement | null = null;
+  private uiClickLastMs = 0;
 
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
@@ -16,6 +23,86 @@ class SoundManager {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  public preloadUiClick(): void {
+    if (this.uiClickBuffer || this.uiClickLoading || typeof window === 'undefined') return;
+    this.uiClickLoading = true;
+    try {
+      if (!this.uiClickFallback) {
+        this.uiClickFallback = new Audio(UI_CLICK_SOUND_URL);
+        this.uiClickFallback.preload = 'auto';
+        this.uiClickFallback.volume = 0.72;
+      }
+    } catch {
+      // ignore audio init error
+    }
+    fetch(UI_CLICK_SOUND_URL)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((arr) => {
+        if (!arr) return null;
+        const ctx = this.ctx || (() => {
+          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          return AudioCtx ? new AudioCtx() : null;
+        })();
+        if (!ctx) return null;
+        if (!this.ctx) this.ctx = ctx;
+        return ctx.decodeAudioData(arr);
+      })
+      .then((decoded) => {
+        if (decoded) this.uiClickBuffer = decoded;
+      })
+      .catch(() => {
+        // fallback HTMLAudioElement still works
+      })
+      .finally(() => {
+        this.uiClickLoading = false;
+      });
+  }
+
+  public playUiClick(): void {
+    if (this.muted || typeof window === 'undefined') return;
+    const now = performance.now();
+    if (now - this.uiClickLastMs < 45) return;
+    this.uiClickLastMs = now;
+
+    if (!this.uiClickBuffer) {
+      this.preloadUiClick();
+    }
+
+    const ctx = this.ensureContext();
+    if (ctx && this.uiClickBuffer) {
+      try {
+        const src = ctx.createBufferSource();
+        src.buffer = this.uiClickBuffer;
+        const gain = ctx.createGain();
+        gain.gain.value = 0.78;
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        src.start();
+        return;
+      } catch {
+        // fall through to HTMLAudioElement fallback
+      }
+    }
+
+    try {
+      const el = this.uiClickFallback
+        ? (this.uiClickFallback.cloneNode(true) as HTMLAudioElement)
+        : new Audio(UI_CLICK_SOUND_URL);
+      el.volume = 0.72;
+      void el.play().catch(() => {});
+    } catch {
+      // ignore playback restriction errors
+    }
+  }
+
+  public playUiClickFromTarget(target: EventTarget | null): void {
+    if (this.muted || !(target instanceof Element)) return;
+    const hit = target.closest('button, [role="button"], select, input[type="checkbox"], input[type="radio"]');
+    if (!hit) return;
+    if (hit instanceof HTMLButtonElement && hit.disabled) return;
+    this.playUiClick();
   }
 
   public setMuted(muted: boolean): void {

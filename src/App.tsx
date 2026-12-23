@@ -3669,6 +3669,7 @@ export default function App() {
               </div>
 
               <div
+                onClickCapture={(e) => soundManager.playUiClickFromTarget(e.target)}
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
                 className="pointer-events-auto flex items-center bg-slate-900/85 border border-slate-400/60 rounded-lg p-0.5 sm:p-1 shadow-2xl gap-0.5 sm:gap-1 max-w-full overflow-x-auto"
@@ -3781,6 +3782,7 @@ export default function App() {
       {/* Block Catalog Modal (B / Tab / [...]) */}
       {catalogOpen && (
         <div
+          onClickCapture={(e) => soundManager.playUiClickFromTarget(e.target)}
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
           className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4"
@@ -4128,6 +4130,7 @@ export default function App() {
       {/* Start / Pause Menu Overlay */}
       {showPauseOverlay && (
         <div
+          onClickCapture={(e) => soundManager.playUiClickFromTarget(e.target)}
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
           className="fixed inset-0 z-20 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-4 sm:p-6"

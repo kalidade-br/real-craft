@@ -84,6 +84,7 @@ export function FurnitureCatalogModal({
 
   return (
     <div
+      onClickCapture={(e) => soundManager.playUiClickFromTarget(e.target)}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-4"
