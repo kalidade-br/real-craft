@@ -26,6 +26,7 @@ import {
   RokuVideoItem,
 } from '../game/rokuTypes';
 import type { CrimeSceneReport } from '../game/crimeScene3D';
+import { generateCanal14Ad } from '../game/canal14Ads';
 import { searchYouTube } from '../game/youtubeSearch';
 import { fetchOpenTvChannels, OpenTvChannel } from '../game/liveTvApi';
 import { soundManager } from '../game/sound';
@@ -178,6 +179,8 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
   const [liveLoadingCh, setLiveLoadingCh] = useState<number | null>(null);
   const [liveErrorCh, setLiveErrorCh] = useState<Record<number, string>>({});
   const [channelOsd, setChannelOsd] = useState(true);
+  const [adTick, setAdTick] = useState(() => Math.floor(Math.random() * 50000));
+  const [canal14IdleMode, setCanal14IdleMode] = useState<'ads' | 'tvbrasil'>('ads');
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const liveIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -210,6 +213,15 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     const id = window.setInterval(() => setClock(formatClock()), 20000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Rotate colorful TV commercials automatically when Canal 14 is in commercial break mode
+  useEffect(() => {
+    if (!tvOn || page !== 'antenna' || activeVideoId) return;
+    const ch = channelList[liveChIdx] ?? channelList[0];
+    if (!ch?.isCityNews || crimeReport?.active || canal14IdleMode !== 'ads') return;
+    const t = window.setInterval(() => setAdTick((n) => n + 1), 9000);
+    return () => window.clearInterval(t);
+  }, [tvOn, page, activeVideoId, liveChIdx, channelList, crimeReport?.active, canal14IdleMode]);
 
   // Boot splash animation when TV wakes up
   useEffect(() => {
@@ -419,12 +431,12 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     if (!tvOn || page !== 'antenna' || activeVideoId) return;
     const ch = channelList[liveChIdx] ?? channelList[0];
     if (!ch || !ch.liveQuery) return;
-    // When city has an active homicide, Canal 14 shows the in-game breaking news instead
-    if (ch.isCityNews && crimeReport?.active) return;
+    // When city has an active crime report OR commercial break is playing, Canal 14 skips live stream fetch
+    if (ch.isCityNews && (crimeReport?.active || canal14IdleMode === 'ads')) return;
     if (!liveStreams[ch.num] && !liveErrorCh[ch.num] && !scanningChannels) {
       void resolveLiveChannel(ch);
     }
-  }, [tvOn, page, activeVideoId, liveChIdx, channelList, crimeReport?.active, liveStreams, liveErrorCh, scanningChannels, resolveLiveChannel]);
+  }, [tvOn, page, activeVideoId, liveChIdx, channelList, crimeReport?.active, canal14IdleMode, liveStreams, liveErrorCh, scanningChannels, resolveLiveChannel]);
 
   const flashVolumeHud = useCallback(() => {
     setShowVolHud(true);
@@ -1352,56 +1364,211 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
         const ch = channelList[liveChIdx] ?? channelList[0];
         const showCityPlantao = Boolean(ch.isCityNews && crimeReport?.active);
         if (showCityPlantao && crimeReport) {
+          const badgeMap: Record<CrimeSceneReport['type'], { label: string; cls: string }> = {
+            homicidio: { label: 'HOMICÍDIO', cls: 'bg-red-600' },
+            tiroteio: { label: 'TROCA DE TIROS', cls: 'bg-rose-600' },
+            trafico: { label: 'TRÁFICO DE DROGAS', cls: 'bg-emerald-600' },
+            armas: { label: 'APREENSÃO DE ARMAS', cls: 'bg-amber-600' },
+            assalto: { label: 'ASSALTO FRUSTRADO', cls: 'bg-orange-600' },
+            procurado: { label: 'PROCURADO • 190', cls: 'bg-yellow-500 text-zinc-950' },
+          };
+          const badge = badgeMap[crimeReport.type] ?? badgeMap.homicidio;
+          const phaseLabel =
+            crimeReport.phase === 'iml_arriving'
+              ? 'IML CHEGANDO AO LOCAL'
+              : crimeReport.phase === 'iml_bagging'
+                ? 'IML • BOLSA PRETA'
+                : crimeReport.phase === 'iml_leaving'
+                  ? 'IML DEIXANDO O LOCAL'
+                  : crimeReport.type === 'procurado'
+                    ? 'FUGITIVO EM FUGA'
+                    : 'AO VIVO NA RUA';
+
           return (
-            <div className="absolute inset-0 z-10 flex flex-col justify-between bg-gradient-to-br from-[#2a0606] via-[#111827] to-[#09090b] overflow-hidden">
-              <div className="flex items-center justify-between px-4 py-2 bg-red-700/95 border-b border-red-400/50 shadow-lg">
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-white animate-pulse" />
-                  <span className="text-xs font-black tracking-wider uppercase text-white">
-                    PLANTÃO URGENTE • CANAL 14 AO VIVO
+            <div className="absolute inset-0 z-10 flex flex-col justify-between bg-gradient-to-br from-[#2a0606] via-[#0f172a] to-[#09090b] overflow-hidden">
+              <div className="flex items-center justify-between px-4 py-1.5 bg-red-700/95 border-b border-red-400/50 shadow-lg shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-2.5 h-2.5 rounded-full bg-white animate-pulse shrink-0" />
+                  <span className="text-[11px] font-black tracking-wider uppercase text-white truncate">
+                    PLANTÃO URGENTE • CANAL 14 • {phaseLabel}
                   </span>
                 </div>
-                <div className="text-xs font-bold text-yellow-200">{clock}</div>
+                <div className="text-[11px] font-bold text-yellow-200 shrink-0 ml-2">{clock}</div>
               </div>
 
-              <div className="relative flex-1 flex flex-col justify-center px-5 py-3 overflow-hidden">
-                <div className="relative rounded-xl border border-yellow-400/40 bg-zinc-900/90 p-3.5 overflow-hidden shadow-inner">
-                  <div className="pointer-events-none absolute -top-6 -left-6 w-28 h-28 rounded-full bg-red-600/35 blur-2xl animate-pulse" />
-                  <div className="pointer-events-none absolute -bottom-6 -right-6 w-28 h-28 rounded-full bg-blue-600/25 blur-2xl animate-pulse" />
-
-                  <div className="relative flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="inline-block rounded bg-red-600 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-white mb-1.5">
-                        Homicídio Registrado • {crimeReport.timeLabel}
-                      </div>
-                      <div className="text-xl font-black text-yellow-300 leading-tight">
-                        {crimeReport.headline}
-                      </div>
-                      <div className="text-xs text-slate-200 mt-1.5 leading-snug">
-                        {crimeReport.detail}
-                      </div>
-                      <div className="flex flex-wrap gap-2 mt-2 text-[11px]">
-                        <span className="rounded bg-black/55 border border-white/15 px-2 py-0.5 text-red-200 font-semibold">
-                          Vítima: {crimeReport.victimName}
-                        </span>
-                        <span className="rounded bg-black/55 border border-white/15 px-2 py-0.5 text-sky-200 font-semibold">
-                          Repórter: {crimeReport.reporterName}
-                        </span>
-                      </div>
+              <div className="flex-1 flex gap-3 p-3 min-h-0 overflow-hidden">
+                {/* Real in-game snapshot camera view */}
+                <div className="relative w-[44%] rounded-lg overflow-hidden border-2 border-yellow-400/60 bg-black shadow-xl shrink-0">
+                  {crimeReport.snapshotUrl ? (
+                    <img
+                      src={crimeReport.snapshotUrl}
+                      alt={crimeReport.headline}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-xs text-slate-300">
+                      Sinal da câmera ao vivo...
                     </div>
+                  )}
+                  <div className="absolute top-1.5 left-1.5 flex items-center gap-1 rounded bg-red-600/95 px-1.5 py-0.5 text-[9px] font-black uppercase text-white">
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                    REC • {crimeReport.timeLabel}
+                  </div>
+                  <div className="absolute bottom-1.5 left-1.5 right-1.5 rounded bg-black/75 px-2 py-0.5 text-[9px] font-bold text-yellow-300 truncate">
+                    📍 {crimeReport.streetName}
+                  </div>
+                </div>
+
+                {/* Broadcast report details + speaking reporter box */}
+                <div className="flex-1 min-w-0 flex flex-col justify-between">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                      <span className={`inline-block rounded px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-white ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-semibold text-sky-200">
+                        Repórter: {crimeReport.reporterName}
+                      </span>
+                    </div>
+                    <div className="text-base sm:text-lg font-black text-yellow-300 leading-tight line-clamp-2">
+                      {crimeReport.headline}
+                    </div>
+                    <div className="text-[11px] text-slate-200 mt-1 leading-snug line-clamp-3">
+                      {crimeReport.detail}
+                    </div>
+
+                    {crimeReport.seizedItems && crimeReport.seizedItems.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {crimeReport.seizedItems.slice(0, 4).map((item) => (
+                          <span key={item} className="rounded bg-emerald-900/70 border border-emerald-400/35 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
+                            {item}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {crimeReport.wantedClothes && (
+                      <div className="mt-1.5 rounded bg-yellow-500/20 border border-yellow-400/50 px-2 py-1 text-[10px] font-bold text-yellow-200">
+                        Descrição: {crimeReport.wantedClothes}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="mt-3 rounded py-1 text-center text-[10px] font-black tracking-[0.18em] text-zinc-950 uppercase bg-yellow-400 border-y-2 border-zinc-950">
-                    POLÍCIA • NÃO ULTRAPASSE • ÁREA ISOLADA • PM NO LOCAL
+                  {/* Animated live reporter speaking box */}
+                  <div className="mt-2 rounded-lg border border-red-400/45 bg-zinc-950/90 px-2.5 py-1.5">
+                    <div className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-wider text-red-400 mb-0.5">
+                      <span>🎙️ {crimeReport.reporterName} ao vivo:</span>
+                    </div>
+                    <div className="text-[11px] font-semibold text-white leading-snug line-clamp-2">
+                      “{crimeReport.reporterLine}”
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="bg-red-800 px-4 py-1.5 text-[11px] font-bold text-white flex items-center justify-between gap-3">
-                <span className="truncate">
-                  🚨 AO VIVO NA {crimeReport.streetName.toUpperCase()}: MORADORES CHORAM AO REDOR DA FITA AMARELA
+              <div className="bg-yellow-400 border-t-2 border-zinc-950 px-3 py-1 text-[10px] font-black text-zinc-950 flex items-center justify-between gap-2 shrink-0">
+                <span className="truncate uppercase tracking-wider">
+                  ⚠️ POLÍCIA • {crimeReport.type === 'procurado' ? `DENUNCIE NO 190 • SUSPEITO COM ${crimeReport.wantedClothes?.toUpperCase()}` : `NÃO ULTRAPASSE • ÁREA ISOLADA EM ${crimeReport.streetName.toUpperCase()}`}
                 </span>
-                <span className="shrink-0 text-yellow-200 text-[10px]">▲▼ Canal</span>
+                <span className="shrink-0 bg-zinc-950 text-yellow-300 px-1.5 py-0.5 rounded text-[9px]">▲▼ Canal</span>
+              </div>
+            </div>
+          );
+        }
+
+        // Canal 14 Commercial Break (thousands of lively Brazilian TV-style ads when no crime alert!)
+        if (ch.isCityNews && canal14IdleMode === 'ads') {
+          const ad = generateCanal14Ad(adTick);
+          return (
+            <div
+              className="absolute inset-0 z-10 flex flex-col justify-between overflow-hidden text-white"
+              style={{
+                background: `linear-gradient(135deg, ${ad.bgFromHex} 0%, ${ad.bgToHex} 75%, #09090b 100%)`,
+              }}
+            >
+              {/* Top station bug & commercial indicator */}
+              <div className="flex items-center justify-between px-4 py-2 bg-black/40 border-b border-white/15 shrink-0">
+                <div className="flex items-center gap-2">
+                  <span className="rounded bg-red-600 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider">
+                    CANAL 14 HD
+                  </span>
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-white/80">
+                    Intervalo Comercial • {ad.category}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAdTick((n) => n + 1);
+                    }}
+                    className="cursor-pointer rounded bg-white/15 hover:bg-white/25 px-2 py-0.5 text-[9px] font-bold"
+                  >
+                    Próximo anúncio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCanal14IdleMode('tvbrasil');
+                    }}
+                    className="cursor-pointer rounded bg-blue-600/80 hover:bg-blue-500 px-2 py-0.5 text-[9px] font-bold"
+                  >
+                    TV Aberta
+                  </button>
+                  <span className="text-[11px] font-semibold text-white/90">{clock}</span>
+                </div>
+              </div>
+
+              {/* Bold TV commercial body */}
+              <div className="relative flex-1 flex items-center justify-between gap-4 px-6 py-3 min-h-0">
+                <div className="flex-1 min-w-0">
+                  <div
+                    className="inline-block rounded-md px-2.5 py-0.5 text-[10px] font-black uppercase tracking-widest text-slate-950 mb-2 shadow"
+                    style={{ backgroundColor: ad.accentHex }}
+                  >
+                    {ad.badge}
+                  </div>
+                  <div className="text-2xl sm:text-3xl font-black tracking-tight leading-none drop-shadow">
+                    {ad.brand}
+                  </div>
+                  <div
+                    className="text-lg sm:text-xl font-extrabold mt-2 leading-tight"
+                    style={{ color: ad.accentHex }}
+                  >
+                    {ad.headline}
+                  </div>
+                  <div className="text-xs sm:text-sm text-white/90 mt-1.5 font-medium">
+                    {ad.slogan}
+                  </div>
+                  <div className="mt-2 inline-flex items-center gap-2 rounded-lg bg-black/45 border border-white/20 px-3 py-1 text-[11px] font-semibold text-white">
+                    <span>✓ {ad.offer}</span>
+                  </div>
+                  <div className="mt-2 text-[10px] italic text-white/75">{ad.jingle}</div>
+                </div>
+
+                {/* Price burst badge */}
+                <div className="shrink-0 flex flex-col items-center justify-center">
+                  <div
+                    className="w-32 h-32 sm:w-36 sm:h-36 rounded-2xl flex flex-col items-center justify-center p-2 text-center shadow-2xl rotate-[-3deg] border-4 border-white/90"
+                    style={{ backgroundColor: ad.accentHex, color: '#09090b' }}
+                  >
+                    <span className="text-2xl leading-none mb-0.5">{ad.emoji}</span>
+                    <span className="text-[9px] font-black uppercase tracking-wider opacity-85">Apenas</span>
+                    <span className="text-lg sm:text-xl font-black leading-tight">{ad.priceTag}</span>
+                  </div>
+                  <div className="mt-2.5 text-center bg-black/55 rounded-lg px-2.5 py-1 border border-white/15">
+                    <div className="text-[11px] font-black tracking-wide">{ad.phone}</div>
+                    <div className="text-[9px] text-white/75">{ad.address}</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Legal fine print + ticker */}
+              <div className="bg-black/65 px-4 py-1.5 flex items-center justify-between gap-3 text-[9px] text-white/70 shrink-0">
+                <span className="truncate">{ad.disclaimer}</span>
+                <span className="shrink-0 font-bold text-yellow-300">▲▼ Canal • OK Guia</span>
               </div>
             </div>
           );
@@ -1494,6 +1661,18 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 bg-black/70 border border-white/15 px-2 py-1 rounded-md">
                     {ch.isCityNews ? 'Sinal Aberto' : ch.category || 'TV Aberta'}
                   </span>
+                  {ch.isCityNews && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCanal14IdleMode('ads');
+                      }}
+                      className="pointer-events-auto cursor-pointer text-[10px] font-bold bg-amber-500 text-slate-950 px-2 py-1 rounded-md hover:bg-amber-400"
+                    >
+                      Propagandas
+                    </button>
+                  )}
                   <span className="text-[11px] font-semibold text-white/95 bg-black/70 border border-white/15 px-2.5 py-1 rounded-md">
                     {clock}
                   </span>

@@ -194,10 +194,11 @@ import type {
 } from './game/npcCity3D';
 import type { CrimeSceneReport } from './game/crimeScene3D';
 import type { NpcDialogSnapshot } from './game/npcCatalog';
+import { renderContrabandPreviewDataUrl } from './game/contrabandPreviews';
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
-type CatalogFilter = 'Todos' | 'Arquitetura' | 'Construção' | 'Interativo' | 'Natural' | 'Especial';
+type CatalogFilter = 'Todos' | 'Arquitetura' | 'Construção' | 'Interativo' | 'Natural' | 'Especial' | 'Armas' | 'Drogas';
 
 const PREFS_STORAGE_KEY = 'blococraft_prefs_v1';
 
@@ -556,6 +557,9 @@ export default function App() {
   const mpClientRef = useRef<MultiplayerClient | null>(null);
   const skinRef = useRef<PlayerSkinConfig>(skin);
   skinRef.current = skin;
+  useEffect(() => {
+    engineRef.current?.setPlayerClothingColors(skin.colors);
+  }, [skin]);
   const toastTimerRef = useRef<number | null>(null);
 
   const activeBlockId = hotbar[activeSlot];
@@ -566,8 +570,10 @@ export default function App() {
   const blockPreviews = useMemo(() => {
     const map: Record<number, string> = {};
     for (const id of PLACEABLE_BLOCKS) {
-      map[id] =
-        id === BlockId.VENEZIANA_WINDOW_3
+      const contrabandIcon = renderContrabandPreviewDataUrl(id);
+      map[id] = contrabandIcon
+        ? contrabandIcon
+        : id === BlockId.VENEZIANA_WINDOW_3
           ? renderVenezianaBlockPreviewDataUrl()
           : getBlockPreviewUrl(id);
     }
@@ -3675,7 +3681,7 @@ export default function App() {
             {/* Category Filter Tabs */}
             <div className="px-5 pt-4 overflow-x-auto">
               <div className="inline-flex items-center gap-1 p-1 bg-slate-950/70 rounded-lg border border-white/10">
-                {(['Todos', 'Arquitetura', 'Construção', 'Interativo', 'Natural', 'Especial'] as CatalogFilter[]).map((cat) => (
+                {(['Todos', 'Arquitetura', 'Construção', 'Interativo', 'Natural', 'Especial', 'Armas', 'Drogas'] as CatalogFilter[]).map((cat) => (
                   <button
                     key={cat}
                     type="button"

@@ -24,7 +24,7 @@ import {
 import skyDayUrl from '../assets/images/sky_day_dome_1797947970049.jpg';
 import skySunsetUrl from '../assets/images/sky_sunset_dome_1797947971370.jpg';
 import skyNightUrl from '../assets/images/sky_night_dome_1797947972096.jpg';
-import { BLOCKS, BlockId, BlockIdType, InteractiveType } from './blocks';
+import { BLOCKS, BlockId, BlockIdType, InteractiveType, isContrabandBlock, isWeaponBlock } from './blocks';
 import { IN_GAME_MINUTES_PER_REAL_SECOND } from './gameClock';
 import {
   clearElectricalCircuits,
@@ -313,6 +313,12 @@ export class VoxelEngine {
   private modalOpen = false;
   private pendingBassShakeAmp = 0;
   private selectedBlock: BlockIdType = BlockId.PLANKS;
+  private playerClothingColors: { shirt: string; pants: string; hair: string; skin: string } = {
+    shirt: '#02a8b8',
+    pants: '#34479b',
+    hair: '#4a2e1a',
+    skin: '#d9a47f',
+  };
   private activeSlot = 0;
   private sculptShape: BlockShapeType = BlockShape.FULL;
   private sculptRotationMode: 'auto' | BlockRotation = 'auto';
@@ -1088,6 +1094,34 @@ export class VoxelEngine {
     this.npcCity3D.setPoleQuery(() => this.powerGrid3D?.getPolePositions() ?? []);
     this.npcCity3D.setTimeOfDay(this.timeOfDay === 'night', this.timeOfDay === 'sunset');
     this.npcCity3D.setGameHour(Math.floor(this.gameHourFloat));
+    this.npcCity3D.setPlayerStateQuery(() => {
+      const px = Math.floor(this.pos.x);
+      const pz = Math.floor(this.pos.z);
+      let underRoof = false;
+      for (let ry = Math.max(9, Math.floor(this.pos.y) + 2); ry <= 12; ry++) {
+        if (!this.world.inYBounds(ry)) continue;
+        const bid = this.world.getBlock(px, ry, pz);
+        if (bid !== BlockId.AIR && BLOCKS[bid]?.solid && !BLOCKS[bid]?.transparent) {
+          underRoof = true;
+          break;
+        }
+      }
+      const sprinting =
+        this.keys.has('ShiftLeft') ||
+        this.keys.has('ShiftRight') ||
+        (this.controlMode === 'mobile' && this.virtualSprint) ||
+        (!this.modalOpen && this.gpSprint);
+      return {
+        holdingContraband: isContrabandBlock(this.selectedBlock),
+        holdingWeapon: isWeaponBlock(this.selectedBlock),
+        sprinting,
+        underRoof,
+        shirtHex: this.playerClothingColors.shirt,
+        pantsHex: this.playerClothingColors.pants,
+        hairHex: this.playerClothingColors.hair,
+        skinHex: this.playerClothingColors.skin,
+      };
+    });
     this.npcCity3D.setEventCallbacks({
       onToast: (msg) => this.callbacks.onToast?.(msg),
       onPoliceCallChange: (snap) => this.callbacks.onPoliceCallChange?.(snap),
@@ -1095,6 +1129,9 @@ export class VoxelEngine {
       onAdvanceGameDay: () => this.callbacks.onAdvanceGameDay?.(),
       onSetGameMinutes: (mins) => this.callbacks.onSetGameMinutes?.(mins),
       getGameMinutes: () => this.totalGameMinutes,
+      onTriggerWantedBroadcast: (clothesDesc, streetName) => {
+        this.crimeScene3D?.triggerWantedBroadcast(clothesDesc, streetName);
+      },
       onTeleportPlayer: (x, y, z, yaw) => {
         this.clearSeatState();
         this.closeTvRemote();
@@ -1536,6 +1573,15 @@ export class VoxelEngine {
 
   public setVirtualDescend(held: boolean): void {
     this.virtualDescend = held;
+  }
+
+  public setPlayerClothingColors(colors: {
+    shirt: string;
+    pants: string;
+    hair: string;
+    skin: string;
+  }): void {
+    this.playerClothingColors = { ...colors };
   }
 
   public setVirtualSprint(sprinting: boolean): void {
@@ -4585,6 +4631,13 @@ export class VoxelEngine {
     const venMeta = isVen3 ? unpackMeta(this.world.getBlockMeta(bx, by, bz)) : null;
 
     if (this.world.setBlockAndUpdate(bx, by, bz, BlockId.AIR)) {
+      if (
+        blockId === BlockId.IRON_BARS &&
+        this.npcCity3D?.isPlayerJailed() &&
+        this.npcCity3D.isInsideDelegaciaCellZone(bx, bz)
+      ) {
+        this.npcCity3D.penalizeEscapeAttempt();
+      }
       this.furnitureManager.refreshIronGatesNear(bx, by, bz);
       this.furnitureManager.refreshCurtainsNear(bx, by, bz);
       if (isDoor && doorMeta) {

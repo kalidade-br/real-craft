@@ -50,6 +50,15 @@ export const BlockId = {
   CEILING_LAMP: 48,
   WALL_SWITCH: 49,
   VENEZIANA_WINDOW_3: 50,
+  PISTOL_9MM: 51,
+  REVOLVER_38: 52,
+  RIFLE_AR15: 53,
+  SHOTGUN_12: 54,
+  DRUG_COCAINE: 55,
+  DRUG_WEED: 56,
+  DRUG_CRACK: 57,
+  SCALE_PRECISION: 58,
+  CASH_BUNDLE: 59,
 } as const;
 
 export type BlockIdType = (typeof BlockId)[keyof typeof BlockId];
@@ -120,7 +129,14 @@ export const TileIndex = {
 } as const;
 
 export type SoundMaterial = 'grass' | 'dirt' | 'stone' | 'wood' | 'glass' | 'leaves';
-export type BlockCategory = 'Arquitetura' | 'Natural' | 'Construção' | 'Interativo' | 'Especial';
+export type BlockCategory =
+  | 'Arquitetura'
+  | 'Natural'
+  | 'Construção'
+  | 'Interativo'
+  | 'Especial'
+  | 'Armas'
+  | 'Drogas';
 export type InteractiveType = 'chest' | 'furnace' | 'crafting' | 'tnt' | 'note' | 'lamp' | 'door';
 
 export interface BlockDefinition {
@@ -995,7 +1011,146 @@ export const BLOCKS: Record<BlockIdType, BlockDefinition> = {
       bottom: TileIndex.IRON_METAL,
     },
   },
+  [BlockId.PISTOL_9MM]: {
+    id: BlockId.PISTOL_9MM,
+    name: 'Pistola 9mm',
+    category: 'Armas',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'stone',
+    particleColor: '#64748b',
+    faces: { top: TileIndex.IRON_METAL, side: TileIndex.IRON_METAL, bottom: TileIndex.IRON_METAL },
+  },
+  [BlockId.REVOLVER_38]: {
+    id: BlockId.REVOLVER_38,
+    name: 'Revólver .38',
+    category: 'Armas',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'stone',
+    particleColor: '#92400e',
+    faces: { top: TileIndex.IRON_METAL, side: TileIndex.IRON_METAL, bottom: TileIndex.IRON_METAL },
+  },
+  [BlockId.RIFLE_AR15]: {
+    id: BlockId.RIFLE_AR15,
+    name: 'Fuzil AR-15',
+    category: 'Armas',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'stone',
+    particleColor: '#27272a',
+    faces: { top: TileIndex.IRON_METAL, side: TileIndex.IRON_METAL, bottom: TileIndex.IRON_METAL },
+  },
+  [BlockId.SHOTGUN_12]: {
+    id: BlockId.SHOTGUN_12,
+    name: 'Espingarda 12',
+    category: 'Armas',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'stone',
+    particleColor: '#78350f',
+    faces: { top: TileIndex.IRON_METAL, side: TileIndex.IRON_METAL, bottom: TileIndex.IRON_METAL },
+  },
+  [BlockId.DRUG_COCAINE]: {
+    id: BlockId.DRUG_COCAINE,
+    name: 'Tijolo de Cocaína',
+    category: 'Drogas',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'dirt',
+    particleColor: '#f8fafc',
+    faces: { top: TileIndex.SNOW, side: TileIndex.SNOW, bottom: TileIndex.SNOW },
+  },
+  [BlockId.DRUG_WEED]: {
+    id: BlockId.DRUG_WEED,
+    name: 'Tablete de Maconha',
+    category: 'Drogas',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'leaves',
+    particleColor: '#22c55e',
+    faces: { top: TileIndex.LEAVES, side: TileIndex.LEAVES, bottom: TileIndex.LEAVES },
+  },
+  [BlockId.DRUG_CRACK]: {
+    id: BlockId.DRUG_CRACK,
+    name: 'Pedras de Crack',
+    category: 'Drogas',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'stone',
+    particleColor: '#fde68a',
+    faces: { top: TileIndex.SAND, side: TileIndex.SAND, bottom: TileIndex.SAND },
+  },
+  [BlockId.SCALE_PRECISION]: {
+    id: BlockId.SCALE_PRECISION,
+    name: 'Balança de Precisão',
+    category: 'Drogas',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'stone',
+    particleColor: '#38bdf8',
+    faces: { top: TileIndex.IRON_METAL, side: TileIndex.IRON_METAL, bottom: TileIndex.IRON_METAL },
+  },
+  [BlockId.CASH_BUNDLE]: {
+    id: BlockId.CASH_BUNDLE,
+    name: 'Maço de Dinheiro',
+    category: 'Drogas',
+    breakable: false,
+    solid: false,
+    transparent: true,
+    emissive: false,
+    isTool: true,
+    soundMaterial: 'grass',
+    particleColor: '#4ade80',
+    faces: { top: TileIndex.GOLD, side: TileIndex.GOLD, bottom: TileIndex.GOLD },
+  },
 };
+
+export function isContrabandBlock(id: BlockIdType): boolean {
+  return (
+    id === BlockId.PISTOL_9MM ||
+    id === BlockId.REVOLVER_38 ||
+    id === BlockId.RIFLE_AR15 ||
+    id === BlockId.SHOTGUN_12 ||
+    id === BlockId.DRUG_COCAINE ||
+    id === BlockId.DRUG_WEED ||
+    id === BlockId.DRUG_CRACK ||
+    id === BlockId.SCALE_PRECISION
+  );
+}
+
+export function isWeaponBlock(id: BlockIdType): boolean {
+  return (
+    id === BlockId.PISTOL_9MM ||
+    id === BlockId.REVOLVER_38 ||
+    id === BlockId.RIFLE_AR15 ||
+    id === BlockId.SHOTGUN_12
+  );
+}
 
 export const DEFAULT_HOTBAR: BlockIdType[] = [
   BlockId.BRICKS,
@@ -1057,4 +1212,13 @@ export const PLACEABLE_BLOCKS: BlockIdType[] = [
   BlockId.DIAMOND,
   BlockId.SNOW,
   BlockId.WOOL_RED,
+  BlockId.PISTOL_9MM,
+  BlockId.REVOLVER_38,
+  BlockId.RIFLE_AR15,
+  BlockId.SHOTGUN_12,
+  BlockId.DRUG_COCAINE,
+  BlockId.DRUG_WEED,
+  BlockId.DRUG_CRACK,
+  BlockId.SCALE_PRECISION,
+  BlockId.CASH_BUNDLE,
 ];

@@ -1472,31 +1472,31 @@ function buildTownBlueprint(): TownBlueprint {
   // =========================================================================
   // 4. TODAS AS DEMAIS QUADRAS RESIDENCIAIS (Casas 100% únicas, coloridas e c/ jardins!)
   // =========================================================================
-  // --- DELEGACIA DE POLÍCIA • 7º BPM — NOVA SERRA (x: -1..16, z: -13..13, frente p/ Rua das Acácias!) ---
-  fill(-1, 5, -13, 16, 5, 13, BlockId.STONE);
-  for (let x = -1; x <= 16; x++) {
+  // --- DELEGACIA DE POLÍCIA AMPLIADA • 7º BPM — NOVA SERRA (x: -1..18, z: -13..13, frente p/ Rua das Acácias!) ---
+  fill(-1, 5, -13, 18, 5, 13, BlockId.STONE);
+  for (let x = -1; x <= 18; x++) {
     for (let z = -13; z <= 13; z++) {
       // Skip the building footprint so asphalt carpet never buries the interior floor!
-      if (x >= 6 && x <= 15 && z >= -12 && z <= 6) continue;
+      if (x >= 6 && x <= 18 && z >= -13 && z <= 12) continue;
       set(x, 6, z, BlockId.ASPHALT);
     }
   }
-  // Solid STONE foundation at y=5 (never replace with thin ceramic!) + flush WHITE_CERAMIC carpet at y=6!
-  fill(6, 5, -12, 15, 5, 6, BlockId.STONE);
-  clearBox(6, 6, -12, 15, 10, 6);
-  fill(6, 6, -12, 15, 6, 6, BlockId.WHITE_CERAMIC);
+  // Solid STONE foundation at y=5 + flush WHITE_CERAMIC carpet at y=6 across entire large interior!
+  fill(6, 5, -13, 18, 5, 12, BlockId.STONE);
+  clearBox(6, 6, -13, 18, 10, 12);
+  fill(6, 6, -13, 18, 6, 12, BlockId.WHITE_CERAMIC);
   // Crisp white ceramic entrance threshold step at the front doorway (x:6, z:-4..-1)
   fill(6, 5, -4, 6, 5, -1, BlockId.STONE);
   fill(6, 6, -4, 6, 6, -1, BlockId.WHITE_CERAMIC);
   // Crisp white plastered walls w/ dark-charcoal base & bold red PM stripe (matches white pickup livery!)
-  for (let x = 6; x <= 15; x++) {
-    for (let z = -12; z <= 6; z++) {
-      if (x !== 6 && x !== 15 && z !== -12 && z !== 6) continue;
-      const wm = rectWallMeta(x, z, 6, 15, -12, 6);
+  for (let x = 6; x <= 18; x++) {
+    for (let z = -13; z <= 12; z++) {
+      if (x !== 6 && x !== 18 && z !== -13 && z !== 12) continue;
+      const wm = rectWallMeta(x, z, 6, 18, -13, 12);
       // Wide open front entrance doorway facing West onto Rua das Acácias
       if (x === 6 && z >= -4 && z <= -1) continue;
       // Front glass reception windows
-      if (x === 6 && ((z >= -10 && z <= -6) || (z >= 1 && z <= 4))) {
+      if (x === 6 && ((z >= -11 && z <= -6) || (z >= 1 && z <= 10))) {
         setBrickPainted(x, 6, z, '#111827', wm);
         set(x, 7, z, BlockId.GLASS);
         set(x, 8, z, BlockId.GLASS);
@@ -1505,7 +1505,7 @@ function buildTownBlueprint(): TownBlueprint {
         continue;
       }
       // Side South windows facing Travessa da Brisa
-      if (z === 6 && (x === 9 || x === 12)) {
+      if (z === 12 && (x === 8 || x === 9 || x === 11)) {
         setBrickPainted(x, 6, z, '#111827', wm);
         set(x, 7, z, BlockId.GLASS);
         set(x, 8, z, BlockId.GLASS);
@@ -1520,38 +1520,42 @@ function buildTownBlueprint(): TownBlueprint {
     }
   }
   // Thin flat roof slab + bold charcoal/red parapet roof trim
-  fill(5, 11, -13, 16, 11, 7, BlockId.STONE, THIN_SLAB);
-  for (let x = 5; x <= 16; x++) {
+  fill(5, 11, -13, 18, 11, 13, BlockId.STONE, THIN_SLAB);
+  for (let x = 5; x <= 18; x++) {
     paintAllFaces(x, 11, -13, '#111827');
-    paintAllFaces(x, 11, 7, '#111827');
+    paintAllFaces(x, 11, 13, '#111827');
   }
-  for (let z = -13; z <= 7; z++) {
+  for (let z = -13; z <= 13; z++) {
     paintAllFaces(5, 11, z, '#b91c1c');
-    paintAllFaces(16, 11, z, '#111827');
+    paintAllFaces(18, 11, z, '#111827');
   }
-  // Holding cell (Xadrez) inside back-north corner — completely SEALED floor-to-ceiling with iron bars!
-  for (let x = 11; x <= 14; x++) {
+  // THREE completely SEALED floor-to-ceiling iron-bar holding cells (Xadrez 1, 2, 3) along East wing!
+  // Front bar wall at x = 13 (z = -12..11) + full bar dividers at z = -6 and z = 3 (x = 13..17)
+  for (let z = -12; z <= 11; z++) {
+    for (let y = 6; y <= 10; y++) {
+      set(13, y, z, BlockId.IRON_BARS);
+    }
+  }
+  for (let x = 14; x <= 17; x++) {
     for (let y = 6; y <= 10; y++) {
       set(x, y, -6, BlockId.IRON_BARS);
+      set(x, y, 3, BlockId.IRON_BARS);
     }
   }
-  for (let z = -11; z <= -7; z++) {
-    for (let y = 6; y <= 10; y++) {
-      set(11, y, z, BlockId.IRON_BARS);
-    }
-  }
-  // Low security perimeter wall on North & East edges of patio (parking open toward Rua das Acácias & south!)
+  // Low security perimeter wall on North edge of patio (parking open toward Rua das Acácias & south!)
   for (let x = -1; x <= 5; x++) {
     setBrickPainted(x, 6, -13, '#111827', packMeta(BlockShape.WALL_CENTER, 0));
     set(x, 7, -13, BlockId.IRON_BARS);
   }
-  // Bright interior station lamps + outdoor patio security lamp
-  set(9, 10, -7, BlockId.LAMP_ON);
-  set(9, 10, 1, BlockId.LAMP_ON);
-  set(13, 10, -9, BlockId.LAMP_ON);
-  set(13, 10, 1, BlockId.LAMP_ON);
+  // Bright interior station lamps across lobby + all 3 holding cells + patio security lamps
+  set(9, 10, -9, BlockId.LAMP_ON);
+  set(9, 10, -2, BlockId.LAMP_ON);
+  set(9, 10, 6, BlockId.LAMP_ON);
+  set(15, 10, -9, BlockId.LAMP_ON);
+  set(15, 10, -1, BlockId.LAMP_ON);
+  set(15, 10, 7, BlockId.LAMP_ON);
   set(5, 9, -2, BlockId.LAMP_ON);
-  set(5, 9, 4, BlockId.LAMP_ON);
+  set(5, 9, 5, BlockId.LAMP_ON);
   fillHouseRowZ(-1, 16, 23, 41, 'W');
   // South & North corners of Rua das Acácias (beyond Av. do Sol Poente & Rua das Bromélias)
   fillHouseRowZ(-24, -12, -87, -54, 'E');

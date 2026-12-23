@@ -556,27 +556,34 @@ function drawCanal14Channel(
   }
 
   // Top broadcast bar
-  ctx.fillStyle = report?.active ? '#dc2626' : '#1d4ed8';
+  ctx.fillStyle = report?.active ? (report.type === 'procurado' ? '#ca8a04' : '#dc2626') : '#1d4ed8';
   ctx.fillRect(0, 0, w, 40);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.fillText(report?.active ? '● AO VIVO  •  PLANTÃO CANAL 14' : 'CANAL 14  •  CIDADE AO VIVO', 16, 27);
+  const topLabel = report?.active
+    ? report.phase === 'iml_bagging' || report.phase === 'iml_arriving'
+      ? '● AO VIVO  •  IML NO LOCAL'
+      : report.type === 'procurado'
+        ? '● URGENTE  •  PROCURADO 190'
+        : '● AO VIVO  •  PLANTÃO CANAL 14'
+    : 'CANAL 14  •  INTERVALO & NOTÍCIAS';
+  ctx.fillText(topLabel, 16, 27);
 
   ctx.fillStyle = '#fef08a';
   ctx.font = 'bold 22px system-ui, sans-serif';
   const headline = report?.active
     ? report.headline.slice(0, 34)
-    : 'POLÍCIA & NOTÍCIAS EM TEMPO REAL';
+    : 'POLÍCIA & COMERCIAIS EM TEMPO REAL';
   ctx.fillText(headline, 18, 86);
 
   ctx.fillStyle = '#e2e8f0';
   ctx.font = '14px system-ui, sans-serif';
   ctx.fillText(
     report?.active
-      ? `Vítima: ${report.victimName}  •  Repórter: ${report.reporterName}`
+      ? (report.reporterLine || report.detail).slice(0, 62)
       : report
-        ? `Último caso: ${report.streetName} (${report.victimName})`
-        : 'Nenhuma ocorrência grave registrada agora.',
+        ? `Último caso: ${report.streetName} (${report.type.toUpperCase()})`
+        : 'Intervalo comercial ativo • Programação 24 horas.',
     18,
     114
   );
@@ -587,7 +594,9 @@ function drawCanal14Channel(
   ctx.font = 'bold 14px system-ui, sans-serif';
   ctx.fillText(
     report?.active
-      ? `ÁREA ISOLADA COM FITA AMARELA • PM E MORADORES NO LOCAL (${report.timeLabel})`
+      ? report.type === 'procurado'
+        ? `PROCURADO: ${(report.wantedClothes ?? '').toUpperCase().slice(0, 42)}`
+        : `OCORRÊNCIA: ${report.streetName.toUpperCase()} • ${report.type.toUpperCase()} (${report.timeLabel})`
       : 'CANAL 14 HD • COBERTURA POLICIAL 24 HORAS',
     18,
     h - 44

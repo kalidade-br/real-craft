@@ -2,25 +2,38 @@ import {
   Color3,
   DynamicTexture,
   Engine,
+  FreeCamera,
   Mesh,
   MeshBuilder,
   Scene,
   StandardMaterial,
   Texture,
+  Tools,
   TransformNode,
   Vector3,
 } from '@babylonjs/core';
 import type { AABB } from './shapes';
 import { soundManager } from './sound';
 
+export type CrimeType = 'homicidio' | 'tiroteio' | 'trafico' | 'armas' | 'assalto' | 'procurado';
+export type CrimeScenePhase = 'active' | 'iml_arriving' | 'iml_bagging' | 'iml_leaving' | 'broadcast';
+
 export interface CrimeSceneReport {
   id: number;
   active: boolean;
+  type: CrimeType;
+  phase: CrimeScenePhase;
   streetName: string;
   victimName: string;
   reporterName: string;
   headline: string;
   detail: string;
+  reporterLine: string;
+  reporterLines: string[];
+  snapshotUrl?: string;
+  seizedItems?: string[];
+  suspectDesc?: string;
+  wantedClothes?: string;
   timeLabel: string;
   x: number;
   z: number;
@@ -33,6 +46,11 @@ interface CrimeSpot {
   carOffsetX: number;
   carOffsetZ: number;
   carYaw: number;
+  imlApproachX: number;
+  imlApproachZ: number;
+  imlStopX: number;
+  imlStopZ: number;
+  imlYaw: number;
 }
 
 interface BubbleRef {
@@ -53,15 +71,123 @@ interface CryingRef {
   phase: number;
 }
 
+interface TechRef {
+  root: TransformNode;
+  armL: TransformNode;
+  armR: TransformNode;
+  legL: TransformNode;
+  legR: TransformNode;
+  x: number;
+  z: number;
+  yaw: number;
+  walkPhase: number;
+}
+
 const CRIME_SPOTS: CrimeSpot[] = [
-  { x: 38.0, z: 12.0, streetName: 'Av. Horizonte Central', carOffsetX: 0, carOffsetZ: -6.2, carYaw: 0 },
-  { x: 44.0, z: -22.0, streetName: 'Av. Horizonte Central', carOffsetX: 0, carOffsetZ: 6.2, carYaw: Math.PI },
-  { x: -4.5, z: 28.0, streetName: 'Rua das Acácias', carOffsetX: 0, carOffsetZ: -6.0, carYaw: 0 },
-  { x: -7.5, z: -28.0, streetName: 'Rua das Acácias', carOffsetX: 0, carOffsetZ: 6.0, carYaw: Math.PI },
-  { x: 18.0, z: -48.0, streetName: 'Av. do Sol Poente', carOffsetX: -6.2, carOffsetZ: 0, carYaw: Math.PI / 2 },
-  { x: 16.0, z: 46.5, streetName: 'Rua das Bromélias', carOffsetX: -6.2, carOffsetZ: 0, carYaw: Math.PI / 2 },
-  { x: 62.0, z: 48.0, streetName: 'Rua das Bromélias', carOffsetX: 6.2, carOffsetZ: 0, carYaw: -Math.PI / 2 },
-  { x: -32.0, z: -46.5, streetName: 'Av. do Sol Poente', carOffsetX: 6.2, carOffsetZ: 0, carYaw: -Math.PI / 2 },
+  {
+    x: 38.0,
+    z: 12.0,
+    streetName: 'Av. Horizonte Central',
+    carOffsetX: 0,
+    carOffsetZ: -6.2,
+    carYaw: 0,
+    imlApproachX: 38.0,
+    imlApproachZ: 34.0,
+    imlStopX: 38.0,
+    imlStopZ: 5.9,
+    imlYaw: Math.PI,
+  },
+  {
+    x: 44.0,
+    z: -22.0,
+    streetName: 'Av. Horizonte Central',
+    carOffsetX: 0,
+    carOffsetZ: 6.2,
+    carYaw: Math.PI,
+    imlApproachX: 44.0,
+    imlApproachZ: -44.0,
+    imlStopX: 44.0,
+    imlStopZ: -15.8,
+    imlYaw: 0,
+  },
+  {
+    x: -4.5,
+    z: 28.0,
+    streetName: 'Rua das Acácias',
+    carOffsetX: 0,
+    carOffsetZ: -6.0,
+    carYaw: 0,
+    imlApproachX: -4.5,
+    imlApproachZ: 50.0,
+    imlStopX: -4.5,
+    imlStopZ: 34.0,
+    imlYaw: Math.PI,
+  },
+  {
+    x: -7.5,
+    z: -28.0,
+    streetName: 'Rua das Acácias',
+    carOffsetX: 0,
+    carOffsetZ: 6.0,
+    carYaw: Math.PI,
+    imlApproachX: -7.5,
+    imlApproachZ: -50.0,
+    imlStopX: -7.5,
+    imlStopZ: -34.0,
+    imlYaw: 0,
+  },
+  {
+    x: 18.0,
+    z: -48.0,
+    streetName: 'Av. do Sol Poente',
+    carOffsetX: -6.2,
+    carOffsetZ: 0,
+    carYaw: Math.PI / 2,
+    imlApproachX: 40.0,
+    imlApproachZ: -48.0,
+    imlStopX: 24.4,
+    imlStopZ: -48.0,
+    imlYaw: -Math.PI / 2,
+  },
+  {
+    x: 16.0,
+    z: 46.5,
+    streetName: 'Rua das Bromélias',
+    carOffsetX: -6.2,
+    carOffsetZ: 0,
+    carYaw: Math.PI / 2,
+    imlApproachX: 38.0,
+    imlApproachZ: 46.5,
+    imlStopX: 22.4,
+    imlStopZ: 46.5,
+    imlYaw: -Math.PI / 2,
+  },
+  {
+    x: 62.0,
+    z: 48.0,
+    streetName: 'Rua das Bromélias',
+    carOffsetX: 6.2,
+    carOffsetZ: 0,
+    carYaw: -Math.PI / 2,
+    imlApproachX: 40.0,
+    imlApproachZ: 48.0,
+    imlStopX: 55.6,
+    imlStopZ: 48.0,
+    imlYaw: Math.PI / 2,
+  },
+  {
+    x: -32.0,
+    z: -46.5,
+    streetName: 'Av. do Sol Poente',
+    carOffsetX: 6.2,
+    carOffsetZ: 0,
+    carYaw: -Math.PI / 2,
+    imlApproachX: -10.0,
+    imlApproachZ: -46.5,
+    imlStopX: -25.6,
+    imlStopZ: -46.5,
+    imlYaw: Math.PI / 2,
+  },
 ];
 
 const VICTIM_NAMES = [
@@ -71,6 +197,15 @@ const VICTIM_NAMES = [
   'Marcelo Alves',
   'Diego Souza',
   'André Rocha',
+];
+
+const SUSPECT_NAMES = [
+  'Leandro Silva ("Léo")',
+  'Mateus Oliveira ("Magrão")',
+  'Thiago Costa ("TJ")',
+  'Gustavo Pereira ("Guga")',
+  'Fábio Santos ("Binho")',
+  'Rodrigo Lima ("Digão")',
 ];
 
 const REPORTER_NAMES = ['Camila Duarte', 'Renata Vasconcelos', 'Bruno Tavares', 'Juliana Lima'];
@@ -89,15 +224,34 @@ export class CrimeScene3D {
   private cryingRefs: CryingRef[] = [];
   private beaconLMat: StandardMaterial | null = null;
   private beaconRMat: StandardMaterial | null = null;
+  private imlBeaconMat: StandardMaterial | null = null;
   private groundGlowMat: StandardMaterial | null = null;
   private recLightMat: StandardMaterial | null = null;
   private reporterArmR: TransformNode | null = null;
+  private muzzleNodes: Mesh[] = [];
+  private shootBurstTimer = 0;
+
+  // Body & IML van sequence state (for homicidio / tiroteio)
+  private currentSpot: CrimeSpot | null = null;
+  private victimNode: TransformNode | null = null;
+  private bodyBagNode: TransformNode | null = null;
+  private imlVanNode: TransformNode | null = null;
+  private imlTechA: TechRef | null = null;
+  private imlTechB: TechRef | null = null;
+  private imlPhaseTimer = 0;
+  private imlPos = { x: 0, z: 0, yaw: 0 };
+  private imlVanWheels: Mesh[] = [];
+
   private animTime = 0;
-  private nextSpawnTimer = 32; // First incident appears shortly so the city feels alive
+  private nextSpawnTimer = 28;
   private activeTimeLeft = 0;
+  private reporterLineTimer = 0;
+  private reporterLineIdx = 0;
   private caseCounter = 0;
   private lastSpotIdx = -1;
+  private lastTypeIdx = -1;
   private report: CrimeSceneReport | null = null;
+  private wantedBroadcastTimer = 0;
   private onReportChange: ((report: CrimeSceneReport | null) => void) | null = null;
   private onToast: ((msg: string) => void) | null = null;
   private getTimeLabel: (() => string) | null = null;
@@ -169,7 +323,6 @@ export class CrimeScene3D {
     const tex = new DynamicTexture('crime-blood-tex', { width: 256, height: 256 }, this.scene, false);
     const ctx = tex.getContext() as CanvasRenderingContext2D;
     ctx.clearRect(0, 0, 256, 256);
-    // Main irregular pool
     const grad = ctx.createRadialGradient(128, 128, 12, 128, 128, 96);
     grad.addColorStop(0, 'rgba(72, 4, 8, 0.96)');
     grad.addColorStop(0.45, 'rgba(135, 10, 16, 0.9)');
@@ -179,7 +332,6 @@ export class CrimeScene3D {
     ctx.beginPath();
     ctx.ellipse(128, 128, 92, 68, 0.2, 0, Math.PI * 2);
     ctx.fill();
-    // Secondary pool + splatters
     const blobs: [number, number, number, number][] = [
       [82, 92, 36, 28],
       [172, 148, 30, 24],
@@ -279,8 +431,17 @@ export class CrimeScene3D {
       police?: boolean;
       reporter?: boolean;
       cameraman?: boolean;
+      handcuffed?: boolean;
+      imlTech?: boolean;
     }
-  ): { root: TransformNode; armL: TransformNode; armR: TransformNode; head: TransformNode } {
+  ): {
+    root: TransformNode;
+    armL: TransformNode;
+    armR: TransformNode;
+    legL: TransformNode;
+    legR: TransformNode;
+    head: TransformNode;
+  } {
     const pRoot = new TransformNode(name, this.scene);
     pRoot.position.set(x, ROAD_Y, z);
     pRoot.rotation.y = yaw;
@@ -291,15 +452,21 @@ export class CrimeScene3D {
     const pantsMat = this.mkMat(`${name}_pt`, opts.pantsHex);
     const hairMat = this.mkMat(`${name}_hr`, opts.hairHex);
 
-    const legL = MeshBuilder.CreateBox(`${name}_ll`, { width: 0.2, height: 0.68, depth: 0.2 }, this.scene);
-    legL.position.set(-0.12, 0.34, 0);
-    legL.material = pantsMat;
+    const legL = new TransformNode(`${name}_llp`, this.scene);
+    legL.position.set(-0.12, 0.68, 0);
     legL.parent = pRoot;
+    const legLM = MeshBuilder.CreateBox(`${name}_ll`, { width: 0.2, height: 0.68, depth: 0.2 }, this.scene);
+    legLM.position.set(0, -0.34, 0);
+    legLM.material = pantsMat;
+    legLM.parent = legL;
 
-    const legR = MeshBuilder.CreateBox(`${name}_lr`, { width: 0.2, height: 0.68, depth: 0.2 }, this.scene);
-    legR.position.set(0.12, 0.34, 0);
-    legR.material = pantsMat;
+    const legR = new TransformNode(`${name}_lrp`, this.scene);
+    legR.position.set(0.12, 0.68, 0);
     legR.parent = pRoot;
+    const legRM = MeshBuilder.CreateBox(`${name}_lr`, { width: 0.2, height: 0.68, depth: 0.2 }, this.scene);
+    legRM.position.set(0, -0.34, 0);
+    legRM.material = pantsMat;
+    legRM.parent = legR;
 
     const torso = MeshBuilder.CreateBox(`${name}_tr`, { width: 0.46, height: 0.62, depth: 0.24 }, this.scene);
     torso.position.set(0, 0.99, 0);
@@ -332,10 +499,13 @@ export class CrimeScene3D {
 
     const hairCap = MeshBuilder.CreateBox(`${name}_hc`, { width: 0.4, height: 0.14, depth: 0.4 }, this.scene);
     hairCap.position.set(0, 0.36, -0.01);
-    hairCap.material = opts.police ? this.mkMat(`${name}_cap`, '#0f172a') : hairMat;
+    hairCap.material = opts.police
+      ? this.mkMat(`${name}_cap`, '#0f172a')
+      : opts.imlTech
+        ? this.mkMat(`${name}_imlc`, '#0ea5e9')
+        : hairMat;
     hairCap.parent = head;
 
-    // Simple dark eyes
     const eyeMat = this.mkMat(`${name}_eye`, '#111827');
     for (const sx of [-0.08, 0.08]) {
       const e = MeshBuilder.CreateBox(`${name}_e_${sx}`, { width: 0.05, height: 0.04, depth: 0.02 }, this.scene);
@@ -344,12 +514,38 @@ export class CrimeScene3D {
       e.parent = head;
     }
 
+    if (opts.imlTech) {
+      // Blue surgical gloves & IML back stripe
+      const gloveMat = this.mkMat(`${name}_glv`, '#38bdf8');
+      for (const a of [armL, armR]) {
+        const g = MeshBuilder.CreateBox(`${name}_gv_${a.name}`, { width: 0.18, height: 0.16, depth: 0.18 }, this.scene);
+        g.position.set(0, -0.5, 0);
+        g.material = gloveMat;
+        g.parent = a;
+      }
+      const badge = MeshBuilder.CreateBox(`${name}_ib`, { width: 0.4, height: 0.16, depth: 0.27 }, this.scene);
+      badge.position.set(0, 1.12, 0);
+      badge.material = this.mkMat(`${name}_ibm`, '#1e3a8a');
+      badge.parent = pRoot;
+    }
+
+    if (opts.handcuffed) {
+      armL.rotation.x = 0.65;
+      armL.rotation.z = 0.32;
+      armR.rotation.x = 0.65;
+      armR.rotation.z = -0.32;
+      head.rotation.x = 0.28;
+      const cuff = MeshBuilder.CreateBox(`${name}_cf`, { width: 0.24, height: 0.06, depth: 0.08 }, this.scene);
+      cuff.position.set(0, 0.72, -0.24);
+      cuff.material = this.mkMat(`${name}_cfm`, '#94a3b8', 0.65);
+      cuff.parent = pRoot;
+    }
+
     if (opts.police) {
       const brim = MeshBuilder.CreateBox(`${name}_brim`, { width: 0.38, height: 0.03, depth: 0.16 }, this.scene);
       brim.position.set(0, 0.31, 0.24);
       brim.material = this.mkMat(`${name}_br`, '#0f172a');
       brim.parent = head;
-      // Tactical carbine across chest
       const gunMat = this.mkMat(`${name}_gun`, '#111827', 0.45);
       const gun = MeshBuilder.CreateBox(`${name}_gn`, { width: 0.06, height: 0.11, depth: 0.72 }, this.scene);
       gun.position.set(-0.04, -0.34, 0.28);
@@ -360,7 +556,6 @@ export class CrimeScene3D {
     }
 
     if (opts.reporter) {
-      // Canal 14 microphone with red cube flag!
       const micStick = MeshBuilder.CreateCylinder(`${name}_mic`, { height: 0.32, diameter: 0.04, tessellation: 8 }, this.scene);
       micStick.position.set(0, -0.45, 0.18);
       micStick.rotation.x = -1.1;
@@ -375,7 +570,6 @@ export class CrimeScene3D {
     }
 
     if (opts.cameraman) {
-      // Shoulder TV camera with blinking red REC LED!
       const camMat = this.mkMat(`${name}_camm`, '#18181b', 0.35);
       const body = MeshBuilder.CreateBox(`${name}_cb`, { width: 0.24, height: 0.22, depth: 0.56 }, this.scene);
       body.position.set(0.24, 1.54, 0.24);
@@ -414,7 +608,7 @@ export class CrimeScene3D {
       this.cryingRefs.push({ armL, armR, head, tearL, tearR, phase: Math.random() * Math.PI * 2 });
     }
 
-    return { root: pRoot, armL, armR, head };
+    return { root: pRoot, armL, armR, legL, legR, head };
   }
 
   private buildParkedCrimeCar(parent: TransformNode, x: number, z: number, yaw: number): void {
@@ -465,7 +659,6 @@ export class CrimeScene3D {
     bR.material = barR;
     bR.parent = car;
 
-    // Ground glow disc (additive, zero extra PointLight!)
     const gTex = new DynamicTexture('cc-gt', { width: 128, height: 128 }, this.scene, false);
     const gCtx = gTex.getContext() as CanvasRenderingContext2D;
     const gr = gCtx.createRadialGradient(64, 64, 6, 64, 64, 60);
@@ -493,7 +686,6 @@ export class CrimeScene3D {
     gDisc.isPickable = false;
     gDisc.parent = car;
 
-    // Wheels
     for (const [wx, wz] of [
       [-0.92, 1.25],
       [0.92, 1.25],
@@ -513,83 +705,543 @@ export class CrimeScene3D {
     }
   }
 
-  public triggerCrimeSceneNow(): void {
+  private buildImlVan(parent: TransformNode, x: number, z: number, yaw: number): TransformNode {
+    const van = new TransformNode('iml-van', this.scene);
+    van.position.set(x, ROAD_Y, z);
+    van.rotation.y = yaw;
+    van.parent = parent;
+
+    const whiteMat = this.mkMat('iml-w', '#f8fafc', 0.25);
+    const blueMat = this.mkMat('iml-b', '#1e3a8a', 0.2);
+    const darkMat = this.mkMat('iml-d', '#111827', 0.22);
+    const glassMat = this.mkMat('iml-g', '#0f172a', 0.65);
+
+    const body = MeshBuilder.CreateBox('iml-body', { width: 2.05, height: 1.55, depth: 4.9 }, this.scene);
+    body.position.set(0, 1.18, -0.25);
+    body.material = whiteMat;
+    body.parent = van;
+
+    const hood = MeshBuilder.CreateBox('iml-hood', { width: 1.98, height: 0.78, depth: 1.1 }, this.scene);
+    hood.position.set(0, 0.79, 2.35);
+    hood.material = whiteMat;
+    hood.parent = van;
+
+    const ws = MeshBuilder.CreateBox('iml-ws', { width: 1.84, height: 0.68, depth: 0.16 }, this.scene);
+    ws.position.set(0, 1.5, 2.18);
+    ws.material = glassMat;
+    ws.parent = van;
+
+    const stripe = MeshBuilder.CreateBox('iml-st', { width: 2.09, height: 0.22, depth: 4.86 }, this.scene);
+    stripe.position.set(0, 0.9, -0.25);
+    stripe.material = blueMat;
+    stripe.parent = van;
+
+    // "IML" bold side signage texture
+    const imlTex = new DynamicTexture('iml-label', { width: 256, height: 96 }, this.scene, false);
+    const ictx = imlTex.getContext() as CanvasRenderingContext2D;
+    ictx.fillStyle = '#f8fafc';
+    ictx.fillRect(0, 0, 256, 96);
+    ictx.fillStyle = '#1e3a8a';
+    ictx.font = 'bold 54px system-ui, sans-serif';
+    ictx.textAlign = 'center';
+    ictx.textBaseline = 'middle';
+    ictx.fillText('IML', 128, 38);
+    ictx.fillStyle = '#dc2626';
+    ictx.font = 'bold 18px system-ui, sans-serif';
+    ictx.fillText('PERÍCIA • POLÍCIA CIENTÍFICA', 128, 76);
+    imlTex.update();
+    this.activeTexs.push(imlTex);
+    const imlSignMat = new StandardMaterial('iml-sign-mat', this.scene);
+    imlSignMat.diffuseTexture = imlTex;
+    this.activeMats.push(imlSignMat);
+    for (const sx of [-1.04, 1.04]) {
+      const p = MeshBuilder.CreatePlane(`iml-pl-${sx}`, { width: 2.5, height: 0.92 }, this.scene);
+      p.position.set(sx, 1.45, -0.4);
+      p.rotation.y = sx > 0 ? -Math.PI / 2 : Math.PI / 2;
+      p.material = imlSignMat;
+      p.isPickable = false;
+      p.parent = van;
+    }
+
+    const beacon = this.mkMat('iml-bc', '#38bdf8', 0.1, '#0284c7');
+    beacon.disableLighting = true;
+    this.imlBeaconMat = beacon;
+    const bMesh = MeshBuilder.CreateBox('iml-bmesh', { width: 0.9, height: 0.16, depth: 0.28 }, this.scene);
+    bMesh.position.set(0, 2.04, 1.35);
+    bMesh.material = beacon;
+    bMesh.parent = van;
+
+    this.imlVanWheels = [];
+    for (const [wx, wz] of [
+      [-1.02, 1.65],
+      [1.02, 1.65],
+      [-1.02, -1.65],
+      [1.02, -1.65],
+    ]) {
+      const w = MeshBuilder.CreateCylinder(`iml-w-${wx}-${wz}`, { diameter: 0.78, height: 0.28, tessellation: 10 }, this.scene);
+      w.rotation.z = Math.PI / 2;
+      w.position.set(wx, 0.39, wz);
+      w.material = darkMat;
+      w.parent = van;
+      this.imlVanWheels.push(w);
+    }
+
+    return van;
+  }
+
+  private buildBodyBag(parent: TransformNode, x: number, z: number): TransformNode {
+    const bag = new TransformNode('iml-body-bag', this.scene);
+    bag.position.set(x, ROAD_Y + 0.18, z);
+    bag.rotation.y = 0.55;
+    bag.parent = parent;
+
+    const bagMat = this.mkMat('bb-mat', '#0b0f16', 0.35);
+    const zipMat = this.mkMat('bb-zip', '#94a3b8', 0.6);
+    const strapMat = this.mkMat('bb-str', '#facc15', 0.15);
+
+    const torso = MeshBuilder.CreateBox('bb-t', { width: 0.62, height: 0.3, depth: 1.92 }, this.scene);
+    torso.material = bagMat;
+    torso.parent = bag;
+
+    // Slight head bump silhouette inside black bag
+    const headBump = MeshBuilder.CreateBox('bb-h', { width: 0.42, height: 0.34, depth: 0.42 }, this.scene);
+    headBump.position.set(0, 0.06, 0.72);
+    headBump.material = bagMat;
+    headBump.parent = bag;
+
+    // Silver zipper running along center
+    const zip = MeshBuilder.CreateBox('bb-z', { width: 0.04, height: 0.02, depth: 1.86 }, this.scene);
+    zip.position.set(0, 0.16, 0);
+    zip.material = zipMat;
+    zip.parent = bag;
+
+    // Two forensic carry straps
+    for (const sz of [-0.45, 0.35]) {
+      const s = MeshBuilder.CreateBox(`bb-s-${sz}`, { width: 0.66, height: 0.32, depth: 0.08 }, this.scene);
+      s.position.set(0, 0.01, sz);
+      s.material = strapMat;
+      s.parent = bag;
+    }
+
+    return bag;
+  }
+
+  private buildEvidenceTable(parent: TransformNode, x: number, z: number, kind: 'trafico' | 'armas' | 'assalto'): void {
+    const table = new TransformNode('crime-ev-table', this.scene);
+    table.position.set(x, ROAD_Y, z);
+    table.parent = parent;
+
+    const topMat = this.mkMat('ev-top', '#334155', 0.25);
+    const legMat = this.mkMat('ev-leg', '#0f172a', 0.3);
+    const top = MeshBuilder.CreateBox('ev-t', { width: 2.2, height: 0.1, depth: 1.1 }, this.scene);
+    top.position.set(0, 0.85, 0);
+    top.material = topMat;
+    top.parent = table;
+    for (const [lx, lz] of [
+      [-0.95, -0.45],
+      [0.95, -0.45],
+      [-0.95, 0.45],
+      [0.95, 0.45],
+    ]) {
+      const l = MeshBuilder.CreateBox(`ev-l-${lx}-${lz}`, { width: 0.08, height: 0.85, depth: 0.08 }, this.scene);
+      l.position.set(lx, 0.425, lz);
+      l.material = legMat;
+      l.parent = table;
+    }
+
+    if (kind === 'trafico') {
+      const whiteBrick = this.mkMat('ev-coke', '#f8fafc', 0.1);
+      const greenBrick = this.mkMat('ev-weed', '#15803d', 0.1);
+      const tapeMat = this.mkMat('ev-tape', '#ca8a04', 0.2);
+      const cashMat = this.mkMat('ev-cash', '#22c55e', 0.1);
+      const scaleMat = this.mkMat('ev-sc', '#94a3b8', 0.5);
+      for (let i = 0; i < 4; i++) {
+        const b = MeshBuilder.CreateBox(`ev-wb-${i}`, { width: 0.34, height: 0.16, depth: 0.22 }, this.scene);
+        b.position.set(-0.7 + (i % 2) * 0.38, 0.98 + Math.floor(i / 2) * 0.17, -0.2);
+        b.material = whiteBrick;
+        b.parent = table;
+      }
+      for (let i = 0; i < 3; i++) {
+        const g = MeshBuilder.CreateBox(`ev-gb-${i}`, { width: 0.36, height: 0.18, depth: 0.24 }, this.scene);
+        g.position.set(0.05 + i * 0.25, 0.99, 0.22);
+        g.material = greenBrick;
+        g.parent = table;
+        const t = MeshBuilder.CreateBox(`ev-gt-${i}`, { width: 0.1, height: 0.19, depth: 0.25 }, this.scene);
+        t.position.set(0.05 + i * 0.25, 0.99, 0.22);
+        t.material = tapeMat;
+        t.parent = table;
+      }
+      const scale = MeshBuilder.CreateBox('ev-scale', { width: 0.34, height: 0.08, depth: 0.34 }, this.scene);
+      scale.position.set(0.76, 0.94, -0.22);
+      scale.material = scaleMat;
+      scale.parent = table;
+      const cash = MeshBuilder.CreateBox('ev-cashb', { width: 0.3, height: 0.16, depth: 0.2 }, this.scene);
+      cash.position.set(-0.65, 0.98, 0.26);
+      cash.material = cashMat;
+      cash.parent = table;
+    } else if (kind === 'armas') {
+      const gunMat = this.mkMat('ev-gun', '#18181b', 0.45);
+      const woodMat = this.mkMat('ev-wd', '#92400e', 0.18);
+      const crateMat = this.mkMat('ev-cr', '#3f6212', 0.2);
+      // 2 Rifles
+      for (const rz of [-0.28, -0.04]) {
+        const r = MeshBuilder.CreateBox(`ev-rf-${rz}`, { width: 1.05, height: 0.12, depth: 0.08 }, this.scene);
+        r.position.set(-0.35, 0.96, rz);
+        r.material = gunMat;
+        r.parent = table;
+        const m = MeshBuilder.CreateBox(`ev-rm-${rz}`, { width: 0.1, height: 0.12, depth: 0.18 }, this.scene);
+        m.position.set(-0.32, 0.94, rz + 0.1);
+        m.material = gunMat;
+        m.parent = table;
+      }
+      // Shotgun with wood stock
+      const sg = MeshBuilder.CreateBox('ev-sg', { width: 0.95, height: 0.1, depth: 0.08 }, this.scene);
+      sg.position.set(-0.4, 0.95, 0.28);
+      sg.material = woodMat;
+      sg.parent = table;
+      // 2 Pistols + ammo crate
+      for (const pz of [-0.24, 0.1]) {
+        const p = MeshBuilder.CreateBox(`ev-ps-${pz}`, { width: 0.28, height: 0.06, depth: 0.16 }, this.scene);
+        p.position.set(0.45, 0.93, pz);
+        p.material = gunMat;
+        p.parent = table;
+      }
+      const crate = MeshBuilder.CreateBox('ev-crate', { width: 0.46, height: 0.26, depth: 0.34 }, this.scene);
+      crate.position.set(0.78, 1.03, 0.0);
+      crate.material = crateMat;
+      crate.parent = table;
+    } else {
+      // Dropped robbery bag + cash stacks
+      const bag = MeshBuilder.CreateBox('ev-bag', { width: 0.65, height: 0.42, depth: 0.45 }, this.scene);
+      bag.position.set(-0.2, 1.11, 0);
+      bag.material = this.mkMat('ev-bagm', '#111827', 0.15);
+      bag.parent = table;
+      const cash = MeshBuilder.CreateBox('ev-cb', { width: 0.34, height: 0.16, depth: 0.22 }, this.scene);
+      cash.position.set(0.45, 0.98, 0.08);
+      cash.material = this.mkMat('ev-cash2', '#22c55e', 0.1);
+      cash.parent = table;
+    }
+  }
+
+  private drawFallbackSnapshot(
+    type: CrimeType,
+    streetName: string,
+    headline: string,
+    wantedClothes?: string
+  ): string | undefined {
+    if (typeof document === 'undefined') return undefined;
+    const c = document.createElement('canvas');
+    c.width = 480;
+    c.height = 270;
+    const ctx = c.getContext('2d');
+    if (!ctx) return undefined;
+
+    // Stylized in-game night street news frame
+    const sky = ctx.createLinearGradient(0, 0, 0, 150);
+    sky.addColorStop(0, '#020617');
+    sky.addColorStop(1, '#1e293b');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, 480, 150);
+    // City silhouettes
+    ctx.fillStyle = '#0f172a';
+    for (let x = 0; x < 480; x += 58) {
+      const h = 42 + ((x * 37) % 62);
+      ctx.fillRect(x, 150 - h, 50, h);
+    }
+    // Asphalt road
+    ctx.fillStyle = '#1f2937';
+    ctx.fillRect(0, 150, 480, 120);
+    // Red/blue police glow
+    const gr = ctx.createRadialGradient(130, 145, 8, 130, 145, 130);
+    gr.addColorStop(0, 'rgba(239,68,68,0.65)');
+    gr.addColorStop(1, 'rgba(239,68,68,0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 40, 320, 220);
+
+    // Police car silhouette
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(42, 138, 118, 36);
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(42, 152, 118, 10);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(88, 128, 22, 10);
+
+    if (type === 'homicidio' || type === 'tiroteio') {
+      // Blood pool + fallen victim silhouette
+      ctx.fillStyle = 'rgba(127,29,29,0.92)';
+      ctx.beginPath();
+      ctx.ellipse(275, 206, 62, 22, 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(236, 192, 68, 16);
+      ctx.fillStyle = '#7f1d1d';
+      ctx.fillRect(256, 190, 26, 18);
+      ctx.fillStyle = '#d4a373';
+      ctx.beginPath();
+      ctx.arc(312, 198, 10, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (type === 'trafico') {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(225, 160, 135, 16);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(238, 146, 30, 14);
+      ctx.fillStyle = '#16a34a';
+      ctx.fillRect(278, 146, 32, 14);
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(320, 148, 24, 12);
+    } else if (type === 'armas') {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(220, 160, 145, 16);
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(232, 150, 76, 8);
+      ctx.fillRect(318, 148, 24, 10);
+      ctx.fillStyle = '#3f6212';
+      ctx.fillRect(344, 140, 20, 20);
+    } else if (type === 'procurado') {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(190, 56, 100, 135);
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(190, 56, 100, 135);
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 20px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('PROCURADO', 240, 82);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.fillText((wantedClothes ?? 'Suspeito em fuga').slice(0, 22), 240, 168);
+    }
+
+    // Yellow police tape
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, 224, 480, 16);
+    ctx.fillStyle = '#111827';
+    for (let x = -10; x < 490; x += 26) {
+      ctx.fillRect(x, 224, 10, 16);
+    }
+
+    // Camera overlay stamp
+    ctx.fillStyle = 'rgba(220,38,38,0.9)';
+    ctx.fillRect(12, 12, 92, 24);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 12px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('● CAM 14 HD', 18, 28);
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.fillRect(12, 244, 456, 20);
+    ctx.fillStyle = '#fef08a';
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.fillText(`${streetName.toUpperCase()} — ${headline.slice(0, 40)}`, 18, 258);
+
+    return c.toDataURL('image/jpeg', 0.78);
+  }
+
+  private captureSceneSnapshot(
+    spot: CrimeSpot,
+    type: CrimeType,
+    headline: string,
+    wantedClothes?: string
+  ): void {
+    const applyFallback = () => {
+      if (!this.report || this.report.type !== type) return;
+      const fb = this.drawFallbackSnapshot(type, spot.streetName, headline, wantedClothes);
+      if (fb) {
+        this.report = { ...this.report, snapshotUrl: fb };
+        this.onReportChange?.(this.report);
+      }
+    };
+
+    // Immediate stylish preview so TV is never empty while offscreen snapshot renders
+    applyFallback();
+
+    if (type === 'procurado') return;
+    const engine = this.scene.getEngine();
+    if (!engine) return;
+    const caseId = this.caseCounter;
+    try {
+      const snapCam = new FreeCamera('crime-snap-cam', new Vector3(spot.x + 5.8, ROAD_Y + 3.2, spot.z + 5.2), this.scene);
+      snapCam.setTarget(new Vector3(spot.x, ROAD_Y + 0.65, spot.z));
+      snapCam.fov = 0.85;
+      Tools.CreateScreenshotUsingRenderTarget(
+        engine,
+        snapCam,
+        { width: 420, height: 236 },
+        (dataUrl) => {
+          snapCam.dispose();
+          if (this.disposed || !this.report || this.report.id !== caseId) return;
+          if (dataUrl && dataUrl.length > 200) {
+            this.report = { ...this.report, snapshotUrl: dataUrl };
+            this.onReportChange?.(this.report);
+          }
+        },
+        'image/jpeg',
+        0.72
+      );
+    } catch {
+      // Keep fallback snapshot safely on weak mobile GPUs
+    }
+  }
+
+  private pickCrimeType(): CrimeType {
+    const pool: CrimeType[] = ['homicidio', 'tiroteio', 'trafico', 'armas', 'assalto'];
+    let idx = Math.floor(Math.random() * pool.length);
+    if (idx === this.lastTypeIdx) idx = (idx + 1) % pool.length;
+    this.lastTypeIdx = idx;
+    return pool[idx];
+  }
+
+  public triggerWantedBroadcast(clothesDesc: string, streetName = 'Região Central'): void {
+    this.wantedBroadcastTimer = 65;
+    this.caseCounter += 1;
+    const reporterName = REPORTER_NAMES[Math.floor(Math.random() * REPORTER_NAMES.length)];
+    const timeLabel = this.getTimeLabel?.() ?? 'Agora';
+    const reporterLines = [
+      `ATENÇÃO CIDADE! A Polícia Militar procura um fugitivo visto por último em ${streetName}!`,
+      `Segundo os policiais, ele veste ${clothesDesc}. Quem souber do paradeiro deve ligar 190!`,
+      `As viaturas fizeram buscas pelas casas da região, mas o suspeito conseguiu escapar.`,
+      `Repassando ao vivo no Canal 14: indivíduo com ${clothesDesc} está sendo procurado pela PM!`,
+    ];
+    this.reporterLineIdx = 0;
+    this.reporterLineTimer = 6.5;
+    const fallbackImg = this.drawFallbackSnapshot('procurado', streetName, 'FUGITIVO PROCURADO', clothesDesc);
+    this.report = {
+      id: this.caseCounter,
+      active: true,
+      type: 'procurado',
+      phase: 'broadcast',
+      streetName,
+      victimName: 'Polícia Militar — 7º BPM',
+      reporterName,
+      headline: `PROCURADO: FUGITIVO ESCAPA DA POLÍCIA`,
+      detail: `Um suspeito conseguiu fugir de uma abordagem e despistar os policiais que procuraram em várias casas próximas. Características: ${clothesDesc}. Caso aviste, acione imediatamente o 190.`,
+      reporterLine: reporterLines[0],
+      reporterLines,
+      snapshotUrl: fallbackImg,
+      wantedClothes: clothesDesc,
+      suspectDesc: clothesDesc,
+      timeLabel,
+      x: this.lastPlayerPos.x,
+      z: this.lastPlayerPos.z,
+    };
+    this.onReportChange?.(this.report);
+    this.onToast?.('📺 Seu retrato e descrição de roupa apareceram no Canal 14 como PROCURADO!');
+  }
+
+  public triggerCrimeSceneNow(forcedType?: CrimeType): void {
     this.clearActiveScene(true);
     let idx = Math.floor(Math.random() * CRIME_SPOTS.length);
     if (idx === this.lastSpotIdx) idx = (idx + 1) % CRIME_SPOTS.length;
     this.lastSpotIdx = idx;
     const spot = CRIME_SPOTS[idx];
+    this.currentSpot = spot;
+
+    const type: CrimeType = forcedType ?? this.pickCrimeType();
     const victimName = VICTIM_NAMES[Math.floor(Math.random() * VICTIM_NAMES.length)];
+    const suspectName = SUSPECT_NAMES[Math.floor(Math.random() * SUSPECT_NAMES.length)];
     const reporterName = REPORTER_NAMES[Math.floor(Math.random() * REPORTER_NAMES.length)];
     this.caseCounter += 1;
 
     const grp = new TransformNode(`crime-scene-${this.caseCounter}`, this.scene);
     grp.parent = this.root;
     this.activeNode = grp;
+    this.muzzleNodes = [];
 
-    // 1. Realistic crimson blood pool & splatters right on asphalt!
-    const bloodTex = this.makeBloodTexture();
-    const bloodMat = new StandardMaterial('crime-blood-mat', this.scene);
-    bloodMat.diffuseTexture = bloodTex;
-    bloodMat.useAlphaFromDiffuseTexture = true;
-    bloodMat.specularColor = new Color3(0.35, 0.08, 0.08);
-    bloodMat.zOffset = -3;
-    this.activeMats.push(bloodMat);
+    const hasBody = type === 'homicidio' || type === 'tiroteio';
 
-    const bloodPlane = MeshBuilder.CreateDisc('crime-blood-pool', { radius: 2.15, tessellation: 20 }, this.scene);
-    bloodPlane.rotation.x = Math.PI / 2;
-    bloodPlane.position.set(spot.x, ROAD_Y + 0.015, spot.z);
-    bloodPlane.material = bloodMat;
-    bloodPlane.isPickable = false;
-    bloodPlane.parent = grp;
+    if (hasBody) {
+      // Blood pool & fallen victim
+      const bloodTex = this.makeBloodTexture();
+      const bloodMat = new StandardMaterial('crime-blood-mat', this.scene);
+      bloodMat.diffuseTexture = bloodTex;
+      bloodMat.useAlphaFromDiffuseTexture = true;
+      bloodMat.specularColor = new Color3(0.35, 0.08, 0.08);
+      bloodMat.zOffset = -3;
+      this.activeMats.push(bloodMat);
 
-    // 2. Dead victim lying flat on the ground covered in blood!
-    const vic = new TransformNode('crime-victim', this.scene);
-    vic.position.set(spot.x, ROAD_Y + 0.14, spot.z);
-    vic.rotation.set(Math.PI / 2, 0.55, 0);
-    vic.parent = grp;
-    const vShirt = this.mkMat('vic-sh', '#e2e8f0');
-    const vBlood = this.mkMat('vic-bl', '#7f1d1d', 0.28);
-    const vPants = this.mkMat('vic-pt', '#1e293b');
-    const vSkin = this.mkMat('vic-sk', '#d4a373');
-    const vTorso = MeshBuilder.CreateBox('vic-t', { width: 0.46, height: 0.62, depth: 0.22 }, this.scene);
-    vTorso.material = vShirt;
-    vTorso.parent = vic;
-    const vStain = MeshBuilder.CreateBox('vic-st', { width: 0.34, height: 0.38, depth: 0.24 }, this.scene);
-    vStain.position.set(0.03, 0.05, 0);
-    vStain.material = vBlood;
-    vStain.parent = vic;
-    const vHead = MeshBuilder.CreateBox('vic-h', { width: 0.36, height: 0.36, depth: 0.36 }, this.scene);
-    vHead.position.set(0.04, 0.5, 0);
-    vHead.rotation.z = 0.32;
-    vHead.material = vSkin;
-    vHead.parent = vic;
-    const vHeadBlood = MeshBuilder.CreateBox('vic-hb', { width: 0.2, height: 0.18, depth: 0.38 }, this.scene);
-    vHeadBlood.position.set(0.11, 0.52, 0);
-    vHeadBlood.material = vBlood;
-    vHeadBlood.parent = vic;
-    const vLegL = MeshBuilder.CreateBox('vic-ll', { width: 0.2, height: 0.66, depth: 0.2 }, this.scene);
-    vLegL.position.set(-0.15, -0.62, 0);
-    vLegL.rotation.z = -0.18;
-    vLegL.material = vPants;
-    vLegL.parent = vic;
-    const vLegR = MeshBuilder.CreateBox('vic-lr', { width: 0.2, height: 0.66, depth: 0.2 }, this.scene);
-    vLegR.position.set(0.15, -0.62, 0);
-    vLegR.rotation.z = 0.25;
-    vLegR.material = vPants;
-    vLegR.parent = vic;
-    const vArmL = MeshBuilder.CreateBox('vic-al', { width: 0.16, height: 0.56, depth: 0.16 }, this.scene);
-    vArmL.position.set(-0.42, 0.12, 0);
-    vArmL.rotation.z = 0.85;
-    vArmL.material = vShirt;
-    vArmL.parent = vic;
-    const vArmR = MeshBuilder.CreateBox('vic-ar', { width: 0.16, height: 0.56, depth: 0.16 }, this.scene);
-    vArmR.position.set(0.42, -0.04, 0);
-    vArmR.rotation.z = -0.65;
-    vArmR.material = vBlood;
-    vArmR.parent = vic;
+      const bloodPlane = MeshBuilder.CreateDisc('crime-blood-pool', { radius: 2.15, tessellation: 20 }, this.scene);
+      bloodPlane.rotation.x = Math.PI / 2;
+      bloodPlane.position.set(spot.x, ROAD_Y + 0.015, spot.z);
+      bloodPlane.material = bloodMat;
+      bloodPlane.isPickable = false;
+      bloodPlane.parent = grp;
 
-    // 3. Yellow-and-black police tape perimeter ("POLÍCIA • NÃO ULTRAPASSE") + 4 stanchion posts!
+      const vic = new TransformNode('crime-victim', this.scene);
+      vic.position.set(spot.x, ROAD_Y + 0.14, spot.z);
+      vic.rotation.set(Math.PI / 2, 0.55, 0);
+      vic.parent = grp;
+      this.victimNode = vic;
+
+      const vShirt = this.mkMat('vic-sh', '#e2e8f0');
+      const vBlood = this.mkMat('vic-bl', '#7f1d1d', 0.28);
+      const vPants = this.mkMat('vic-pt', '#1e293b');
+      const vSkin = this.mkMat('vic-sk', '#d4a373');
+      const vTorso = MeshBuilder.CreateBox('vic-t', { width: 0.46, height: 0.62, depth: 0.22 }, this.scene);
+      vTorso.material = vShirt;
+      vTorso.parent = vic;
+      const vStain = MeshBuilder.CreateBox('vic-st', { width: 0.34, height: 0.38, depth: 0.24 }, this.scene);
+      vStain.position.set(0.03, 0.05, 0);
+      vStain.material = vBlood;
+      vStain.parent = vic;
+      const vHead = MeshBuilder.CreateBox('vic-h', { width: 0.36, height: 0.36, depth: 0.36 }, this.scene);
+      vHead.position.set(0.04, 0.5, 0);
+      vHead.rotation.z = 0.32;
+      vHead.material = vSkin;
+      vHead.parent = vic;
+      const vHeadBlood = MeshBuilder.CreateBox('vic-hb', { width: 0.2, height: 0.18, depth: 0.38 }, this.scene);
+      vHeadBlood.position.set(0.11, 0.52, 0);
+      vHeadBlood.material = vBlood;
+      vHeadBlood.parent = vic;
+      const vLegL = MeshBuilder.CreateBox('vic-ll', { width: 0.2, height: 0.66, depth: 0.2 }, this.scene);
+      vLegL.position.set(-0.15, -0.62, 0);
+      vLegL.rotation.z = -0.18;
+      vLegL.material = vPants;
+      vLegL.parent = vic;
+      const vLegR = MeshBuilder.CreateBox('vic-lr', { width: 0.2, height: 0.66, depth: 0.2 }, this.scene);
+      vLegR.position.set(0.15, -0.62, 0);
+      vLegR.rotation.z = 0.25;
+      vLegR.material = vPants;
+      vLegR.parent = vic;
+      const vArmL = MeshBuilder.CreateBox('vic-al', { width: 0.16, height: 0.56, depth: 0.16 }, this.scene);
+      vArmL.position.set(-0.42, 0.12, 0);
+      vArmL.rotation.z = 0.85;
+      vArmL.material = vShirt;
+      vArmL.parent = vic;
+      const vArmR = MeshBuilder.CreateBox('vic-ar', { width: 0.16, height: 0.56, depth: 0.16 }, this.scene);
+      vArmR.position.set(0.42, -0.04, 0);
+      vArmR.rotation.z = -0.65;
+      vArmR.material = vBlood;
+      vArmR.parent = vic;
+
+      // Pre-create hidden black body bag (revealed when IML arrives and bags the body!)
+      const bag = this.buildBodyBag(grp, spot.x, spot.z);
+      bag.setEnabled(false);
+      this.bodyBagNode = bag;
+    } else {
+      // Evidence table + handcuffed suspect
+      const evKind: 'trafico' | 'armas' | 'assalto' =
+        type === 'trafico' || type === 'armas' ? type : 'assalto';
+      this.buildEvidenceTable(grp, spot.x, spot.z, evKind);
+      const susp = this.buildSimplePerson('crime-suspect', grp, spot.x - 1.35, spot.z + 0.9, Math.PI * 0.35, {
+        shirtHex: type === 'trafico' ? '#7c3aed' : type === 'armas' ? '#27272a' : '#dc2626',
+        pantsHex: '#1e293b',
+        skinHex: '#c68642',
+        hairHex: '#09090b',
+        handcuffed: true,
+      });
+      this.addBubble(
+        susp.root,
+        'csusp',
+        2.25,
+        type === 'trafico'
+          ? ['Isso aí não é meu, chefe!', 'Perdi tudo na blitz...']
+          : type === 'armas'
+            ? ['Comprei pra proteção...', 'Vou responder no juiz!']
+            : ['Foi só um erro, seu guarda!'],
+        '#f59e0b'
+      );
+    }
+
+    // Police yellow tape perimeter
     const tapeTex = this.makeTapeTexture();
     const tapeMat = new StandardMaterial('crime-tape-mat', this.scene);
     tapeMat.diffuseTexture = tapeTex;
@@ -615,7 +1267,6 @@ export class CrimeScene3D {
       post.position.set(cx, ROAD_Y + 0.66, cz);
       post.material = postMat;
       post.parent = grp;
-      // Double yellow caution tape ribbons
       const [nx, nz] = corners[(i + 1) % 4];
       const len = Math.hypot(nx - cx, nz - cz);
       const midX = (cx + nx) * 0.5;
@@ -631,7 +1282,6 @@ export class CrimeScene3D {
       }
     }
 
-    // Solid perimeter colliders so player & cars CANNOT cross the yellow police tape!
     const t = 0.14;
     this.tapeColliders = [
       { minX: spot.x - TAPE_HALF, maxX: spot.x + TAPE_HALF, minY: 6.0, maxY: 7.8, minZ: spot.z - TAPE_HALF - t, maxZ: spot.z - TAPE_HALF + t },
@@ -640,10 +1290,8 @@ export class CrimeScene3D {
       { minX: spot.x + TAPE_HALF - t, maxX: spot.x + TAPE_HALF + t, minY: 6.0, maxY: 7.8, minZ: spot.z - TAPE_HALF, maxZ: spot.z + TAPE_HALF },
     ];
 
-    // 4. Parked PM patrol car with flashing giroflex
     this.buildParkedCrimeCar(grp, spot.x + spot.carOffsetX, spot.z + spot.carOffsetZ, spot.carYaw);
 
-    // 5. Two Armed PM Officers guarding inside the tape
     const off1 = this.buildSimplePerson('crime-off-1', grp, spot.x - 1.9, spot.z - 2.1, Math.atan2(1.9, 2.1), {
       shirtHex: '#1e293b',
       pantsHex: '#0f172a',
@@ -651,8 +1299,16 @@ export class CrimeScene3D {
       hairHex: '#111827',
       police: true,
     });
-    this.addBubble(off1.root, 'co1', 2.25, ['Afaste-se da fita!', 'Área isolada pela PM!'], '#ef4444');
-    this.buildSimplePerson('crime-off-2', grp, spot.x + 2.1, spot.z + 1.8, Math.atan2(-2.1, -1.8), {
+    this.addBubble(
+      off1.root,
+      'co1',
+      2.25,
+      hasBody
+        ? ['Área isolada! Aguardando IML.', 'Afaste-se da fita amarela!']
+        : ['Material apreendido pela PM!', 'Suspeito detido e algemado!'],
+      '#ef4444'
+    );
+    const off2 = this.buildSimplePerson('crime-off-2', grp, spot.x + 2.1, spot.z + 1.8, Math.atan2(-2.1, -1.8), {
       shirtHex: '#1e293b',
       pantsHex: '#0f172a',
       skinHex: '#e0ac69',
@@ -660,7 +1316,21 @@ export class CrimeScene3D {
       police: true,
     });
 
-    // 6. Canal 14 Live TV Reporter + Camera Operator!
+    if (type === 'tiroteio') {
+      const mMat = this.mkMat('muzzle-mat', '#fef08a', 0.1, '#facc15');
+      mMat.disableLighting = true;
+      for (const off of [off1.root, off2.root]) {
+        const mf = MeshBuilder.CreateSphere(`mf-${off.name}`, { diameter: 0.36, segments: 6 }, this.scene);
+        mf.position.set(0.28, 1.0, 0.72);
+        mf.material = mMat;
+        mf.setEnabled(false);
+        mf.parent = off;
+        this.muzzleNodes.push(mf);
+      }
+      this.shootBurstTimer = 4.5;
+    }
+
+    // Canal 14 Reporter + Camera Operator
     const repX = spot.x + 4.8;
     const repZ = spot.z - 1.5;
     const camX = spot.x + 6.6;
@@ -672,17 +1342,6 @@ export class CrimeScene3D {
       hairHex: '#3f2718',
       reporter: true,
     });
-    this.addBubble(
-      rep.root,
-      'crep',
-      2.3,
-      [
-        'AO VIVO no Canal 14!',
-        `Homicídio em ${spot.streetName}!`,
-        'A PM isolou toda a área!',
-      ],
-      '#ef4444'
-    );
     this.buildSimplePerson('crime-cam', grp, camX, camZ, Math.atan2(repX - camX, repZ - camZ), {
       shirtHex: '#111827',
       pantsHex: '#334155',
@@ -691,117 +1350,236 @@ export class CrimeScene3D {
       cameraman: true,
     });
 
-    // 7. Crowd around the yellow tape — 3 crying with hands to face & tears!
-    const onlookers: Array<{
-      dx: number;
-      dz: number;
-      shirt: string;
-      pants: string;
-      skin: string;
-      hair: string;
-      crying: boolean;
-      lines?: string[];
-    }> = [
-      {
-        dx: -4.8,
-        dz: 0.4,
-        shirt: '#7c3aed',
-        pants: '#1f2937',
-        skin: '#e0ac69',
-        hair: '#1c1917',
-        crying: true,
-        lines: ['Meu Deus, não acredito!', 'Ele era gente tão boa...', '😭😭 Que tristeza!'],
-      },
-      {
-        dx: -4.5,
-        dz: 2.3,
-        shirt: '#db2777',
-        pants: '#1e3a8a',
-        skin: '#f1c27d',
-        hair: '#451a03',
-        crying: true,
-        lines: ['Chama a mãe dele...', 'Não para de tremer...', 'Que horror!'],
-      },
-      {
-        dx: 0.8,
-        dz: 4.9,
-        shirt: '#0284c7',
-        pants: '#1e293b',
-        skin: '#8d5524',
-        hair: '#09090b',
-        crying: true,
-        lines: ['Acabou de acontecer aqui!', 'Ninguém merece isso...'],
-      },
-      {
-        dx: -1.4,
-        dz: 5.0,
-        shirt: '#059669',
-        pants: '#334155',
-        skin: '#d4a373',
-        hair: '#292524',
-        crying: false,
-        lines: ['Olha o tanto de sangue...', 'A cidade tá perigosa!'],
-      },
-      {
-        dx: 4.5,
-        dz: 2.8,
-        shirt: '#f59e0b',
-        pants: '#1f2937',
-        skin: '#c68642',
-        hair: '#18181b',
-        crying: false,
-        lines: ['Vai passar no Canal 14!'],
-      },
-    ];
+    // Bystanders
+    const onlookers = hasBody
+      ? [
+          { dx: -4.8, dz: 0.4, shirt: '#7c3aed', pants: '#1f2937', skin: '#e0ac69', hair: '#1c1917', crying: true, lines: ['Meu Deus, não acredito!', 'Ele era gente tão boa...', '😭😭 Que tristeza!'] },
+          { dx: -4.5, dz: 2.3, shirt: '#db2777', pants: '#1e3a8a', skin: '#f1c27d', hair: '#451a03', crying: true, lines: ['Chama a família dele...', 'O IML já tá chegando!'] },
+          { dx: 0.8, dz: 4.9, shirt: '#0284c7', pants: '#1e293b', skin: '#8d5524', hair: '#09090b', crying: true, lines: ['Acabou de acontecer aqui!', 'Escutei os tiros da sala!'] },
+          { dx: -1.4, dz: 5.0, shirt: '#059669', pants: '#334155', skin: '#d4a373', hair: '#292524', crying: false, lines: ['Olha o tanto de polícia...', 'Vai passar no Canal 14!'] },
+        ]
+      : [
+          { dx: -4.6, dz: 1.0, shirt: '#059669', pants: '#334155', skin: '#d4a373', hair: '#292524', crying: false, lines: ['A PM apreendeu tudo!', 'Que operação grande!'] },
+          { dx: -1.0, dz: 4.9, shirt: '#f59e0b', pants: '#1f2937', skin: '#c68642', hair: '#18181b', crying: false, lines: ['Olha a mesa cheia de prova!', 'Filmando pro Canal 14!'] },
+          { dx: 4.5, dz: 2.8, shirt: '#0284c7', pants: '#1e293b', skin: '#e0ac69', hair: '#1c1917', crying: false, lines: ['Tão levando ele pra delegacia!'] },
+        ];
     onlookers.forEach((ol, i) => {
-      const p = this.buildSimplePerson(
-        `crime-crowd-${i}`,
-        grp,
-        spot.x + ol.dx,
-        spot.z + ol.dz,
-        Math.atan2(-ol.dx, -ol.dz),
-        {
-          shirtHex: ol.shirt,
-          pantsHex: ol.pants,
-          skinHex: ol.skin,
-          hairHex: ol.hair,
-          crying: ol.crying,
-        }
-      );
-      if (ol.lines) {
-        this.addBubble(p.root, `ccr-${i}`, 2.2, ol.lines, ol.crying ? '#38bdf8' : '#facc15');
-      }
+      const p = this.buildSimplePerson(`crime-crowd-${i}`, grp, spot.x + ol.dx, spot.z + ol.dz, Math.atan2(-ol.dx, -ol.dz), {
+        shirtHex: ol.shirt,
+        pantsHex: ol.pants,
+        skinHex: ol.skin,
+        hairHex: ol.hair,
+        crying: ol.crying,
+      });
+      if (ol.lines) this.addBubble(p.root, `ccr-${i}`, 2.2, ol.lines, ol.crying ? '#38bdf8' : '#facc15');
     });
 
+    // Metadata & dynamic reporter speech lines for each crime type
+    const metaByType: Record<
+      Exclude<CrimeType, 'procurado'>,
+      {
+        headline: string;
+        detail: string;
+        seizedItems?: string[];
+        suspectDesc?: string;
+        toast: string;
+        reporterLines: string[];
+        shots: number;
+      }
+    > = {
+      homicidio: {
+        headline: `HOMICÍDIO NA ${spot.streetName.toUpperCase()}`,
+        detail: `A vítima ${victimName} foi encontrada caída sem vida com marcas de sangue no asfalto. A Polícia Militar isolou o perímetro e aguarda o IML para remover o corpo em bolsa preta.`,
+        toast: `💥 Homicídio na ${spot.streetName}! Veja na rua ou no Canal 14 da TV.`,
+        reporterLines: [
+          `Voltamos AO VIVO da ${spot.streetName}, onde ${victimName} foi assassinado a tiros.`,
+          `Moradores choram desesperados atrás da fita amarela da Polícia Militar.`,
+          `A perícia já foi acionada e a van do IML está a caminho para recolher o corpo.`,
+        ],
+        shots: 3,
+      },
+      tiroteio: {
+        headline: `TROCA DE TIROS NA ${spot.streetName.toUpperCase()}`,
+        detail: `Intensa troca de tiros assustou moradores na ${spot.streetName}. ${victimName} morreu no confronto. A PM isolou a via e o IML foi chamado para recolhimento do corpo.`,
+        toast: `🔫 Troca de tiros na ${spot.streetName}! Ouça os disparos ou ligue o Canal 14.`,
+        reporterLines: [
+          `URGENTE! Rajadas de tiros ecoaram agora pouco pela ${spot.streetName}!`,
+          `Moradores se esconderam dentro de casa durante o confronto armado.`,
+          `Uma pessoa não resistiu e o IML fará a remoção do corpo na bolsa preta.`,
+        ],
+        shots: 5,
+      },
+      trafico: {
+        headline: `GRANDE APREENSÃO DE DROGAS NA ${spot.streetName.toUpperCase()}`,
+        detail: `Operação da PM desarticulou ponto de tráfico na ${spot.streetName}. Tijolos de cocaína, tabletes de maconha, balança e dinheiro foram apreendidos; ${suspectName} foi algemado.`,
+        seizedItems: ['4 Tijolos de Cocaína', '3 Tabletes de Maconha', 'Balança de Precisão', 'Dinheiro do Tráfico'],
+        suspectDesc: suspectName,
+        toast: `🚔 Mega apreensão de drogas na ${spot.streetName}! Cobertura ao vivo no Canal 14.`,
+        reporterLines: [
+          `Plantão direto da ${spot.streetName}! A PM acaba de estourar um ponto de tráfico!`,
+          `Veja na mesa a quantidade de tijolos de cocaína, maconha e dinheiro apreendidos.`,
+          `O suspeito ${suspectName} já está algemado e vai direto para a Delegacia do 7º BPM.`,
+        ],
+        shots: 0,
+      },
+      armas: {
+        headline: `ARSENAL ILEGAL APREENDIDO NA ${spot.streetName.toUpperCase()}`,
+        detail: `Policiais militares apreenderam fuzis, espingarda calibre 12, pistolas e caixa de munições na ${spot.streetName}. ${suspectName} foi preso em flagrante.`,
+        seizedItems: ['2 Fuzis AR-15', '1 Espingarda 12', '2 Pistolas 9mm', 'Caixa de Munições'],
+        suspectDesc: suspectName,
+        toast: `🚔 Armas pesadas apreendidas na ${spot.streetName}! Veja no Canal 14.`,
+        reporterLines: [
+          `IMPRESSIONANTE! A Polícia Militar tirou das ruas um verdadeiro arsenal na ${spot.streetName}!`,
+          `São fuzis, pistolas e munição de uso restrito exibidos aqui atrás da fita amarela.`,
+          `O suspeito ${suspectName} recebeu voz de prisão e será apresentado na Delegacia.`,
+        ],
+        shots: 0,
+      },
+      assalto: {
+        headline: `ASSALTO FRUSTRADO NA ${spot.streetName.toUpperCase()}`,
+        detail: `Após denúncia rápida, a PM interceptou ${suspectName} tentando fugir com dinheiro e malote na ${spot.streetName}. O suspeito está algemado.`,
+        seizedItems: ['Malote Roubado', 'Maços de Dinheiro'],
+        suspectDesc: suspectName,
+        toast: `🚨 Assalto frustrado na ${spot.streetName}! Polícia prendeu o suspeito.`,
+        reporterLines: [
+          `Ao vivo da ${spot.streetName}: a PM agiu rápido e impediu um assalto agora mesmo.`,
+          `O suspeito foi contido antes de escapar e todo o dinheiro foi recuperado.`,
+          `Acompanhe tudo em tempo real aqui no Plantão Canal 14.`,
+        ],
+        shots: 0,
+      },
+    };
+
+    const info = metaByType[type as Exclude<CrimeType, 'procurado'>];
+    this.addBubble(
+      rep.root,
+      'crep',
+      2.3,
+      [`AO VIVO no Canal 14!`, info.headline.slice(0, 28), 'Acompanhe os detalhes!'],
+      '#ef4444'
+    );
+
     const timeLabel = this.getTimeLabel?.() ?? 'Agora';
-    this.activeTimeLeft = 165; // Stays on the street ~2m45s
+    this.activeTimeLeft = hasBody ? 48 : 85; // For deaths, IML arrives after 48s instead of body vanishing!
+    this.reporterLineIdx = 0;
+    this.reporterLineTimer = 6.5;
+
     this.report = {
       id: this.caseCounter,
       active: true,
+      type,
+      phase: 'active',
       streetName: spot.streetName,
-      victimName,
+      victimName: hasBody ? victimName : suspectName,
       reporterName,
-      headline: `HOMICÍDIO NA ${spot.streetName.toUpperCase()}`,
-      detail: `A vítima, identificada como ${victimName}, foi encontrada caída sem vida com marcas de sangue no asfalto. A Polícia Militar isolou o local com fita amarela enquanto moradores choram ao redor. Equipe do Canal 14 ao vivo.`,
+      headline: info.headline,
+      detail: info.detail,
+      reporterLine: info.reporterLines[0],
+      reporterLines: info.reporterLines,
+      seizedItems: info.seizedItems,
+      suspectDesc: info.suspectDesc,
       timeLabel,
       x: spot.x,
       z: spot.z,
     };
-    const distToPlayer = Math.hypot(this.lastPlayerPos.x - spot.x, this.lastPlayerPos.z - spot.z);
-    soundManager.playGunshots(distToPlayer, 2 + Math.floor(Math.random() * 3));
+
+    if (info.shots > 0) {
+      const distToPlayer = Math.hypot(this.lastPlayerPos.x - spot.x, this.lastPlayerPos.z - spot.z);
+      soundManager.playGunshots(distToPlayer, info.shots);
+    }
+
     this.onReportChange?.(this.report);
-    this.onToast?.(`💥 Tiros ouvidos na ${spot.streetName}! Veja na rua ou no Canal 14 da TV.`);
+    this.captureSceneSnapshot(spot, type, info.headline);
+    this.onToast?.(info.toast);
+  }
+
+  private startImlArrival(): void {
+    if (!this.activeNode || !this.currentSpot || !this.report) return;
+    const spot = this.currentSpot;
+    this.imlPos = { x: spot.imlApproachX, z: spot.imlApproachZ, yaw: spot.imlYaw };
+    this.imlVanNode = this.buildImlVan(this.activeNode, this.imlPos.x, this.imlPos.z, this.imlPos.yaw);
+    const lines = [
+      `ATENÇÃO: A van branca do IML acaba de chegar à ${spot.streetName}!`,
+      `Peritos da Polícia Científica descem para colocar o corpo na bolsa preta.`,
+      `A equipe fará a remoção completa sem deixar vestígios na via.`,
+    ];
+    this.report = {
+      ...this.report,
+      phase: 'iml_arriving',
+      reporterLines: lines,
+      reporterLine: lines[0],
+    };
+    this.reporterLineIdx = 0;
+    this.reporterLineTimer = 5.5;
+    this.onReportChange?.(this.report);
+    this.onToast?.(`🚐 O IML chegou à ${spot.streetName} para recolher o corpo.`);
+  }
+
+  private spawnImlTechs(): void {
+    if (!this.activeNode || !this.imlVanNode) return;
+    const rearX = this.imlPos.x - Math.sin(this.imlPos.yaw) * 3.1;
+    const rearZ = this.imlPos.z - Math.cos(this.imlPos.yaw) * 3.1;
+    const sideX = Math.cos(this.imlPos.yaw) * 0.7;
+    const sideZ = -Math.sin(this.imlPos.yaw) * 0.7;
+    const ta = this.buildSimplePerson('iml-tech-a', this.activeNode, rearX - sideX, rearZ - sideZ, this.imlPos.yaw, {
+      shirtHex: '#f8fafc',
+      pantsHex: '#1e3a8a',
+      skinHex: '#e0ac69',
+      hairHex: '#111827',
+      imlTech: true,
+    });
+    const tb = this.buildSimplePerson('iml-tech-b', this.activeNode, rearX + sideX, rearZ + sideZ, this.imlPos.yaw, {
+      shirtHex: '#f8fafc',
+      pantsHex: '#1e3a8a',
+      skinHex: '#c68642',
+      hairHex: '#27272a',
+      imlTech: true,
+    });
+    this.addBubble(ta.root, 'iml-ba', 2.25, ['IML! Traz a bolsa preta.', 'Colocando o corpo no rabecão.'], '#38bdf8');
+    this.imlTechA = { ...ta, x: rearX - sideX, z: rearZ - sideZ, yaw: this.imlPos.yaw, walkPhase: 0 };
+    this.imlTechB = { ...tb, x: rearX + sideX, z: rearZ + sideZ, yaw: this.imlPos.yaw, walkPhase: 0 };
+  }
+
+  private moveTech(t: TechRef, tx: number, tz: number, speed: number, dt: number): boolean {
+    const dx = tx - t.x;
+    const dz = tz - t.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.35) {
+      t.legL.rotation.x *= 0.8;
+      t.legR.rotation.x *= 0.8;
+      return true;
+    }
+    t.yaw = Math.atan2(dx, dz);
+    const step = Math.min(d, speed * dt);
+    t.x += (dx / d) * step;
+    t.z += (dz / d) * step;
+    t.walkPhase += dt * 7.5;
+    const sw = Math.sin(t.walkPhase) * 0.45;
+    t.legL.rotation.x = sw;
+    t.legR.rotation.x = -sw;
+    t.root.position.set(t.x, ROAD_Y, t.z);
+    t.root.rotation.y = t.yaw;
+    return false;
   }
 
   private clearActiveScene(silent = false): void {
     this.bubbles = [];
     this.cryingRefs = [];
     this.tapeColliders = [];
+    this.muzzleNodes = [];
+    this.imlVanWheels = [];
     this.beaconLMat = null;
     this.beaconRMat = null;
+    this.imlBeaconMat = null;
     this.groundGlowMat = null;
     this.recLightMat = null;
     this.reporterArmR = null;
+    this.victimNode = null;
+    this.bodyBagNode = null;
+    this.imlVanNode = null;
+    this.imlTechA = null;
+    this.imlTechB = null;
+    this.currentSpot = null;
     if (this.activeNode) {
       this.activeNode.dispose(false, true);
       this.activeNode = null;
@@ -821,6 +1599,23 @@ export class CrimeScene3D {
     this.lastPlayerPos.copyFrom(playerPos);
     this.animTime += dt;
 
+    // Wanted fugitive broadcast ticker (no physical 3D scene)
+    if (this.report?.type === 'procurado' && this.report.active && !this.activeNode) {
+      this.wantedBroadcastTimer -= dt;
+      this.reporterLineTimer -= dt;
+      if (this.reporterLineTimer <= 0 && this.report.reporterLines.length > 1) {
+        this.reporterLineTimer = 6.5;
+        this.reporterLineIdx = (this.reporterLineIdx + 1) % this.report.reporterLines.length;
+        this.report = { ...this.report, reporterLine: this.report.reporterLines[this.reporterLineIdx] };
+        this.onReportChange?.(this.report);
+      }
+      if (this.wantedBroadcastTimer <= 0) {
+        this.report = { ...this.report, active: false };
+        this.onReportChange?.(this.report);
+      }
+      return;
+    }
+
     if (!this.activeNode) {
       this.nextSpawnTimer -= dt;
       if (this.nextSpawnTimer <= 0) {
@@ -829,18 +1624,141 @@ export class CrimeScene3D {
       return;
     }
 
-    this.activeTimeLeft -= dt;
-    if (this.activeTimeLeft <= 0) {
-      this.clearActiveScene(false);
-      this.nextSpawnTimer = 95 + Math.random() * 55;
-      return;
+    // Rotate Canal 14 reporter live speech line
+    if (this.report?.active && this.report.reporterLines.length > 1) {
+      this.reporterLineTimer -= dt;
+      if (this.reporterLineTimer <= 0) {
+        this.reporterLineTimer = 6.2;
+        this.reporterLineIdx = (this.reporterLineIdx + 1) % this.report.reporterLines.length;
+        this.report = { ...this.report, reporterLine: this.report.reporterLines[this.reporterLineIdx] };
+        this.onReportChange?.(this.report);
+      }
     }
 
-    // Flash parked crime car giroflex + blinking camera REC light!
+    // Shootout muzzle flashes + periodic bursts
+    if (this.muzzleNodes.length > 0 && this.report?.type === 'tiroteio' && this.report.phase === 'active') {
+      this.shootBurstTimer -= dt;
+      const flashing = this.shootBurstTimer > 0 && this.shootBurstTimer < 0.14;
+      for (const mf of this.muzzleNodes) mf.setEnabled(flashing);
+      if (this.shootBurstTimer <= 0) {
+        this.shootBurstTimer = 9 + Math.random() * 6;
+        if (this.currentSpot) {
+          const d = Math.hypot(playerPos.x - this.currentSpot.x, playerPos.z - this.currentSpot.z);
+          if (d < 85) soundManager.playGunshots(d, 2);
+        }
+      }
+    }
+
+    // Phase state machine: seizures end after timer; deaths trigger full IML body-bag removal!
+    const hasBody = this.report?.type === 'homicidio' || this.report?.type === 'tiroteio';
+    if (this.report?.phase === 'active') {
+      this.activeTimeLeft -= dt;
+      if (this.activeTimeLeft <= 0) {
+        if (hasBody && this.victimNode && this.bodyBagNode) {
+          this.startImlArrival();
+        } else {
+          this.clearActiveScene(false);
+          this.nextSpawnTimer = 70 + Math.random() * 45;
+          return;
+        }
+      }
+    } else if (this.report?.phase === 'iml_arriving' && this.currentSpot && this.imlVanNode) {
+      const spot = this.currentSpot;
+      const dx = spot.imlStopX - this.imlPos.x;
+      const dz = spot.imlStopZ - this.imlPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.45) {
+        const speed = 5.4;
+        const step = Math.min(dist, speed * dt);
+        this.imlPos.x += (dx / dist) * step;
+        this.imlPos.z += (dz / dist) * step;
+        this.imlPos.yaw = Math.atan2(dx, dz);
+        this.imlVanNode.position.set(this.imlPos.x, ROAD_Y, this.imlPos.z);
+        this.imlVanNode.rotation.y = this.imlPos.yaw;
+        for (const w of this.imlVanWheels) w.rotation.x += speed * dt * 2.5;
+      } else {
+        this.spawnImlTechs();
+        this.imlPhaseTimer = 0;
+        this.report = { ...this.report, phase: 'iml_bagging' };
+        this.onReportChange?.(this.report);
+      }
+    } else if (this.report?.phase === 'iml_bagging' && this.currentSpot && this.imlTechA && this.imlTechB) {
+      const spot = this.currentSpot;
+      this.imlPhaseTimer += dt;
+      if (this.imlPhaseTimer < 4.5) {
+        // Walk from rear of IML van to body
+        this.moveTech(this.imlTechA, spot.x - 0.8, spot.z, 2.1, dt);
+        this.moveTech(this.imlTechB, spot.x + 0.8, spot.z, 2.1, dt);
+      } else if (this.imlPhaseTimer < 9.0) {
+        // Place exposed body inside black zippered body bag!
+        if (this.victimNode?.isEnabled()) {
+          this.victimNode.setEnabled(false);
+          if (this.bodyBagNode) this.bodyBagNode.setEnabled(true);
+        }
+        this.imlTechA.armL.rotation.x = -1.0;
+        this.imlTechA.armR.rotation.x = -1.0;
+        this.imlTechB.armL.rotation.x = -1.0;
+        this.imlTechB.armR.rotation.x = -1.0;
+      } else if (this.imlPhaseTimer < 15.0) {
+        // Carry black body bag back to rear doors of IML van!
+        const rearX = this.imlPos.x - Math.sin(this.imlPos.yaw) * 3.0;
+        const rearZ = this.imlPos.z - Math.cos(this.imlPos.yaw) * 3.0;
+        const okA = this.moveTech(this.imlTechA, rearX - 0.55, rearZ, 1.85, dt);
+        const okB = this.moveTech(this.imlTechB, rearX + 0.55, rearZ, 1.85, dt);
+        if (this.bodyBagNode) {
+          this.bodyBagNode.position.set(
+            (this.imlTechA.x + this.imlTechB.x) * 0.5,
+            ROAD_Y + 0.82,
+            (this.imlTechA.z + this.imlTechB.z) * 0.5
+          );
+          this.bodyBagNode.rotation.y = this.imlPos.yaw;
+        }
+        if (okA && okB) {
+          this.imlPhaseTimer = 15.0;
+        }
+      } else {
+        // Load black bag inside van, hide techs, drive away cleanly!
+        if (this.bodyBagNode) this.bodyBagNode.setEnabled(false);
+        this.imlTechA.root.setEnabled(false);
+        this.imlTechB.root.setEnabled(false);
+        this.imlPhaseTimer = 0;
+        const lines = [
+          `Corpo recolhido na bolsa preta e colocado na viatura do IML.`,
+          `A van do IML deixa a ${spot.streetName} rumo ao instituto médico.`,
+        ];
+        this.report = { ...this.report, phase: 'iml_leaving', reporterLines: lines, reporterLine: lines[0] };
+        this.onReportChange?.(this.report);
+      }
+    } else if (this.report?.phase === 'iml_leaving' && this.currentSpot && this.imlVanNode) {
+      const spot = this.currentSpot;
+      this.imlPhaseTimer += dt;
+      const dx = spot.imlApproachX - this.imlPos.x;
+      const dz = spot.imlApproachZ - this.imlPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.8 && this.imlPhaseTimer < 8.5) {
+        const speed = 6.2;
+        const step = Math.min(dist, speed * dt);
+        this.imlPos.x += (dx / dist) * step;
+        this.imlPos.z += (dz / dist) * step;
+        this.imlPos.yaw = Math.atan2(dx, dz);
+        this.imlVanNode.position.set(this.imlPos.x, ROAD_Y, this.imlPos.z);
+        this.imlVanNode.rotation.y = this.imlPos.yaw;
+        for (const w of this.imlVanWheels) w.rotation.x += speed * dt * 2.8;
+      } else {
+        this.clearActiveScene(false);
+        this.nextSpawnTimer = 65 + Math.random() * 45;
+        return;
+      }
+    }
+
+    // Flash parked crime car giroflex + IML blue beacon + camera REC LED
     const fast = Math.sin(this.animTime * 15) > 0;
     if (this.beaconLMat && this.beaconRMat) {
       this.beaconLMat.emissiveColor = fast ? new Color3(1, 0.06, 0.06) : new Color3(0.2, 0.02, 0.02);
       this.beaconRMat.emissiveColor = fast ? new Color3(0.2, 0.02, 0.02) : new Color3(1, 0.06, 0.06);
+    }
+    if (this.imlBeaconMat) {
+      this.imlBeaconMat.emissiveColor = fast ? new Color3(0.05, 0.6, 1.0) : new Color3(0.02, 0.12, 0.35);
     }
     if (this.groundGlowMat) {
       this.groundGlowMat.alpha = fast ? 0.65 : 0.42;
@@ -852,7 +1770,7 @@ export class CrimeScene3D {
       this.reporterArmR.rotation.x = -1.15 + Math.sin(this.animTime * 3.8) * 0.08;
     }
 
-    // Animate crying onlookers (sobbing shake + falling tear droplets)
+    // Animate crying onlookers
     for (const c of this.cryingRefs) {
       const s = Math.sin(this.animTime * 7.5 + c.phase);
       c.head.rotation.x = 0.26 + s * 0.08;
@@ -863,7 +1781,7 @@ export class CrimeScene3D {
       c.tearR.position.y = 0.16 - ((drop + 0.06) % 0.12);
     }
 
-    // Show speech bubbles only when player is nearby (clean & zero-clutter!)
+    // Speech bubbles visible when nearby
     const sx = this.report?.x ?? 0;
     const sz = this.report?.z ?? 0;
     const near = Math.hypot(playerPos.x - sx, playerPos.z - sz) < 22;

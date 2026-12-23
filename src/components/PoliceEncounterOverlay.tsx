@@ -98,6 +98,22 @@ export const PoliceEncounterOverlay: React.FC<PoliceEncounterOverlayProps> = ({
     );
   }
 
+  if (encounter.phase === 'searching') {
+    return (
+      <div className="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2 z-40 px-3 w-full max-w-md">
+        <div className="rounded-xl border border-amber-400/60 bg-slate-950/90 backdrop-blur-md px-4 py-2.5 shadow-2xl flex items-center gap-3">
+          <Siren className="w-5 h-5 text-amber-400 animate-pulse shrink-0" />
+          <div className="min-w-0">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+              Polícia Procurando ({encounter.escapeTimerLeft ?? 0}s)
+            </div>
+            <div className="text-xs text-slate-100 truncate">{encounter.message}</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (encounter.phase === 'chasing') {
     const dist = encounter.escapeDistance ?? 0;
     const losing = encounter.escapeTimerLeft !== undefined;
@@ -165,7 +181,7 @@ export const PoliceEncounterOverlay: React.FC<PoliceEncounterOverlayProps> = ({
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-              Xadrez • Delegacia (Pena: 1 dia exato)
+              Xadrez • Delegacia {encounter.escapePenaltyDays ? `(+${encounter.escapePenaltyDays}d fuga)` : '(Pena: 1 dia)'}
             </div>
             <div className="text-sm font-bold text-white mt-0.5">
               Faltam {remH}h {String(remM).padStart(2, '0')}m no jogo
@@ -173,7 +189,7 @@ export const PoliceEncounterOverlay: React.FC<PoliceEncounterOverlayProps> = ({
           </div>
           <div className="flex items-center gap-1 rounded-lg bg-amber-500/15 border border-amber-400/30 px-2 py-1 text-[10px] font-medium text-amber-200 shrink-0">
             <Users className="w-3 h-3" />
-            Marcos e Biel
+            {encounter.cellmates?.length ?? 6} detentos
           </div>
         </div>
 
@@ -190,7 +206,7 @@ export const PoliceEncounterOverlay: React.FC<PoliceEncounterOverlayProps> = ({
         </div>
 
         <div className="text-[11px] text-slate-300 mt-2">
-          Você divide a cela com Marcos e Biel. Chegue perto para conversar.
+          3 celas com {encounter.cellmates?.join(', ') || 'Marcos, Biel, Rato, Thiago, Gordo e Nego'}. Não quebre a grade!
         </div>
 
         <button

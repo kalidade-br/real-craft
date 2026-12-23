@@ -1493,25 +1493,25 @@ export class CityInteriors3D {
     m: ReturnType<CityInteriors3D['createSharedMaterials']>,
     baseY: number
   ): void {
-    // 0. Spotless porcelain tile floor inside Delegacia + textured concrete floor inside holding cell (xadrez)!
+    // 0. Spotless porcelain tile floor inside expanded Delegacia + textured concrete floor across 3 holding cells!
     const floorTop = baseY + 0.084;
     this.floorOverlay(
       'dp-floor',
       6.15,
-      14.85,
-      -11.85,
-      5.85,
+      17.85,
+      -12.85,
+      11.85,
       floorTop,
-      this.makeTileFloorMat('dp', '#f8fafc', '#e2e8f0', '#cbd5e1', 8, 5, 8)
+      this.makeTileFloorMat('dp', '#f8fafc', '#e2e8f0', '#cbd5e1', 10, 6, 12)
     );
     this.floorOverlay(
       'dp-cell-floor',
-      11.2,
-      14.85,
-      -11.85,
-      -6.15,
+      13.15,
+      17.85,
+      -12.85,
+      11.85,
       floorTop + 0.012,
-      this.makeTileFloorMat('dp-cell', '#64748b', '#475569', '#334155', 4, 3, 3)
+      this.makeTileFloorMat('dp-cell', '#64748b', '#475569', '#334155', 4, 3, 10)
     );
     // Subtle dark rubber entrance welcome mat flush at doorway
     this.box('dp-mat', 1.4, 0.025, 3.6, 6.95, floorTop + 0.04, -2.5, m.darkMetal);
@@ -1527,9 +1527,9 @@ export class CityInteriors3D {
       '#fef08a',
       0.34
     );
-    this.box('dp-sign-frame', 0.25, 1.85, 8.8, 5.78, baseY + 6.35, -2.5, m.black);
-    const signW = MeshBuilder.CreatePlane('dp-sign-w', { width: 8.5, height: 1.65 }, this.scene);
-    signW.position.set(5.63, baseY + 6.35, -2.5);
+    this.box('dp-sign-frame', 0.25, 1.85, 10.6, 5.78, baseY + 6.35, -1.5, m.black);
+    const signW = MeshBuilder.CreatePlane('dp-sign-w', { width: 10.3, height: 1.65 }, this.scene);
+    signW.position.set(5.63, baseY + 6.35, -1.5);
     signW.rotation.y = Math.PI / 2;
     signW.material = mainSignMat;
     signW.isPickable = false;
@@ -1541,13 +1541,13 @@ export class CityInteriors3D {
       '#111827',
       '#dc2626',
       'DELEGACIA • 190',
-      '7º BPM • NOVA SERRA',
+      '7º BPM • 3 CELAS • NOVA SERRA',
       '#ffffff',
       '#f87171',
       0.3
     );
-    const signS = MeshBuilder.CreatePlane('dp-sign-s', { width: 5.4, height: 1.25 }, this.scene);
-    signS.position.set(10.5, baseY + 6.2, 7.14);
+    const signS = MeshBuilder.CreatePlane('dp-sign-s', { width: 6.4, height: 1.25 }, this.scene);
+    signS.position.set(12.0, baseY + 6.2, 13.14);
     signS.rotation.y = Math.PI;
     signS.material = sideSignMat;
     signS.isPickable = false;
@@ -1582,23 +1582,49 @@ export class CityInteriors3D {
     }
     this.box('dp-bay-end', 0.14, 0.025, 4.14, 5.1, baseY + 0.085, 8.6, yellowMat);
 
-    // 5. Walk-in Reception Desk (Balcão de Atendimento)
-    this.box('dp-desk-base', 1.1, 1.05, 4.6, 10.0, floorTop + 0.555, -2.2, m.darkMetal);
-    this.box('dp-desk-top', 1.32, 0.12, 4.8, 10.0, floorTop + 1.11, -2.2, m.white);
-    this.box('dp-desk-stripe', 0.08, 0.22, 4.62, 9.44, floorTop + 0.75, -2.2, mainSignMat);
+    // 5. Walk-in Reception & Booking Desk (Balcão de Ocorrências)
+    this.box('dp-desk-base', 1.1, 1.05, 5.4, 10.2, floorTop + 0.555, -2.2, m.darkMetal);
+    this.box('dp-desk-top', 1.32, 0.12, 5.6, 10.2, floorTop + 1.11, -2.2, m.white);
+    this.box('dp-desk-stripe', 0.08, 0.22, 5.42, 9.64, floorTop + 0.75, -2.2, mainSignMat);
 
     // Dual police computer monitors on reception desk
     const screenMat = new StandardMaterial('dp-pc-scr', this.scene);
     screenMat.diffuseColor = Color3.FromHexString('#0ea5e9');
     screenMat.emissiveColor = new Color3(0.12, 0.45, 0.75);
-    for (const sz of [-3.1, -1.3]) {
-      this.box(`dp-mon-st-${sz}`, 0.18, 0.22, 0.18, 10.05, floorTop + 1.27, sz, m.black);
-      this.box(`dp-mon-sc-${sz}`, 0.08, 0.48, 0.72, 10.02, floorTop + 1.51, sz, m.black);
-      this.box(`dp-mon-gl-${sz}`, 0.03, 0.38, 0.62, 10.06, floorTop + 1.51, sz, screenMat);
-      this.box(`dp-kb-${sz}`, 0.24, 0.04, 0.44, 10.35, floorTop + 1.19, sz, m.darkMetal);
+    for (const sz of [-3.5, -0.9]) {
+      this.box(`dp-mon-st-${sz}`, 0.18, 0.22, 0.18, 10.25, floorTop + 1.27, sz, m.black);
+      this.box(`dp-mon-sc-${sz}`, 0.08, 0.48, 0.72, 10.22, floorTop + 1.51, sz, m.black);
+      this.box(`dp-mon-gl-${sz}`, 0.03, 0.38, 0.62, 10.26, floorTop + 1.51, sz, screenMat);
+      this.box(`dp-kb-${sz}`, 0.24, 0.04, 0.44, 10.55, floorTop + 1.19, sz, m.darkMetal);
     }
 
-    // Reception crest board on back wall
+    // Interrogation / Evidence table in South wing
+    this.box('dp-int-top', 1.4, 0.12, 2.4, 10.2, floorTop + 0.78, 7.6, m.darkWood);
+    this.box('dp-int-leg1', 0.14, 0.74, 0.14, 9.7, floorTop + 0.38, 6.7, m.darkMetal);
+    this.box('dp-int-leg2', 0.14, 0.74, 0.14, 10.7, floorTop + 0.38, 6.7, m.darkMetal);
+    this.box('dp-int-leg3', 0.14, 0.74, 0.14, 9.7, floorTop + 0.38, 8.5, m.darkMetal);
+    this.box('dp-int-leg4', 0.14, 0.74, 0.14, 10.7, floorTop + 0.38, 8.5, m.darkMetal);
+    // Evidence lockers on North-West interior wall
+    this.box('dp-locker', 0.65, 2.1, 3.2, 7.15, floorTop + 1.06, -9.2, m.darkMetal);
+    // Armory / Seized items display rack
+    this.box('dp-armory-cab', 0.7, 1.9, 2.8, 10.4, floorTop + 0.96, -11.4, m.black);
+
+    // Cell signage plaques above the 3 holding cells
+    for (const [cz, label] of [
+      [-9.2, 'CELA 1'],
+      [-1.5, 'CELA 2'],
+      [7.4, 'CELA 3'],
+    ] as const) {
+      const cSign = this.makeSignMat(`dp-c-${label}`, '#111827', '#f59e0b', label, 'XADREZ • 7º BPM', '#fde047', '#ffffff', 0.22);
+      const cp = MeshBuilder.CreatePlane(`dp-cp-${label}`, { width: 2.2, height: 0.65 }, this.scene);
+      cp.position.set(12.88, floorTop + 3.85, cz);
+      cp.rotation.y = Math.PI / 2;
+      cp.material = cSign;
+      cp.isPickable = false;
+      cp.parent = this.root;
+    }
+
+    // Reception crest board on back wall above the cells
     const crestMat = this.makeSignMat(
       'dp-crest-back',
       '#111827',
@@ -1609,17 +1635,26 @@ export class CityInteriors3D {
       '#facc15',
       0.22
     );
-    const crestPlane = MeshBuilder.CreatePlane('dp-crest-p', { width: 4.4, height: 1.5 }, this.scene);
-    crestPlane.position.set(14.92, floorTop + 2.6, -2.2);
+    const crestPlane = MeshBuilder.CreatePlane('dp-crest-p', { width: 4.8, height: 1.5 }, this.scene);
+    crestPlane.position.set(17.9, floorTop + 2.8, -1.5);
     crestPlane.rotation.y = Math.PI / 2;
     crestPlane.material = crestMat;
     crestPlane.isPickable = false;
     crestPlane.parent = this.root;
 
-    // 6. Waiting benches inside lobby + bench inside holding cell (xadrez)
-    this.box('dp-bench-lobby', 0.62, 0.48, 3.2, 8.2, floorTop + 0.27, 3.4, m.darkWood);
-    this.box('dp-bench-back', 0.12, 0.45, 3.2, 7.95, floorTop + 0.69, 3.4, m.darkMetal);
-    this.box('dp-cell-bench', 0.68, 0.45, 2.4, 13.9, floorTop + 0.265, -9.2, m.darkMetal);
+    // 6. Waiting benches inside lobby + bunks/benches inside ALL 3 holding cells!
+    this.box('dp-bench-lobby', 0.62, 0.48, 3.6, 8.0, floorTop + 0.27, 4.0, m.darkWood);
+    this.box('dp-bench-back', 0.12, 0.45, 3.6, 7.75, floorTop + 0.69, 4.0, m.darkMetal);
+    for (const [idx, cz] of [
+      [1, -9.2],
+      [2, -1.5],
+      [3, 7.4],
+    ] as const) {
+      this.box(`dp-cell-bench-${idx}`, 0.72, 0.45, 3.4, 16.9, floorTop + 0.265, cz, m.darkMetal);
+      this.box(`dp-cell-bed-${idx}`, 0.68, 0.1, 3.2, 16.9, floorTop + 0.54, cz, m.white);
+      // Small metal sink/toilet block inside each cell corner
+      this.box(`dp-cell-sink-${idx}`, 0.5, 0.72, 0.5, 14.3, floorTop + 0.37, cz + 2.0, m.white);
+    }
 
     // 7. Decorative glowing red/white beacon globe right above front entrance (zero-lag emissive!)
     const entBeaconMat = new StandardMaterial('dp-ent-beacon', this.scene);

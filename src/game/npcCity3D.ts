@@ -73,8 +73,20 @@ export type PlayerEncounterPhase =
   | 'approaching'
   | 'stopped'
   | 'chasing'
+  | 'searching'
   | 'arrested_ride'
   | 'jailed';
+
+export interface PlayerStateSnapshot {
+  holdingContraband: boolean;
+  holdingWeapon: boolean;
+  sprinting: boolean;
+  underRoof: boolean;
+  shirtHex?: string;
+  pantsHex?: string;
+  hairHex?: string;
+  skinHex?: string;
+}
 
 export interface PlayerEncounterSnapshot {
   phase: PlayerEncounterPhase;
@@ -87,6 +99,7 @@ export interface PlayerEncounterSnapshot {
   releaseGameMinutes?: number;
   remainingGameMinutes?: number;
   jailTotalGameMinutes?: number;
+  escapePenaltyDays?: number;
   cellmates?: string[];
 }
 
@@ -384,17 +397,24 @@ export class NpcCity3D {
     lastEmit: number;
     dialogOpened?: boolean;
   } | null = null;
-  private playerStopCooldown = 28;
+  private playerStopCooldown = 48;
   private getGameMinutes: (() => number) | null = null;
   private onSetGameMinutes: ((totalMinutes: number) => void) | null = null;
+  private onTriggerWantedBroadcast: ((clothesDesc: string, streetName?: string) => void) | null = null;
+  private playerStateQuery: (() => PlayerStateSnapshot) | null = null;
   private playerEncounter: {
     phase: PlayerEncounterPhase;
     carId: string | null;
     approachTimer: number;
     escapeHold: number;
+    searchTimer: number;
+    searchIdx: number;
+    searchPoints: Array<{ x: number; z: number }>;
     rideTimer: number;
     arrestGameMinutes: number;
     releaseGameMinutes: number;
+    jailTotalGameMinutes: number;
+    escapePenaltyDays: number;
     lastEmit: number;
     message: string;
   } = {
@@ -402,9 +422,14 @@ export class NpcCity3D {
     carId: null,
     approachTimer: 0,
     escapeHold: 0,
+    searchTimer: 0,
+    searchIdx: 0,
+    searchPoints: [],
     rideTimer: 0,
     arrestGameMinutes: 0,
     releaseGameMinutes: 0,
+    jailTotalGameMinutes: 1440,
+    escapePenaltyDays: 0,
     lastEmit: 0,
     message: '',
   };
@@ -499,27 +524,19 @@ export class NpcCity3D {
     this.attachRealisticWeapon(this.footOffB.armR, 'pistol', this.footOffB.ownMaterials, 'pm_stop_b_w');
     this.pedestrians.push(this.footOffB);
 
-    // Spawn 2 living, interactive cellmates inside the Delegacia holding cell (Xadrez)!
-    this.spawnCellmate(
-      'inmate_marcos',
-      'Detento Marcos',
-      14.2,
-      6.1,
-      -9.9,
-      -Math.PI / 2,
-      'Cumprindo pena na cela da Delegacia'
-    );
-    this.spawnCellmate(
-      'inmate_biel',
-      'Detento Biel',
-      14.2,
-      6.1,
-      -7.1,
-      -Math.PI / 2,
-      'Contando os dias para sair do xadrez'
-    );
+    // Spawn 6 living, interactive cellmates spread across the 3 sealed Delegacia holding cells!
+    this.spawnCellmate('inmate_marcos', 'Detento Marcos', 15.8, 6.1, -10.2, -Math.PI / 2, 'Cumprindo pena na Cela 1');
+    this.spawnCellmate('inmate_biel', 'Detento Biel', 15.6, 6.1, -7.8, -Math.PI / 2, 'Contando os dias na Cela 1');
+    this.spawnCellmate('inmate_rato', 'Detento Rato', 15.9, 6.1, -3.2, -Math.PI / 2, 'Recolhido na Cela 2');
+    this.spawnCellmate('inmate_thiago', 'Detento Thiago', 15.4, 6.1, 0.4, -Math.PI / 2, 'Aguardando audiência na Cela 2');
+    this.spawnCellmate('inmate_gordo', 'Detento Gordo', 15.8, 6.1, 5.8, -Math.PI / 2, 'Descansando na Cela 3');
+    this.spawnCellmate('inmate_nego', 'Detento Nego', 15.5, 6.1, 8.9, -Math.PI / 2, 'Observando o corredor na Cela 3');
 
     this.setGameHour(10);
+  }
+
+  public setPlayerStateQuery(fn: () => PlayerStateSnapshot): void {
+    this.playerStateQuery = fn;
   }
 
   public setEventCallbacks(opts: {
@@ -531,6 +548,7 @@ export class NpcCity3D {
     onAdvanceGameDay?: () => void;
     onSetGameMinutes?: (totalMinutes: number) => void;
     getGameMinutes?: () => number;
+    onTriggerWantedBroadcast?: (clothesDesc: string, streetName?: string) => void;
   }): void {
     this.onToast = opts.onToast ?? null;
     this.onPoliceCallChange = opts.onPoliceCallChange ?? null;
@@ -540,6 +558,7 @@ export class NpcCity3D {
     this.onAdvanceGameDay = opts.onAdvanceGameDay ?? null;
     this.onSetGameMinutes = opts.onSetGameMinutes ?? null;
     this.getGameMinutes = opts.getGameMinutes ?? null;
+    this.onTriggerWantedBroadcast = opts.onTriggerWantedBroadcast ?? null;
   }
 
   private getDayPeriodKey(): string {
@@ -2015,7 +2034,8 @@ export class NpcCity3D {
           isEncounterCar &&
           (this.playerEncounter.phase === 'approaching' ||
             this.playerEncounter.phase === 'stopped' ||
-            this.playerEncounter.phase === 'chasing')
+            this.playerEncounter.phase === 'chasing' ||
+            this.playerEncounter.phase === 'searching')
         ) {
           shouldStop = true;
         }
@@ -2082,8 +2102,25 @@ export class NpcCity3D {
         }
       }
 
-      car.x += Math.sin(car.yaw) * car.speed * dt;
-      car.z += Math.cos(car.yaw) * car.speed * dt;
+      const nextCarX = car.x + Math.sin(car.yaw) * car.speed * dt;
+      const nextCarZ = car.z + Math.cos(car.yaw) * car.speed * dt;
+
+      // Prevent off-loop police cars from EVER clipping through walls or glass buildings!
+      let blockedWall = false;
+      if (!isPatrolWp && this.worldBlockQuery) {
+        const probeX = nextCarX + Math.sin(car.yaw) * 1.45;
+        const probeZ = nextCarZ + Math.cos(car.yaw) * 1.45;
+        const wState = this.worldBlockQuery(Math.floor(probeX), 7, Math.floor(probeZ));
+        if (wState === 'opaque' || wState === 'glass') {
+          blockedWall = true;
+          car.speed = 0;
+          car.yaw = wrapAngle(car.yaw + dt * 1.9);
+        }
+      }
+      if (!blockedWall) {
+        car.x = nextCarX;
+        car.z = nextCarZ;
+      }
 
       // Hard physical separation from utility poles so no viatura can ever clip through a pole
       const poles = this.poleQuery?.();
@@ -2249,8 +2286,16 @@ export class NpcCity3D {
               this.cellmateChatCooldown = 14 + Math.random() * 10;
               const lines =
                 ent.id === 'inmate_marcos'
-                  ? ['Mais um dia nessa cela... paciência.', 'Dorme um pouco que o dia passa rápido.', 'O café daqui é péssimo, né?']
-                  : ['Correu da PM também, mano?', 'Amanhã tu sai, relaxa.', 'Quer conversar pra passar o tempo?'];
+                  ? ['Mais um dia nessa cela... paciência.', 'Dorme um pouco que o dia passa rápido.', 'Se quebrar a grade ganha +1 dia!']
+                  : ent.id === 'inmate_biel'
+                    ? ['Correu da PM também, mano?', 'Amanhã tu sai, relaxa.', 'Delegacia tá lotada hoje!']
+                    : ent.id === 'inmate_rato'
+                      ? ['Agradece por não ser 2 dias...', 'Não mexe na grade de ferro não!']
+                      : ent.id === 'inmate_thiago'
+                        ? ['Caí numa blitz com coisa errada...', 'Quero ver o Canal 14 daqui.']
+                        : ent.id === 'inmate_gordo'
+                          ? ['O café daqui é péssimo, né?', 'Fica tranquilo que 24h passam.']
+                          : ['A PM tá rondando a cidade inteira.', 'Boa sorte aí, parceiro.'];
               this.showBubble(ent, lines[Math.floor(Math.random() * lines.length)], 4.0);
             }
           }
@@ -2461,14 +2506,46 @@ export class NpcCity3D {
     const desiredYaw = Math.atan2(dx, dz);
     ent.yaw = lerpAngle(ent.yaw, desiredYaw, dt * 6.5);
     const step = Math.min(d, speed * dt);
-    ent.x += Math.sin(ent.yaw) * step;
-    ent.z += Math.cos(ent.yaw) * step;
+    const moveX = Math.sin(ent.yaw) * step;
+    const moveZ = Math.cos(ent.yaw) * step;
+
+    // Axis-separated wall collision + sliding so officers NEVER clip through buildings or glass!
+    const tryX = ent.x + moveX;
+    const tryZ = ent.z + moveZ;
+    if (!this.isWallBlocked(tryX, ent.z)) {
+      ent.x = tryX;
+    }
+    if (!this.isWallBlocked(ent.x, tryZ)) {
+      ent.z = tryZ;
+    }
+
     ent.walkPhase += dt * 8.2;
     const sw = Math.sin(ent.walkPhase) * 0.52;
     ent.legL.rotation.x = sw;
     ent.legR.rotation.x = -sw;
     ent.root.position.set(ent.x, ent.y, ent.z);
     ent.root.rotation.y = ent.yaw;
+    return false;
+  }
+
+  private isWallBlocked(x: number, z: number): boolean {
+    if (!this.worldBlockQuery) return false;
+    const pad = 0.28;
+    const samples: Array<[number, number]> = [
+      [x - pad, z - pad],
+      [x + pad, z - pad],
+      [x - pad, z + pad],
+      [x + pad, z + pad],
+    ];
+    for (const [sx, sz] of samples) {
+      const bx = Math.floor(sx);
+      const bz = Math.floor(sz);
+      const w6 = this.worldBlockQuery(bx, 6, bz);
+      const w7 = this.worldBlockQuery(bx, 7, bz);
+      if (w6 === 'opaque' || w6 === 'glass' || w7 === 'opaque' || w7 === 'glass') {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -2518,15 +2595,8 @@ export class NpcCity3D {
   }
 
   private isSpotBlockedForOfficer(x: number, z: number): boolean {
-    if (this.worldBlockQuery) {
-      const bx = Math.floor(x);
-      const bz = Math.floor(z);
-      if (
-        this.worldBlockQuery(bx, 6, bz) === 'opaque' ||
-        this.worldBlockQuery(bx, 7, bz) === 'opaque'
-      ) {
-        return true;
-      }
+    if (this.isWallBlocked(x, z)) {
+      return true;
     }
     const poles = this.poleQuery?.();
     if (poles && poles.length > 0) {
@@ -2629,7 +2699,8 @@ export class NpcCity3D {
       this.autoStopCooldown -= dt;
       if (this.autoStopCooldown > 0) return;
       const isNightNow = this.isNight || this.currentHour >= 19 || this.currentHour < 6;
-      this.autoStopCooldown = isNightNow ? 28 + Math.random() * 18 : 55 + Math.random() * 30;
+      // Most of the time patrols simply cruise calmly ("rondando"); occasional street frisks occur!
+      this.autoStopCooldown = isNightNow ? 52 + Math.random() * 28 : 95 + Math.random() * 45;
 
       // Pick a moving active patrol car reasonably near the player & a nearby visible civilian!
       const candidates = this.policeCars.filter(
@@ -2884,6 +2955,41 @@ export class NpcCity3D {
     }
   }
 
+  private describeColorPt(hex?: string): string {
+    if (!hex) return 'escura';
+    const c = hex.replace('#', '');
+    if (c.length !== 6) return 'escura';
+    const r = parseInt(c.slice(0, 2), 16);
+    const g = parseInt(c.slice(2, 4), 16);
+    const b = parseInt(c.slice(4, 6), 16);
+    const lum = r * 0.299 + g * 0.587 + b * 0.114;
+    if (lum > 210) return 'branca';
+    if (lum < 48) return 'preta';
+    if (r > g + 55 && r > b + 55) return 'vermelha';
+    if (g > r + 40 && g > b + 40) return 'verde';
+    if (b > r + 40 && b > g + 35) return 'azul';
+    if (r > 180 && g > 150 && b < 110) return 'amarela';
+    if (r > 170 && g > 90 && b < 70) return 'laranja';
+    if (r > 110 && b > 110 && g < 100) return 'roxa';
+    if (r > 100 && g > 65 && b < 60) return 'marrom';
+    return 'cinza';
+  }
+
+  private buildWantedClothingDescription(): string {
+    const st = this.playerStateQuery?.();
+    const shirt = this.describeColorPt(st?.shirtHex);
+    const pants = this.describeColorPt(st?.pantsHex);
+    const hair = this.describeColorPt(st?.hairHex);
+    return `camiseta ${shirt}, calça ${pants} e cabelo ${hair}`;
+  }
+
+  private isInsideAnyBuildingOrDelegacia(px: number, pz: number): boolean {
+    if (px >= 4.2 && px <= 19.0 && pz >= -14.0 && pz <= 13.5) return true;
+    const st = this.playerStateQuery?.();
+    if (st?.underRoof) return true;
+    return false;
+  }
+
   private emitEncounterSnapshot(force = false): void {
     if (!this.onPlayerEncounterChange) return;
     const now = performance.now();
@@ -2901,15 +3007,21 @@ export class NpcCity3D {
       escapeTimerLeft:
         enc.phase === 'chasing' && enc.escapeHold > 0
           ? Math.max(0, Math.ceil(5 - enc.escapeHold))
-          : undefined,
+          : enc.phase === 'searching'
+            ? Math.max(0, Math.ceil(enc.searchTimer))
+            : undefined,
       arrestGameMinutes: enc.phase === 'jailed' ? enc.arrestGameMinutes : undefined,
       releaseGameMinutes: enc.phase === 'jailed' ? enc.releaseGameMinutes : undefined,
       remainingGameMinutes:
         enc.phase === 'jailed'
           ? Math.max(0, Math.ceil(enc.releaseGameMinutes - (this.getGameMinutes?.() ?? enc.arrestGameMinutes)))
           : undefined,
-      jailTotalGameMinutes: enc.phase === 'jailed' ? 1440 : undefined,
-      cellmates: enc.phase === 'jailed' ? ['Detento Marcos', 'Detento Biel'] : undefined,
+      jailTotalGameMinutes: enc.phase === 'jailed' ? enc.jailTotalGameMinutes : undefined,
+      escapePenaltyDays: enc.phase === 'jailed' ? enc.escapePenaltyDays : undefined,
+      cellmates:
+        enc.phase === 'jailed'
+          ? ['Marcos', 'Biel', 'Rato', 'Thiago', 'Gordo', 'Nego']
+          : undefined,
     });
   }
 
@@ -2922,37 +3034,55 @@ export class NpcCity3D {
       if (this.activeCall || this.activeStop || this.returningCarId || this.activeDialogNpcId || playerInVehicle) {
         return;
       }
-      // Don't stop player inside the Delegacia building
-      if (playerPos.x >= 4.2 && playerPos.x <= 16.5 && playerPos.z >= -13.5 && playerPos.z <= 3.5) {
+      // NEVER pull over the player inside houses, shops, or the Delegacia!
+      if (this.isInsideAnyBuildingOrDelegacia(playerPos.x, playerPos.z)) {
         return;
       }
       this.playerStopCooldown -= dt;
       if (this.playerStopCooldown > 0) return;
+
+      const pState = this.playerStateQuery?.();
       const isNightNow = this.isNight || this.currentHour >= 19 || this.currentHour < 6;
+      const suspicious = Boolean(
+        pState?.holdingContraband || (isNightNow && pState?.sprinting)
+      );
+
       const candidates = this.policeCars.filter(
         (c) =>
           c.active &&
           !c.parked &&
-          Math.hypot(c.x - playerPos.x, c.z - playerPos.z) < 15.5
+          Math.hypot(c.x - playerPos.x, c.z - playerPos.z) < (suspicious ? 19.0 : 13.0)
       );
       if (candidates.length === 0) {
-        this.playerStopCooldown = 3.5;
+        this.playerStopCooldown = 2.5;
         return;
       }
+
+      // Officers mostly patrol calmly — only pull over when suspicious (holding weapon/drug, running at night) or rare routine blitz!
+      if (!suspicious && Math.random() > (isNightNow ? 0.22 : 0.08)) {
+        this.playerStopCooldown = isNightNow ? 26 + Math.random() * 14 : 45 + Math.random() * 22;
+        return;
+      }
+
       candidates.sort(
         (a, b) =>
           Math.hypot(a.x - playerPos.x, a.z - playerPos.z) -
           Math.hypot(b.x - playerPos.x, b.z - playerPos.z)
       );
       const car = candidates[0];
-      this.playerStopCooldown = isNightNow ? 22 + Math.random() * 14 : 42 + Math.random() * 20;
+      this.playerStopCooldown = isNightNow ? 36 + Math.random() * 18 : 65 + Math.random() * 25;
       this.dismountOfficersFromCar(car, playerPos.x, playerPos.z, 'aim');
       enc.phase = 'approaching';
       enc.carId = car.id;
       enc.approachTimer = 5.5;
       enc.escapeHold = 0;
-      enc.message = `Viatura ${car.unitNumber} parou! Policiais descendo para abordagem...`;
-      this.showBubble(this.footOffA, 'Ei! Parado aí! Abordagem da PM!', 4.2);
+      const reasonTxt = pState?.holdingWeapon
+        ? 'Indivíduo armado detectado! Parado!'
+        : pState?.holdingContraband
+          ? 'Atitude suspeita com material ilícito!'
+          : 'Abordagem de rotina da PM!';
+      enc.message = `Viatura ${car.unitNumber}: ${reasonTxt}`;
+      this.showBubble(this.footOffA, pState?.holdingContraband ? 'Ei! Larga isso e mão pra cima!' : 'Ei! Parado aí! Abordagem da PM!', 4.2);
       this.onToast?.(`🚨 Viatura ${car.unitNumber} parou para te abordar!`);
       this.emitEncounterSnapshot(true);
       return;
@@ -3051,24 +3181,71 @@ export class NpcCity3D {
         return;
       }
 
-      if (minDist >= 36) {
-        enc.escapeHold += dt;
-        enc.message = `Despistando a polícia! Aguente ${Math.max(0, Math.ceil(5 - enc.escapeHold))}s...`;
-        if (enc.escapeHold >= 5) {
-          this.hideStopOfficers();
-          enc.phase = 'idle';
-          enc.carId = null;
-          enc.escapeHold = 0;
-          enc.message = '';
-          this.playerStopCooldown = 38;
-          this.onToast?.('🏃 Você despistou a polícia!');
-          this.emitEncounterSnapshot(true);
-          return;
-        }
-      } else {
-        enc.escapeHold = Math.max(0, enc.escapeHold - dt * 0.6);
-        enc.message = `Fuga ativa! A polícia está a ${Math.round(minDist)}m!`;
+      const hiddenInside = this.isInsideAnyBuildingOrDelegacia(playerPos.x, playerPos.z);
+
+      if (minDist >= 26 || (hiddenInside && minDist >= 10.5)) {
+        // Enter house-to-house street search phase instead of omnisciently tracking player through walls!
+        enc.phase = 'searching';
+        enc.searchTimer = 18;
+        enc.searchIdx = 0;
+        enc.searchPoints = [
+          { x: this.footOffA.x + (playerPos.x - this.footOffA.x) * 0.45, z: this.footOffA.z + (playerPos.z - this.footOffA.z) * 0.45 },
+          { x: playerPos.x + 8.5, z: playerPos.z - 5.5 },
+          { x: playerPos.x - 8.5, z: playerPos.z + 5.5 },
+        ];
+        enc.message = 'Os policiais perderam você de vista e estão procurando pelas casas próximas!';
+        this.showBubble(this.footOffA, 'Cadê ele?! Olha nas casas próximas!', 4.2);
+        this.onToast?.('🔍 A polícia perdeu você de vista e está fazendo buscas nas casas!');
+        this.emitEncounterSnapshot(true);
+        return;
       }
+
+      enc.escapeHold = Math.max(0, enc.escapeHold - dt * 0.6);
+      enc.message = `Fuga ativa! A polícia está a ${Math.round(minDist)}m!`;
+      this.emitEncounterSnapshot(false);
+      return;
+    }
+
+    if (enc.phase === 'searching') {
+      enc.searchTimer -= dt;
+      const hiddenInside = this.isInsideAnyBuildingOrDelegacia(playerPos.x, playerPos.z);
+      const pt = enc.searchPoints[enc.searchIdx] ?? { x: this.footOffA.x, z: this.footOffA.z };
+      const reached = this.walkEntityToward(this.footOffA, pt.x, pt.z, 2.5, dt);
+      this.walkEntityToward(this.footOffB, pt.x + 1.8, pt.z - 1.2, 2.35, dt);
+      if (reached && enc.searchIdx < enc.searchPoints.length - 1) {
+        enc.searchIdx += 1;
+        this.showBubble(this.footOffA, 'Nada nessa porta... olha ali na esquina!', 3.8);
+      }
+
+      const dA = Math.hypot(this.footOffA.x - playerPos.x, this.footOffA.z - playerPos.z);
+      const dB = Math.hypot(this.footOffB.x - playerPos.x, this.footOffB.z - playerPos.z);
+      const minDist = Math.min(dA, dB);
+
+      if (!hiddenInside && minDist < 8.5) {
+        enc.phase = 'chasing';
+        enc.message = 'Os policiais te avistaram de novo! Corra!';
+        this.showBubble(this.footOffA, 'Ali tá ele! Pega!', 3.8);
+        this.onToast?.('🚨 A polícia te encontrou!');
+        this.emitEncounterSnapshot(true);
+        return;
+      }
+
+      if (enc.searchTimer <= 0) {
+        const carId = enc.carId;
+        const clothes = this.buildWantedClothingDescription();
+        enc.phase = 'idle';
+        enc.carId = null;
+        enc.message = '';
+        this.playerStopCooldown = 55;
+        if (carId) this.beginOfficersReturn(carId);
+        else this.hideStopOfficers();
+        this.onTriggerWantedBroadcast?.(clothes, 'Região Central');
+        this.onToast?.('🏃 Os policiais desistiram da busca — seu caso foi para a TV!');
+        this.emitEncounterSnapshot(true);
+        return;
+      }
+
+      enc.message = `Polícia procurando nas casas próximas (${Math.ceil(enc.searchTimer)}s)... Fique escondido!`;
       this.emitEncounterSnapshot(false);
       return;
     }
@@ -3079,18 +3256,20 @@ export class NpcCity3D {
       enc.message = `Preso na viatura ${car.unitNumber} a caminho da Delegacia (${Math.round(d)}m)...`;
       this.emitEncounterSnapshot(false);
       if (d < 6.2 || enc.rideTimer <= 0) {
-        // Arrive at Delegacia -> lock player inside Xadrez for EXACTLY 1 full in-game day (1440 minutes)!
+        // Arrive at Delegacia -> lock player inside expanded Xadrez (Cela 1) for EXACTLY 1 full in-game day (1440 min)!
         const nowMins = this.getGameMinutes?.() ?? 0;
-        this.onTeleportPlayer?.(13.4, 6.1, -8.5, -Math.PI / 2);
+        this.onTeleportPlayer?.(15.2, 6.1, -9.0, -Math.PI / 2);
         enc.phase = 'jailed';
         enc.arrestGameMinutes = nowMins;
         enc.releaseGameMinutes = nowMins + 1440;
-        enc.message = 'Você está preso por exatamente 1 dia no jogo com Marcos e Biel.';
+        enc.jailTotalGameMinutes = 1440;
+        enc.escapePenaltyDays = 0;
+        enc.message = 'Você está preso por 1 dia no jogo com 6 detentos na Delegacia.';
         const marcos = this.pedestrians.find((p) => p.id === 'inmate_marcos');
         const biel = this.pedestrians.find((p) => p.id === 'inmate_biel');
-        if (marcos) this.showBubble(marcos, 'Bem-vindo à cela, parceiro. São 24h exatas aqui!', 5.0);
-        if (biel) this.showBubble(biel, 'Deita aí que o dia passa mais rápido.', 5.0);
-        this.onToast?.('🔒 Você foi preso por exatamente 1 dia no jogo com Marcos e Biel!');
+        if (marcos) this.showBubble(marcos, 'Bem-vindo à Cela 1! São 24h exatas aqui.', 5.0);
+        if (biel) this.showBubble(biel, 'Não quebra a grade senão dão +1 dia!', 5.0);
+        this.onToast?.('🔒 Você foi preso por 1 dia exato na Delegacia ampliada (3 celas e 6 detentos)!');
         this.emitEncounterSnapshot(true);
       }
       return;
@@ -3215,6 +3394,25 @@ export class NpcCity3D {
 
   public isPlayerJailed(): boolean {
     return this.playerEncounter.phase === 'jailed';
+  }
+
+  public isInsideDelegaciaCellZone(x: number, z: number): boolean {
+    return x >= 12.2 && x <= 18.8 && z >= -13.5 && z <= 12.5;
+  }
+
+  public penalizeEscapeAttempt(): void {
+    const enc = this.playerEncounter;
+    if (enc.phase !== 'jailed') return;
+    enc.releaseGameMinutes += 1440;
+    enc.jailTotalGameMinutes += 1440;
+    enc.escapePenaltyDays += 1;
+    enc.message = `Tentativa de fuga! +1 dia adicionado à sua pena (+${enc.escapePenaltyDays}d extra).`;
+    const marcos = this.pedestrians.find((p) => p.id === 'inmate_marcos');
+    const guard = this.pedestrians.find((p) => p.id === 'dp_recep');
+    if (marcos) this.showBubble(marcos, 'Eu avisei pra não quebrar a grade!!', 4.5);
+    if (guard) this.showBubble(guard, 'Tentativa de fuga! Mais 1 dia de cadeia!', 5.0);
+    this.onToast?.('🚨 TENTATIVA DE FUGA! Quebrar a grade da cela aumentou sua pena em +1 dia!');
+    this.emitEncounterSnapshot(true);
   }
 
   public getPoliceCarRidePose(): { eyePos: Vector3; targetPos: Vector3 } | null {
