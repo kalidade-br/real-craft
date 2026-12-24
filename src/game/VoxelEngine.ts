@@ -124,6 +124,7 @@ import {
   PoliceCallSnapshot,
 } from './npcCity3D';
 import { CrimeScene3D, CrimeSceneReport } from './crimeScene3D';
+import { CivilianTraffic3D } from './civilianTraffic3D';
 import type { NpcActionId, NpcDialogSnapshot } from './npcCatalog';
 
 export type TimeOfDay = 'day' | 'sunset' | 'night';
@@ -389,6 +390,8 @@ export class VoxelEngine {
   private vehicles3D: Vehicles3D | null = null;
   private npcCity3D: NpcCity3D | null = null;
   private crimeScene3D: CrimeScene3D | null = null;
+  private civilianTraffic3D: CivilianTraffic3D | null = null;
+  private trafficObstacleScratch: Array<{ x: number; z: number }> = [];
   private totalGameMinutes = 8 * 60;
   private npcNearbyThrottle = 0;
   private lastNearbyNpcKey = '';
@@ -1128,6 +1131,9 @@ export class VoxelEngine {
       },
     });
 
+    this.civilianTraffic3D = new CivilianTraffic3D(this.scene);
+    this.civilianTraffic3D.setNightMode(this.timeOfDay === 'night' || this.timeOfDay === 'sunset');
+
     await yieldFrame();
     if (this.disposed) return;
     this.callbacks.onLoadProgress?.(0.74, 'Carregando móveis aos poucos...');
@@ -1766,6 +1772,7 @@ export class VoxelEngine {
     this.powerGrid3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.vehicles3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
     this.npcCity3D?.setTimeOfDay(tod === 'night', tod === 'sunset');
+    this.civilianTraffic3D?.setNightMode(tod === 'night' || tod === 'sunset');
     this.cityInteriors3D?.setGameHour(Math.floor(this.gameHourFloat));
     this.npcCity3D?.setGameHour(Math.floor(this.gameHourFloat));
     this.syncLampLights(false);
@@ -2174,6 +2181,7 @@ export class VoxelEngine {
       this.powerGrid3D?.setTimeOfDay(livePeriod === 'night', livePeriod === 'sunset');
       this.vehicles3D?.setTimeOfDay(livePeriod === 'night', livePeriod === 'sunset');
       this.npcCity3D?.setTimeOfDay(livePeriod === 'night', livePeriod === 'sunset');
+      this.civilianTraffic3D?.setNightMode(livePeriod === 'night' || livePeriod === 'sunset');
       this.syncLampLights(false);
     }
 
@@ -7395,6 +7403,18 @@ export class VoxelEngine {
       this.activeVehicle !== null || this.modalOpen
     );
     this.crimeScene3D?.update(dt, this.pos);
+    if (this.civilianTraffic3D) {
+      this.trafficObstacleScratch.length = 0;
+      if (this.vehicles3D) {
+        const playerCars = this.vehicles3D.getCarWorldPositions();
+        for (let i = 0; i < playerCars.length; i++) this.trafficObstacleScratch.push(playerCars[i]);
+      }
+      if (this.npcCity3D) {
+        const policeCars = this.npcCity3D.getPoliceCarPositions();
+        for (let i = 0; i < policeCars.length; i++) this.trafficObstacleScratch.push(policeCars[i]);
+      }
+      this.civilianTraffic3D.update(dt, this.pos, this.trafficObstacleScratch);
+    }
     this.commerceCheckThrottle += dt;
     if (this.commerceCheckThrottle >= 0.16) {
       this.commerceCheckThrottle = 0;
@@ -7455,6 +7475,8 @@ export class VoxelEngine {
     this.vehicles3D?.dispose();
     this.npcCity3D?.dispose();
     this.crimeScene3D?.dispose();
+    this.civilianTraffic3D?.dispose();
+    this.civilianTraffic3D = null;
     this.world.dispose();
     this.scene.dispose();
     this.engine.dispose();

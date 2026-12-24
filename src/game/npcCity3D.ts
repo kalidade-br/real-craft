@@ -1990,6 +1990,15 @@ export class NpcCity3D {
     }
   }
 
+  public getPoliceCarPositions(): Array<{ x: number; z: number }> {
+    const out: Array<{ x: number; z: number }> = [];
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const c = this.policeCars[i];
+      out.push({ x: c.x, z: c.z });
+    }
+    return out;
+  }
+
   public setGameHour(hour: number): void {
     const h = ((Math.floor(hour) % 24) + 24) % 24;
     this.currentHour = h;
