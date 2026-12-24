@@ -92,6 +92,7 @@ export class CityInteriors3D {
         nm.includes('leg');
       if (!isAnimated) {
         m.freezeWorldMatrix();
+        m.doNotSyncBoundingInfo = true;
       }
       const mat = m.material;
       if (
@@ -753,13 +754,7 @@ export class CityInteriors3D {
     for (let i = 0; i < 6; i++) {
       const fz = 8.4 + i * 0.88;
       this.box(`mkt-crate-${i}`, 1.9, 0.22, 0.72, 61.2, baseY + 0.9, fz, m.kraft);
-      for (let fx = 60.5; fx <= 61.9; fx += 0.42) {
-        const s = MeshBuilder.CreateSphere(`mkt-fruit-${i}-${fx}`, { diameter: 0.28, segments: 6 }, this.scene);
-        s.position.set(fx, baseY + 1.08, fz);
-        s.material = fruitMats[i];
-        s.isPickable = false;
-        s.parent = this.root;
-      }
+      this.box(`mkt-produce-${i}`, 1.68, 0.16, 0.56, 61.2, baseY + 1.04, fz, fruitMats[i]);
     }
 
     // 3 Complete Checkout Lanes (Caixas) with conveyor belts, scanners, monitors & cash drawers!
@@ -916,15 +911,8 @@ export class CityInteriors3D {
     // Green felt Pool Table (Sinuca!)
     this.box('bar-pool-base', 3.4, 0.72, 1.9, 62.2, baseY + 0.36, -32.0, m.darkWood);
     this.box('bar-pool-felt', 3.05, 0.12, 1.55, 62.2, baseY + 0.78, -32.0, m.poolGreen);
-    // Colored billiard balls!
-    const ballMats = [m.yellow, m.blue, m.red, m.purple, m.orange, m.black];
-    ballMats.forEach((bm, i) => {
-      const b = MeshBuilder.CreateSphere(`bar-ball-${i}`, { diameter: 0.14, segments: 6 }, this.scene);
-      b.position.set(61.5 + (i % 3) * 0.18, baseY + 0.9, -32.2 + Math.floor(i / 3) * 0.22);
-      b.material = bm;
-      b.isPickable = false;
-      b.parent = this.root;
-    });
+    // Low-poly billiard rack cluster on pool table
+    this.box('bar-balls', 0.38, 0.08, 0.34, 61.68, baseY + 0.87, -32.1, m.yellow);
 
     // Wall-mounted TV showing live soccer!
     this.box('bar-tv', 2.4, 1.35, 0.12, 63.0, baseY + 2.9, -38.8, m.tvSoccer);
@@ -1117,19 +1105,11 @@ export class CityInteriors3D {
       }
     });
 
-    // Churchyard rose flower beds, white globe lamp posts & benches flanking the front walkway
-    const roseColors = [m.flowerRed, m.flowerWhite, m.flowerPink, m.flowerYellow];
+    // Lightweight churchyard flower beds
     for (const bx of [-35.5, -33.5, -23.5, -21.5]) {
       this.box(`ch-bed-${bx}`, 1.65, 0.22, 1.15, bx, baseY + 0.11, 55.6, m.stoneTrim);
       this.box(`ch-bed-s-${bx}`, 1.45, 0.24, 0.95, bx, baseY + 0.12, 55.6, m.soil);
-      for (let i = 0; i < 4; i++) {
-        this.box(`ch-bush-${bx}-${i}`, 0.34, 0.26, 0.34, bx - 0.45 + (i % 2) * 0.9, baseY + 0.34, 55.35 + Math.floor(i / 2) * 0.5, m.foliage);
-        const f = MeshBuilder.CreateSphere(`ch-rose-f-${bx}-${i}`, { diameter: 0.2, segments: 6 }, this.scene);
-        f.position.set(bx - 0.45 + (i % 2) * 0.9, baseY + 0.5, 55.35 + Math.floor(i / 2) * 0.5);
-        f.material = roseColors[(Math.abs(Math.round(bx)) + i) % roseColors.length];
-        f.isPickable = false;
-        f.parent = this.root;
-      }
+      this.box(`ch-hedges-${bx}`, 1.25, 0.26, 0.72, bx, baseY + 0.34, 55.6, m.foliage);
     }
     for (const lx of [-31.8, -25.2]) {
       this.cyl(`ch-lp-${lx}`, 2.6, 0.1, 0.16, lx, baseY + 1.3, 55.4, m.white, 8);
@@ -1214,17 +1194,11 @@ export class CityInteriors3D {
   private buildPlazaStallsAndField(m: ReturnType<CityInteriors3D['createSharedMaterials']>, baseY: number) {
     this.addSign('praca', 16.0, baseY + 2.4, -40.5, 6.8, 1.1, 0, '#15803d', '#fde047', 'PRAÇA DO HORIZONTE', 'FEIRINHA & LAZER');
 
-    // Fill the 6 plaza market stalls with heaped 3D fruits & goods!
+    // Lightweight plaza market stall goods
     const stallGoods = [m.red, m.green, m.orange, m.yellow, m.white, m.pink];
     for (let i = 0; i < 6; i++) {
       const sx = 2.0 + i * 5.0;
-      for (let ox = 0.7; ox <= 3.3; ox += 0.6) {
-        const s = MeshBuilder.CreateSphere(`stall-g-${i}-${ox}`, { diameter: 0.36, segments: 6 }, this.scene);
-        s.position.set(sx + ox, baseY + 1.18, -16.5);
-        s.material = stallGoods[i];
-        s.isPickable = false;
-        s.parent = this.root;
-      }
+      this.box(`stall-goods-${i}`, 2.9, 0.22, 0.65, sx + 2.0, baseY + 1.12, -16.5, stallGoods[i]);
     }
 
     // Real diagonal mesh nets on Campo de Pelada soccer goals!

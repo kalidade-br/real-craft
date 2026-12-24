@@ -85,7 +85,6 @@ import {
 import { soundManager } from './sound';
 import {
   createCrackTextures,
-  createGrassTuftTexture,
   createVoxelAtlasTexture,
   getTileUVBounds,
 } from './textures';
@@ -280,8 +279,7 @@ export class VoxelEngine {
   private opaqueMat: StandardMaterial;
   private cutoutMat: StandardMaterial;
   private transparentMat: StandardMaterial;
-  private grassMat: ShaderMaterial;
-  private windTime = 0;
+  private grassMat: ShaderMaterial | null = null;
   private targetBox: Mesh;
   private crackBox: Mesh;
   private crackMat: StandardMaterial;
@@ -672,26 +670,10 @@ export class VoxelEngine {
     this.dirLight.shadowMinZ = 2;
     this.dirLight.shadowMaxZ = 140;
 
-    // Smart-cached sun/moon shadow map on desktop only (weak phone GPUs like Adreno 610 lose context / lag heavily with shadow maps)
-    if (!this.isMobileGpu) {
-      try {
-        this.sunShadowGen = new ShadowGenerator(1024, this.dirLight);
-        this.sunShadowGen.usePercentageCloserFiltering = false;
-        this.sunShadowGen.usePoissonSampling = false;
-        this.sunShadowGen.bias = 0.004;
-        this.sunShadowGen.normalBias = 0.045;
-        this.sunShadowGen.darkness = 0.34;
-        const initSunSm = this.sunShadowGen.getShadowMap();
-        if (initSunSm) {
-          initSunSm.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
-        }
-      } catch {
-        this.sunShadowGen = null;
-      }
-    }
+    // Smart-cached sun/moon shadow map on desktop high/ultra only (skips weak/mobile/balanced GPUs to prevent entry freeze & low FPS)
+    this.syncSunShadowGen();
 
     this.callbacks.onLoadProgress?.(0.12, 'Preparando texturas...');
-    const grassTuftTex = createGrassTuftTexture(this.scene);
     const atlasTex = createVoxelAtlasTexture(this.scene, this.isMobileGpu || this.isWeakDevice);
     this.callbacks.onLoadProgress?.(0.28, 'Configurando materiais...');
 
@@ -700,7 +682,7 @@ export class VoxelEngine {
     this.opaqueMat.specularColor = new Color3(0.05, 0.05, 0.055);
     this.opaqueMat.specularPower = 48;
     this.opaqueMat.emissiveColor = new Color3(0.05, 0.05, 0.055);
-    const maxLights = this.isMobileGpu ? 3 : 6;
+    const maxLights = this.isMobileGpu || this.isWeakDevice ? 2 : 4;
     this.opaqueMat.ambientColor = new Color3(0.42, 0.44, 0.48);
     this.opaqueMat.maxSimultaneousLights = maxLights;
     this.opaqueMat.backFaceCulling = true;
@@ -727,108 +709,12 @@ export class VoxelEngine {
     this.transparentMat.useAlphaFromDiffuseTexture = true;
     this.transparentMat.transparencyMode = StandardMaterial.MATERIAL_ALPHABLEND;
 
-    Effect.ShadersStore['grassWindVertexShader'] = `
-      precision highp float;
-      attribute vec3 position;
-      attribute vec3 normal;
-      attribute vec2 uv;
-      attribute vec4 color;
-
-      uniform mat4 worldViewProjection;
-      uniform float time;
-
-      varying vec2 vUV;
-      varying vec4 vColor;
-      varying vec3 vWorldPos;
-
-      void main(void) {
-        float bend = uv.y * uv.y;
-        float gust = sin(position.x * 0.30 + position.z * 0.18 + time * 1.75) * 0.5 + 0.5;
-        float wave = sin(position.x * 0.85 - position.z * 0.55 + time * 2.35);
-        float flutter = sin(position.x * 2.1 + position.z * 1.7 + time * 4.1) * 0.018;
-        float swayX = (0.032 + gust * 0.075 + wave * 0.025 + flutter) * bend;
-        float swayZ = (0.018 + gust * 0.040 + cos(position.z * 1.6 + time * 2.8) * 0.020) * bend;
-
-        vec3 displaced = position;
-        displaced.x += swayX;
-        displaced.z += swayZ;
-        displaced.y -= (abs(swayX) + abs(swayZ)) * 0.16 * bend;
-
-        vUV = uv;
-        vColor = color;
-        vWorldPos = displaced;
-        gl_Position = worldViewProjection * vec4(displaced, 1.0);
-      }
-    `;
-
-    Effect.ShadersStore['grassWindFragmentShader'] = `
-      #ifdef GL_FRAGMENT_PRECISION_HIGH
-        precision highp float;
-      #else
-        precision mediump float;
-      #endif
-      varying vec2 vUV;
-      varying vec4 vColor;
-      varying vec3 vWorldPos;
-
-      uniform sampler2D textureSampler;
-      uniform vec3 hemiDiffuse;
-      uniform vec3 hemiGround;
-      uniform vec3 dirDiffuse;
-      uniform vec3 fogColor;
-      uniform float fogStart;
-      uniform float fogEnd;
-      uniform vec3 cameraPos;
-
-      void main(void) {
-        vec4 tex = texture2D(textureSampler, vUV);
-        if (tex.a < 0.42) discard;
-
-        vec3 hemiLight = mix(hemiGround, hemiDiffuse, 0.65 + vUV.y * 0.35);
-        vec3 totalLight = hemiLight * 0.90 + dirDiffuse * (0.56 + vUV.y * 0.34) + vec3(0.16);
-        vec3 lit = tex.rgb * vColor.rgb * totalLight;
-
-        float dist = length(vWorldPos - cameraPos);
-        float fogFactor = clamp((dist - fogStart) / max(1.0, fogEnd - fogStart), 0.0, 1.0);
-        vec3 finalColor = mix(lit, fogColor, fogFactor);
-        gl_FragColor = vec4(finalColor, 1.0);
-      }
-    `;
-
-    this.grassMat = new ShaderMaterial(
-      'grass-wind-mat',
-      this.scene,
-      { vertex: 'grassWind', fragment: 'grassWind' },
-      {
-        attributes: ['position', 'normal', 'uv', 'color'],
-        uniforms: [
-          'worldViewProjection',
-          'time',
-          'hemiDiffuse',
-          'hemiGround',
-          'dirDiffuse',
-          'fogColor',
-          'fogStart',
-          'fogEnd',
-          'cameraPos',
-        ],
-        samplers: ['textureSampler'],
-        needAlphaTesting: true,
-      }
-    );
-    this.grassMat.setTexture('textureSampler', grassTuftTex);
-    this.grassMat.setFloat('time', 0);
-    this.grassMat.setFloat('fogStart', this.scene.fogStart);
-    this.grassMat.setFloat('fogEnd', this.scene.fogEnd);
-    this.grassMat.setVector3('cameraPos', this.pos);
-    this.grassMat.backFaceCulling = false;
-
     this.world = new VoxelWorld(
       this.scene,
       this.opaqueMat,
       this.transparentMat,
       this.cutoutMat,
-      this.grassMat
+      null
     );
     this.world.onVoxelWillChange = (wx, wy, wz) => this.captureVoxelBefore(wx, wy, wz);
     this.world.onChunkMeshesChanged = (cx, cz) => {
@@ -1267,6 +1153,19 @@ export class VoxelEngine {
     );
     await yieldFrame();
     if (this.disposed) return;
+
+    // Pre-warm shaders & first GPU swap while LoadingScreen still covers the canvas to eliminate the entry freeze & flash
+    this.callbacks.onLoadProgress?.(0.98, 'Aquecendo gráficos...');
+    await yieldFrame();
+    if (this.disposed) return;
+    try {
+      this.updateSkyAndSun(0.016, true);
+      this.scene.render();
+    } catch {
+      // Non-fatal; render loop will retry cleanly
+    }
+    await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    if (this.disposed) return;
     this.readyForPlay = true;
     this.callbacks.onLoadProgress?.(1, 'Pronto!');
   }
@@ -1285,9 +1184,74 @@ export class VoxelEngine {
         nm.startsWith('street-') ||
         nm.startsWith('sky-') ||
         nm.startsWith('sun-') ||
-        nm.startsWith('moon-')
+        nm.startsWith('moon-') ||
+        nm.startsWith('mkt-') ||
+        nm.startsWith('bar-') ||
+        nm.startsWith('ch-') ||
+        nm.startsWith('stall-')
       ) {
         m.isPickable = false;
+        if (m.isWorldMatrixFrozen) {
+          m.doNotSyncBoundingInfo = true;
+        }
+      }
+    }
+
+    // Freeze static non-animated StandardMaterials to slash per-frame CPU overhead and micro-stutters
+    const dynamicTokens = [
+      'crack',
+      'lamp_glow',
+      'halo',
+      'beacon',
+      'wash',
+      'glow',
+      'fire',
+      'water',
+      'screen',
+      'led',
+      'flash',
+      'tape',
+      'sky',
+      'sun',
+      'moon',
+      'pc',
+      'tv',
+      'giro',
+      'bubble',
+      'blood',
+      'voxel-opaque',
+      'voxel-cutout',
+      'voxel-trans',
+      'siren',
+      'light',
+      'lamp',
+      'head',
+      'brake',
+      'blink',
+      'signal',
+      'traffic',
+      'flame',
+      'muzzle',
+      'spark',
+    ];
+    const mats = this.scene.materials;
+    for (let i = 0; i < mats.length; i++) {
+      const mat = mats[i];
+      if (!mat || !(mat instanceof StandardMaterial) || mat.isFrozen) continue;
+      const lower = (mat.name || '').toLowerCase();
+      let isDynamic = false;
+      for (let t = 0; t < dynamicTokens.length; t++) {
+        if (lower.includes(dynamicTokens[t])) {
+          isDynamic = true;
+          break;
+        }
+      }
+      if (!isDynamic) {
+        try {
+          mat.freeze();
+        } catch {
+          // Ignore materials not yet ready to freeze
+        }
       }
     }
     this.scene.cleanCachedTextureBuffer();
@@ -1815,12 +1779,8 @@ export class VoxelEngine {
       this.scene.fogMode = Scene.FOGMODE_LINEAR;
       this.scene.fogStart = Math.max(24, Math.round(viewDist * 0.62));
       this.scene.fogEnd = Math.max(52, Math.round(viewDist * 1.15));
-      this.grassMat.setFloat('fogStart', this.scene.fogStart);
-      this.grassMat.setFloat('fogEnd', this.scene.fogEnd);
     } else {
       this.scene.fogMode = Scene.FOGMODE_NONE;
-      this.grassMat.setFloat('fogStart', 9999);
-      this.grassMat.setFloat('fogEnd', 10000);
     }
   }
 
@@ -1872,11 +1832,36 @@ export class VoxelEngine {
     );
     this.furnitureCullThrottle = 0;
 
-    // 6. Rebuild lamp lights & shadow maps if lighting config changed
+    // 6. Rebuild sun/lamp shadow maps if lighting config changed
     if (lampConfigChanged) {
+      this.syncSunShadowGen();
       this.clearAllLampLights();
     }
     this.syncLampLights(lampConfigChanged);
+  }
+
+  private syncSunShadowGen(): void {
+    const wantSunShadow = !this.isMobileGpu && !this.isWeakDevice && this.graphicsSettings.lampShadows;
+    if (wantSunShadow && !this.sunShadowGen) {
+      try {
+        this.sunShadowGen = new ShadowGenerator(1024, this.dirLight);
+        this.sunShadowGen.usePercentageCloserFiltering = false;
+        this.sunShadowGen.usePoissonSampling = false;
+        this.sunShadowGen.bias = 0.004;
+        this.sunShadowGen.normalBias = 0.045;
+        this.sunShadowGen.darkness = 0.34;
+        const initSunSm = this.sunShadowGen.getShadowMap();
+        if (initSunSm) {
+          initSunSm.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+        }
+        this.shadowCastersDirty = true;
+      } catch {
+        this.sunShadowGen = null;
+      }
+    } else if (!wantSunShadow && this.sunShadowGen) {
+      this.sunShadowGen.dispose();
+      this.sunShadowGen = null;
+    }
   }
 
   private getLampLightIntensity(): number {
@@ -2173,10 +2158,12 @@ export class VoxelEngine {
       this.scene.imageProcessingConfiguration.contrast = 1.08 * nd + 1.12 * ns + 1.14 * nn;
     }
 
-    this.grassMat.setColor3('hemiDiffuse', this.hemiLight.diffuse.scale(this.hemiLight.intensity));
-    this.grassMat.setColor3('hemiGround', this.hemiLight.groundColor.scale(this.hemiLight.intensity));
-    this.grassMat.setColor3('dirDiffuse', this.dirLight.diffuse.scale(this.dirLight.intensity));
-    this.grassMat.setColor3('fogColor', this.scene.fogColor);
+    if (this.grassMat) {
+      this.grassMat.setColor3('hemiDiffuse', this.hemiLight.diffuse.scale(this.hemiLight.intensity));
+      this.grassMat.setColor3('hemiGround', this.hemiLight.groundColor.scale(this.hemiLight.intensity));
+      this.grassMat.setColor3('dirDiffuse', this.dirLight.diffuse.scale(this.dirLight.intensity));
+      this.grassMat.setColor3('fogColor', this.scene.fogColor);
+    }
 
     // Sync streetlamps, vehicle headlights, interior lamps & NPCs automatically when twilight crosses
     const livePeriod: TimeOfDay = nn > 0.55 ? 'night' : ns > 0.36 ? 'sunset' : 'day';
@@ -7259,10 +7246,6 @@ export class VoxelEngine {
   }
 
   private update(dt: number): void {
-    if (this.graphicsSettings.grassTufts) {
-      this.windTime += dt;
-      this.grassMat.setFloat('time', this.windTime);
-    }
 
     // Stream infinite chunks around player (count + ms budgeted per frame to prevent lag)
     this.world.updateStreaming(this.pos.x, this.pos.z);
@@ -7297,7 +7280,6 @@ export class VoxelEngine {
       this.camera.position.set(cx, this.pos.y + 8.5, cz);
       this.tempOrbitTarget.set(this.pos.x, this.pos.y + 1.0, this.pos.z);
       this.camera.setTarget(this.tempOrbitTarget);
-      this.grassMat.setVector3('cameraPos', this.camera.position);
       this.targetBox.setEnabled(false);
       this.crackBox.setEnabled(false);
       this.handMesh.setEnabled(false);
@@ -7377,9 +7359,6 @@ export class VoxelEngine {
     }
     this.updateTvScreenProjection();
     this.updatePcScreenProjection();
-    if (this.graphicsSettings.grassTufts) {
-      this.grassMat.setVector3('cameraPos', this.camera.position);
-    }
 
     this.powerGrid3D?.update(dt, this.pos);
     this.cityInteriors3D?.update(dt);

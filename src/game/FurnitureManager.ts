@@ -486,670 +486,354 @@ export class FurnitureManager {
     }
   }
 
+  private getCatalogPreviewUrl(id: string): string {
+    if (id === RED_KITCHEN_SET_ID) return renderKitchenPreviewDataUrl();
+    if (id === STOVE_GAS_SET_ID) return renderStoveGasPreviewDataUrl();
+    if (id === PC_SETUP_ID) return renderPcSetupPreviewDataUrl();
+    if (id === GRANITE_TABLE_ID) return renderGraniteTablePreviewDataUrl();
+    if (id === WHITE_CHAIR_ID) return renderWhiteChairPreviewDataUrl();
+    if (MICROWAVE_CORNER_IDS.has(id)) return renderCornerPreviewDataUrl(id);
+    if (LAUNDRY_CORNER_IDS.has(id)) return renderLaundryPreviewDataUrl(id);
+    if (PARROT_CAGE_IDS.has(id)) return renderParrotCagePreviewDataUrl();
+    if (GRANITE_FRUTEIRA_IDS.has(id)) return renderGraniteFruteiraPreviewDataUrl();
+    if (KITCHEN_SINK_5_IDS.has(id)) return renderKitchenSinkPreviewDataUrl();
+    if (MARBLE_DINING_IDS.has(id)) return renderMarbleDiningPreviewDataUrl(id);
+    if (TV_RACK_CLUTTER_IDS.has(id)) return renderTvRackPreviewDataUrl();
+    if (SANTA_FLOOR_RACK_IDS.has(id)) return renderSantaRackPreviewDataUrl(id);
+    if (BEIGE_SOFA_IDS.has(id)) return renderBeigeSofaPreviewDataUrl();
+    if (ROCKING_CHAIR_IDS.has(id)) return renderRockingChairPreviewDataUrl();
+    if (DOUBLE_BOX_BED_IDS.has(id)) return renderDoubleBoxBedPreviewDataUrl(id);
+    if (DARK_WARDROBE_IDS.has(id)) return renderDarkWardrobePreviewDataUrl();
+    if (PEDESTAL_FAN_IDS.has(id)) return renderPedestalFanPreviewDataUrl();
+    if (SONY_RACK_IDS.has(id)) return renderSonyRackPreviewDataUrl();
+    if (SUNFLOWER_VASE_IDS.has(id)) return renderSunflowerVasePreviewDataUrl();
+    if (TABLE_FAN_IDS.has(id)) return renderTableFanPreviewDataUrl();
+    if (IRON_GATE_IDS.has(id)) return renderIronGatePreviewDataUrl();
+    if (id === BRISANET_WIFI_BLACK_ID) return renderBrisanetBlackPreviewDataUrl();
+    if (BRISANET_WIFI_IDS.has(id)) return renderBrisanetWifiPreviewDataUrl();
+    if (CURTAIN_IDS.has(id)) return renderCurtainPreviewDataUrl();
+    if (WALL_SHELF_CLUTTER_IDS.has(id)) return renderWallShelfPreviewDataUrl();
+    if (BATHROOM_REAL_IDS.has(id)) return renderBathroomPreviewDataUrl(id);
+    return renderMediaPreviewDataUrl(id);
+  }
+
+  private ensureTemplateBuilt(furnitureId: string): FurnitureTemplate | undefined {
+    const existing = this.templates.get(furnitureId);
+    if (existing) return existing;
+    const def = FURNITURE_BY_ID[furnitureId];
+    if (!def || !def.isProcedural || this.disposed) return undefined;
+    if (!this.mediaMats) {
+      this.mediaMats = createMediaMaterials(this.scene);
+    }
+
+    const finalize = (fullMesh: Mesh): FurnitureTemplate => {
+      fullMesh.isPickable = false;
+      fullMesh.setEnabled(false);
+      const normBi = fullMesh.getBoundingInfo();
+      const localMin = normBi.boundingBox.minimum.clone();
+      const localMax = normBi.boundingBox.maximum.clone();
+      const size: [number, number, number] = [
+        Number((localMax.x - localMin.x).toFixed(2)),
+        Number((localMax.y - localMin.y).toFixed(2)),
+        Number((localMax.z - localMin.z).toFixed(2)),
+      ];
+      const previewUrl = this.pendingPreviews?.[def.id] || this.getCatalogPreviewUrl(def.id);
+      const tpl: FurnitureTemplate = { def, mesh: fullMesh, localMin, localMax, size, previewUrl };
+      this.templates.set(def.id, tpl);
+      return tpl;
+    };
+
+    const prevDirty = this.scene.blockMaterialDirtyMechanism;
+    this.scene.blockMaterialDirtyMechanism = true;
+    try {
+      if (def.id === RED_KITCHEN_SET_ID) {
+        const fullMesh = buildKitchenFullTemplateMesh(this.scene, this.material);
+        const carcass = buildKitchenCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.kitchenCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (def.id === STOVE_GAS_SET_ID) {
+        const fullMesh = buildStoveGasTemplateMesh(this.scene, this.material);
+        const carcass = buildStoveGasCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.stoveCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (def.id === PC_SETUP_ID) {
+        const fullMesh = buildPcSetupTemplateMesh(this.scene, this.material);
+        const carcass = buildPcSetupCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.pcCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (def.id === GRANITE_TABLE_ID) {
+        const fullMesh = buildGraniteTableTemplateMesh(this.scene, this.material);
+        const carcass = buildGraniteTableCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.graniteTableCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (def.id === WHITE_CHAIR_ID) {
+        const fullMesh = buildWhiteChairTemplateMesh(this.scene, this.material);
+        const carcass = buildWhiteChairCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.whiteChairCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (MICROWAVE_CORNER_IDS.has(def.id)) {
+        const fullMesh = buildCornerTemplateMesh(def.id, this.scene, this.material);
+        const carcass = buildCornerCarcassMesh(def.id, this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.cornerCarcassMeshes.set(def.id, carcass);
+        return finalize(fullMesh);
+      }
+      if (LAUNDRY_CORNER_IDS.has(def.id)) {
+        const fullMesh = buildLaundryTemplateMesh(def.id, this.scene, this.material);
+        const carcass = buildLaundryCarcassMesh(def.id, this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.laundryCarcassMeshes.set(def.id, carcass);
+        return finalize(fullMesh);
+      }
+      if (PARROT_CAGE_IDS.has(def.id)) {
+        const fullMesh = buildParrotCageTemplateMesh(this.scene, this.material);
+        const carcass = buildParrotCageCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.parrotCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (GRANITE_FRUTEIRA_IDS.has(def.id)) {
+        const fullMesh = buildGraniteFruteiraTemplateMesh(this.scene, this.material);
+        const carcass = buildGraniteFruteiraCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.fruteiraCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (KITCHEN_SINK_5_IDS.has(def.id)) {
+        const fullMesh = buildKitchenSinkTemplateMesh(this.scene, this.material);
+        const carcass = buildKitchenSinkCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.kitchenSinkCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (MARBLE_DINING_IDS.has(def.id)) {
+        const fullMesh =
+          def.id === MARBLE_TABLE_ID
+            ? buildMarbleTableTemplateMesh(this.scene, this.material)
+            : def.id === FLORAL_CHAIR_ID
+              ? buildFloralChairTemplateMesh(this.scene, this.material)
+              : buildMarbleSetBundleTemplateMesh(this.scene, this.material);
+        if (def.id === MARBLE_TABLE_ID) {
+          const c = buildMarbleTableCarcassMesh(this.scene, this.material);
+          c.isPickable = false;
+          c.setEnabled(false);
+          this.marbleTableCarcassMesh = c;
+        } else if (def.id === FLORAL_CHAIR_ID) {
+          const c = buildFloralChairCarcassMesh(this.scene, this.material);
+          c.isPickable = false;
+          c.setEnabled(false);
+          this.floralChairCarcassMesh = c;
+        }
+        return finalize(fullMesh);
+      }
+      if (TV_RACK_CLUTTER_IDS.has(def.id)) {
+        const fullMesh = buildTvRackTemplateMesh(this.scene, this.material);
+        const carcass = buildTvRackCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.tvRackCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (SANTA_FLOOR_RACK_IDS.has(def.id)) {
+        const isShelf = def.id === SANTA_WALL_SHELF_ID;
+        const fullMesh = isShelf
+          ? buildSantaShelfTemplateMesh(this.scene, this.material)
+          : buildFloorRackTemplateMesh(this.scene, this.material);
+        const carcass = isShelf
+          ? buildSantaShelfCarcassMesh(this.scene, this.material)
+          : buildFloorRackCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        if (isShelf) this.santaShelfCarcassMesh = carcass;
+        else this.floorRackCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (BEIGE_SOFA_IDS.has(def.id)) {
+        const fullMesh = buildBeigeSofaTemplateMesh(this.scene, this.material);
+        const carcass = buildBeigeSofaCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.beigeSofaCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (ROCKING_CHAIR_IDS.has(def.id)) {
+        const fullMesh = buildRockingChairTemplateMesh(this.scene, this.material);
+        const carcass = buildRockingChairCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.rockingChairCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (DOUBLE_BOX_BED_IDS.has(def.id)) {
+        const fullMesh = buildDoubleBoxBedTemplateMesh(this.scene, this.material, def.id);
+        const carcass = buildDoubleBoxBedCarcassMesh(this.scene, this.material, def.id);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.doubleBoxBedCarcassMeshes.set(def.id, carcass);
+        return finalize(fullMesh);
+      }
+      if (DARK_WARDROBE_IDS.has(def.id)) {
+        const fullMesh = buildDarkWardrobeTemplateMesh(this.scene, this.material);
+        const carcass = buildDarkWardrobeCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.darkWardrobeCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (PEDESTAL_FAN_IDS.has(def.id)) {
+        const fullMesh = buildPedestalFanTemplateMesh(this.scene, this.material);
+        const carcass = buildPedestalFanCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.pedestalFanCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (SONY_RACK_IDS.has(def.id)) {
+        const fullMesh = buildSonyRackTemplateMesh(this.scene, this.material);
+        const carcass = buildSonyRackCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.sonyRackCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (SUNFLOWER_VASE_IDS.has(def.id)) {
+        const fullMesh = buildSunflowerVaseTemplateMesh(this.scene, this.material);
+        const carcass = buildSunflowerVaseCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.sunflowerVaseCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (TABLE_FAN_IDS.has(def.id)) {
+        const fullMesh = buildTableFanTemplateMesh(this.scene, this.material);
+        const carcass = buildTableFanCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.tableFanCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (IRON_GATE_IDS.has(def.id)) {
+        const fullMesh = buildIronGateTemplateMesh(this.scene, this.material);
+        const carcass = buildIronGateCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.ironGateCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (def.id === BRISANET_WIFI_BLACK_ID) {
+        const fullMesh = buildBrisanetBlackTemplateMesh(this.scene, this.material);
+        const carcass = buildBrisanetBlackCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.brisanetBlackCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (BRISANET_WIFI_IDS.has(def.id)) {
+        const fullMesh = buildBrisanetWifiTemplateMesh(this.scene, this.material);
+        const carcass = buildBrisanetWifiCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.brisanetWifiCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (CURTAIN_IDS.has(def.id)) {
+        const fullMesh = buildCurtainTemplateMesh(this.scene, this.material);
+        const carcass = buildCurtainCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.curtainCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (WALL_SHELF_CLUTTER_IDS.has(def.id)) {
+        const fullMesh = buildWallShelfTemplateMesh(this.scene, this.material);
+        const carcass = buildWallShelfCarcassMesh(this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.wallShelfCarcassMesh = carcass;
+        return finalize(fullMesh);
+      }
+      if (BATHROOM_REAL_IDS.has(def.id)) {
+        const fullMesh = buildBathroomTemplateMesh(def.id, this.scene, this.material);
+        const carcass = buildBathroomCarcassMesh(def.id, this.scene, this.material);
+        carcass.isPickable = false;
+        carcass.setEnabled(false);
+        this.bathroomCarcassMeshes.set(def.id, carcass);
+        return finalize(fullMesh);
+      }
+      const mesh = buildMediaMesh(def.id, this.scene, this.material);
+      return finalize(mesh);
+    } finally {
+      this.scene.blockMaterialDirtyMechanism = prevDirty;
+    }
+  }
+
   public async loadAsync(onProgress?: (ratio: number) => void): Promise<void> {
     const previews: Record<string, string> = {};
 
     try {
-      // Register procedural Smart TVs, TV panels, racks, soundbar, console, and 5-block kitchen + fridge set
       this.mediaMats = createMediaMaterials(this.scene);
-      const totalItems = Math.max(1, FURNITURE_CATALOG.length);
-      let processedIdx = 0;
+
+      // Compute ONLY the templates that actually appear in the town or user save!
+      // All other ~35 heavy procedural sets build lazily when selected/placed (eliminates 300+ unused shaders at boot!).
+      const neededIds = new Set<string>();
+      for (const item of getDefaultTownFurniture()) {
+        if (!this.removedDefaults.has(item.uid)) neededIds.add(item.furnitureId);
+      }
+      for (const item of this.userPlaced) {
+        neededIds.add(item.furnitureId);
+      }
+
       for (const def of FURNITURE_CATALOG) {
-        processedIdx++;
-        if (processedIdx % 2 === 0) {
-          onProgress?.((processedIdx / totalItems) * 0.72);
-          await new Promise<void>((r) => setTimeout(r, 0));
-          if (this.disposed) return;
-        }
-        if (!def.isProcedural) continue;
-        if (def.id === RED_KITCHEN_SET_ID) {
-          const fullMesh = buildKitchenFullTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildKitchenCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.kitchenCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderKitchenPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, {
-            def,
-            mesh: fullMesh,
-            localMin,
-            localMax,
-            size,
-            previewUrl,
-          });
-          continue;
-        }
-        if (def.id === STOVE_GAS_SET_ID) {
-          const fullMesh = buildStoveGasTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildStoveGasCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.stoveCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderStoveGasPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, {
-            def,
-            mesh: fullMesh,
-            localMin,
-            localMax,
-            size,
-            previewUrl,
-          });
-          continue;
-        }
-        if (def.id === PC_SETUP_ID) {
-          const fullMesh = buildPcSetupTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildPcSetupCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.pcCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderPcSetupPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, {
-            def,
-            mesh: fullMesh,
-            localMin,
-            localMax,
-            size,
-            previewUrl,
-          });
-          continue;
-        }
-        if (def.id === GRANITE_TABLE_ID) {
-          const fullMesh = buildGraniteTableTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildGraniteTableCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.graniteTableCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderGraniteTablePreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (def.id === WHITE_CHAIR_ID) {
-          const fullMesh = buildWhiteChairTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildWhiteChairCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.whiteChairCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderWhiteChairPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (MICROWAVE_CORNER_IDS.has(def.id)) {
-          const fullMesh = buildCornerTemplateMesh(def.id, this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildCornerCarcassMesh(def.id, this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.cornerCarcassMeshes.set(def.id, carcass);
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderCornerPreviewDataUrl(def.id);
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (LAUNDRY_CORNER_IDS.has(def.id)) {
-          const fullMesh = buildLaundryTemplateMesh(def.id, this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildLaundryCarcassMesh(def.id, this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.laundryCarcassMeshes.set(def.id, carcass);
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderLaundryPreviewDataUrl(def.id);
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (PARROT_CAGE_IDS.has(def.id)) {
-          const fullMesh = buildParrotCageTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildParrotCageCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.parrotCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderParrotCagePreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (GRANITE_FRUTEIRA_IDS.has(def.id)) {
-          const fullMesh = buildGraniteFruteiraTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildGraniteFruteiraCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.fruteiraCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderGraniteFruteiraPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (KITCHEN_SINK_5_IDS.has(def.id)) {
-          const fullMesh = buildKitchenSinkTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildKitchenSinkCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.kitchenSinkCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderKitchenSinkPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (MARBLE_DINING_IDS.has(def.id)) {
-          const fullMesh =
-            def.id === MARBLE_TABLE_ID
-              ? buildMarbleTableTemplateMesh(this.scene, this.material)
-              : def.id === FLORAL_CHAIR_ID
-                ? buildFloralChairTemplateMesh(this.scene, this.material)
-                : buildMarbleSetBundleTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          if (def.id === MARBLE_TABLE_ID) {
-            const c = buildMarbleTableCarcassMesh(this.scene, this.material);
-            c.isPickable = false;
-            c.setEnabled(false);
-            this.marbleTableCarcassMesh = c;
-          } else if (def.id === FLORAL_CHAIR_ID) {
-            const c = buildFloralChairCarcassMesh(this.scene, this.material);
-            c.isPickable = false;
-            c.setEnabled(false);
-            this.floralChairCarcassMesh = c;
-          }
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderMarbleDiningPreviewDataUrl(def.id);
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (TV_RACK_CLUTTER_IDS.has(def.id)) {
-          const fullMesh = buildTvRackTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildTvRackCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.tvRackCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderTvRackPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (SANTA_FLOOR_RACK_IDS.has(def.id)) {
-          const isShelf = def.id === SANTA_WALL_SHELF_ID;
-          const fullMesh = isShelf
-            ? buildSantaShelfTemplateMesh(this.scene, this.material)
-            : buildFloorRackTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = isShelf
-            ? buildSantaShelfCarcassMesh(this.scene, this.material)
-            : buildFloorRackCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          if (isShelf) this.santaShelfCarcassMesh = carcass;
-          else this.floorRackCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderSantaRackPreviewDataUrl(def.id);
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (BEIGE_SOFA_IDS.has(def.id)) {
-          const fullMesh = buildBeigeSofaTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildBeigeSofaCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.beigeSofaCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderBeigeSofaPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (ROCKING_CHAIR_IDS.has(def.id)) {
-          const fullMesh = buildRockingChairTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildRockingChairCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.rockingChairCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderRockingChairPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (DOUBLE_BOX_BED_IDS.has(def.id)) {
-          const fullMesh = buildDoubleBoxBedTemplateMesh(this.scene, this.material, def.id);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildDoubleBoxBedCarcassMesh(this.scene, this.material, def.id);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.doubleBoxBedCarcassMeshes.set(def.id, carcass);
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderDoubleBoxBedPreviewDataUrl(def.id);
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (DARK_WARDROBE_IDS.has(def.id)) {
-          const fullMesh = buildDarkWardrobeTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildDarkWardrobeCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.darkWardrobeCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderDarkWardrobePreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (PEDESTAL_FAN_IDS.has(def.id)) {
-          const fullMesh = buildPedestalFanTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildPedestalFanCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.pedestalFanCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderPedestalFanPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (SONY_RACK_IDS.has(def.id)) {
-          const fullMesh = buildSonyRackTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildSonyRackCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.sonyRackCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderSonyRackPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (SUNFLOWER_VASE_IDS.has(def.id)) {
-          const fullMesh = buildSunflowerVaseTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildSunflowerVaseCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.sunflowerVaseCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderSunflowerVasePreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (TABLE_FAN_IDS.has(def.id)) {
-          const fullMesh = buildTableFanTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildTableFanCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.tableFanCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderTableFanPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (IRON_GATE_IDS.has(def.id)) {
-          const fullMesh = buildIronGateTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildIronGateCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.ironGateCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderIronGatePreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (def.id === BRISANET_WIFI_BLACK_ID) {
-          const fullMesh = buildBrisanetBlackTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildBrisanetBlackCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.brisanetBlackCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderBrisanetBlackPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (BRISANET_WIFI_IDS.has(def.id)) {
-          const fullMesh = buildBrisanetWifiTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildBrisanetWifiCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.brisanetWifiCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderBrisanetWifiPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (CURTAIN_IDS.has(def.id)) {
-          const fullMesh = buildCurtainTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildCurtainCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.curtainCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderCurtainPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (WALL_SHELF_CLUTTER_IDS.has(def.id)) {
-          const fullMesh = buildWallShelfTemplateMesh(this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildWallShelfCarcassMesh(this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.wallShelfCarcassMesh = carcass;
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderWallShelfPreviewDataUrl();
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        if (BATHROOM_REAL_IDS.has(def.id)) {
-          const fullMesh = buildBathroomTemplateMesh(def.id, this.scene, this.material);
-          fullMesh.isPickable = false;
-          fullMesh.setEnabled(false);
-          const carcass = buildBathroomCarcassMesh(def.id, this.scene, this.material);
-          carcass.isPickable = false;
-          carcass.setEnabled(false);
-          this.bathroomCarcassMeshes.set(def.id, carcass);
-          const normBi = fullMesh.getBoundingInfo();
-          const localMin = normBi.boundingBox.minimum.clone();
-          const localMax = normBi.boundingBox.maximum.clone();
-          const size: [number, number, number] = [
-            Number((localMax.x - localMin.x).toFixed(2)),
-            Number((localMax.y - localMin.y).toFixed(2)),
-            Number((localMax.z - localMin.z).toFixed(2)),
-          ];
-          const previewUrl = renderBathroomPreviewDataUrl(def.id);
-          previews[def.id] = previewUrl;
-          this.templates.set(def.id, { def, mesh: fullMesh, localMin, localMax, size, previewUrl });
-          continue;
-        }
-        const mesh = buildMediaMesh(def.id, this.scene, this.material);
-        mesh.isPickable = false;
-        mesh.setEnabled(false);
-        const normBi = mesh.getBoundingInfo();
-        const localMin = normBi.boundingBox.minimum.clone();
-        const localMax = normBi.boundingBox.maximum.clone();
-        const size: [number, number, number] = [
-          Number((localMax.x - localMin.x).toFixed(2)),
-          Number((localMax.y - localMin.y).toFixed(2)),
-          Number((localMax.z - localMin.z).toFixed(2)),
-        ];
-        const previewUrl = renderMediaPreviewDataUrl(def.id);
-        previews[def.id] = previewUrl;
-        this.templates.set(def.id, {
-          def,
-          mesh,
-          localMin,
-          localMax,
-          size,
-          previewUrl,
-        });
+        previews[def.id] = this.getCatalogPreviewUrl(def.id);
+      }
+      this.pendingPreviews = previews;
+
+      const neededList = Array.from(neededIds).filter((id) => FURNITURE_BY_ID[id]?.isProcedural);
+      const totalNeeded = Math.max(1, neededList.length);
+      for (let i = 0; i < neededList.length; i++) {
+        if (this.disposed) return;
+        this.ensureTemplateBuilt(neededList[i]);
+        onProgress?.(((i + 1) / totalNeeded) * 0.55);
+        await new Promise<void>((r) => setTimeout(r, 0));
       }
 
       this.loaded = true;
-      onProgress?.(0.75);
+      onProgress?.(0.6);
       await this.spawnAllSavedAndDefaultsAsync((spRatio) => {
-        onProgress?.(0.75 + spRatio * 0.25);
+        onProgress?.(0.6 + spRatio * 0.4);
       });
       if (this.disposed) return;
       onProgress?.(1);
       this.onReadyCallback?.({ ...previews });
-      this.pendingPreviews = previews;
-
     } catch (err) {
       console.error('Erro ao inicializar móveis procedurais:', err);
     }
   }
 
   public startPreviewCapture(): void {
+    // Pure Canvas2D previews are already instant & zero-GPU; skip heavy 3D offscreen preview baking on boot/catalog open
     if (this.previewCaptureStarted || !this.pendingPreviews || this.disposed) return;
     this.previewCaptureStarted = true;
-    void this.captureReal3DPreviewsAsync(this.pendingPreviews);
   }
 
   private async spawnAllSavedAndDefaultsAsync(onProgress?: (ratio: number) => void): Promise<void> {
@@ -1307,7 +991,7 @@ export class FurnitureManager {
   }
 
   private spawnInstance(item: PlacedFurniture): ActiveFurnitureInstance | null {
-    const tpl = this.templates.get(item.furnitureId);
+    const tpl = this.ensureTemplateBuilt(item.furnitureId);
     if (!tpl) return null;
 
     let mesh: InstancedMesh | Mesh;
@@ -2457,7 +2141,7 @@ export class FurnitureManager {
     if (fid !== 'tv_home_theater' && fid !== 'tv_panel_ripado') return false;
     const targetY = Number((floorY + TV_PAIR_LIFT_Y).toFixed(3));
     if (inst.data.y >= targetY - 0.04) return false;
-    const tpl = this.templates.get(fid);
+    const tpl = this.ensureTemplateBuilt(fid);
     if (!tpl) return false;
 
     inst.data.y = targetY;
@@ -3231,7 +2915,7 @@ export class FurnitureManager {
   }
 
   public getTemplate(furnitureId: string): FurnitureTemplate | undefined {
-    return this.templates.get(furnitureId);
+    return this.ensureTemplateBuilt(furnitureId);
   }
 
   public getAllSizes(): Record<string, [number, number, number]> {
@@ -3249,7 +2933,7 @@ export class FurnitureManager {
     z: number,
     yaw: number
   ): AABB | null {
-    const tpl = this.templates.get(furnitureId);
+    const tpl = this.ensureTemplateBuilt(furnitureId);
     if (!tpl) return null;
     return computeRotatedAABB(tpl.localMin, tpl.localMax, x, y, z, yaw);
   }
@@ -3260,7 +2944,7 @@ export class FurnitureManager {
     nz: number,
     yaw: number
   ): number {
-    const tpl = this.templates.get(furnitureId);
+    const tpl = this.ensureTemplateBuilt(furnitureId);
     if (!tpl) return 0.35;
     const box = computeRotatedAABB(tpl.localMin, tpl.localMax, 0, 0, 0, yaw);
     if (Math.abs(nx) > 0.5) {
@@ -3295,7 +2979,7 @@ export class FurnitureManager {
         this.ghostMesh.dispose();
         this.ghostMesh = null;
       }
-      const tpl = this.templates.get(furnitureId);
+      const tpl = this.ensureTemplateBuilt(furnitureId);
       if (!tpl) return;
       const clone = tpl.mesh.clone(`furn_ghost_${furnitureId}`, null, true, false);
       clone.material = this.ghostMaterial;

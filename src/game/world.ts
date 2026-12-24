@@ -386,8 +386,8 @@ export class VoxelWorld {
   private unloadRadius = UNLOAD_RADIUS;
   private maxGenPerFrame = MAX_GEN_PER_FRAME;
   private maxMeshPerFrame = MAX_MESH_PER_FRAME;
-  private chunkBuildBudgetMs = 6;
-  private grassTuftsEnabled = true;
+  private chunkBuildBudgetMs = 4;
+  private grassTuftsEnabled = false;
   private lastStreamCx = Number.NaN;
   private lastStreamCz = Number.NaN;
   private lastMissingScanComplete = false;
