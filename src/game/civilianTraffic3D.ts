@@ -7,6 +7,7 @@ import {
   TransformNode,
   Vector3,
 } from '@babylonjs/core';
+import { rayIntersectVehicleObb, type VehicleRayHit } from './worldSimulation';
 
 interface Waypoint {
   x: number;
@@ -17,6 +18,7 @@ type BodyKind = 'sedan' | 'hatch' | 'pickup' | 'suv';
 
 interface TrafficCar {
   id: string;
+  kind: BodyKind;
   root: TransformNode;
   wheels: Mesh[];
   waypoints: Waypoint[];
@@ -26,6 +28,13 @@ interface TrafficCar {
   yaw: number;
   speed: number;
   baseSpeed: number;
+  halfW: number;
+  halfL: number;
+  height: number;
+  hp: number;
+  panicTimer: number;
+  hazardTimer: number;
+  joltPitch: number;
   visible: boolean;
 }
 
@@ -132,6 +141,8 @@ export class CivilianTraffic3D {
   private tailLightMat: StandardMaterial;
   private isNight = false;
   private disposed = false;
+  private posScratch: Array<{ x: number; z: number }> = [];
+  private hazardBlinkPhase = 0;
 
   constructor(scene: Scene) {
     this.scene = scene;
@@ -283,6 +294,7 @@ export class CivilianTraffic3D {
 
     return {
       id,
+      kind,
       root: car,
       wheels,
       waypoints,
@@ -292,8 +304,95 @@ export class CivilianTraffic3D {
       yaw: initYaw,
       speed: baseSpeed * 0.6,
       baseSpeed,
+      halfW: width * 0.52,
+      halfL: len * 0.52,
+      height: 0.62 + bodyH * 0.5 + cabH,
+      hp: 100,
+      panicTimer: 0,
+      hazardTimer: 0,
+      joltPitch: 0,
       visible: true,
     };
+  }
+
+  public getTrafficPositions(): Array<{ x: number; z: number }> {
+    this.posScratch.length = 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      this.posScratch.push({ x: c.x, z: c.z });
+    }
+    return this.posScratch;
+  }
+
+  public raycastHit(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number
+  ): (VehicleRayHit & { carId: string; kind: BodyKind; hp: number }) | null {
+    let best: (VehicleRayHit & { carId: string; kind: BodyKind; hp: number }) | null = null;
+    let bestDist = maxDist;
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      const hit = rayIntersectVehicleObb(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        bestDist,
+        car.x,
+        ROAD_SURFACE_Y,
+        car.z,
+        car.yaw,
+        car.halfW,
+        car.halfL,
+        car.height
+      );
+      if (hit && hit.dist < bestDist) {
+        bestDist = hit.dist;
+        best = { ...hit, carId: car.id, kind: car.kind, hp: car.hp };
+      }
+    }
+    return best;
+  }
+
+  public applyBulletImpact(carId: string, damage: number): {
+    hp: number;
+    stopped: boolean;
+    x: number;
+    z: number;
+  } | null {
+    const car = this.cars.find((c) => c.id === carId);
+    if (!car) return null;
+    car.hp = Math.max(0, car.hp - Math.max(5, damage * 0.32));
+    car.joltPitch = (Math.random() - 0.5) * 0.08;
+    car.hazardTimer = 18;
+    if (car.hp <= 15) {
+      // Heavily damaged vehicle stops with hazards on (cannot keep driving magically!)
+      car.panicTimer = 0;
+      car.speed = 0;
+    } else {
+      // Driver floors it briefly in panic to flee the gunfire!
+      car.panicTimer = 7;
+    }
+    return { hp: Math.round(car.hp), stopped: car.hp <= 15, x: car.x, z: car.z };
+  }
+
+  public notifyGunshotNear(gx: number, gz: number, radius = 28): void {
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (car.hp <= 15) continue;
+      const d = Math.hypot(car.x - gx, car.z - gz);
+      if (d <= radius) {
+        car.panicTimer = Math.max(car.panicTimer, 5.5);
+        car.hazardTimer = Math.max(car.hazardTimer, 8);
+      }
+    }
   }
 
   public setNightMode(isNight: boolean): void {
@@ -310,8 +409,22 @@ export class CivilianTraffic3D {
   ): void {
     if (this.disposed) return;
 
+    this.hazardBlinkPhase += dt * 4.5;
+    let anyHazard = false;
+
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
+      if (car.panicTimer > 0) car.panicTimer -= dt;
+      if (car.hazardTimer > 0) {
+        car.hazardTimer -= dt;
+        anyHazard = true;
+      }
+      if (Math.abs(car.joltPitch) > 0.001) {
+        car.joltPitch *= Math.max(0, 1 - dt * 10);
+      } else {
+        car.joltPitch = 0;
+      }
+
       const distPlayer = Math.hypot(playerPos.x - car.x, playerPos.z - car.z);
 
       // Cheap distance culling when far away
@@ -321,7 +434,23 @@ export class CivilianTraffic3D {
         car.root.setEnabled(wantVis);
       }
 
-      // Check forward clearance (player, player's vehicle, police cars, or another traffic car in same lane)
+      // Disabled car stays stopped safely on the right lane with hazards blinking
+      if (car.hp <= 15) {
+        car.speed *= Math.max(0, 1 - dt * 4.2);
+        if (car.hazardTimer <= 0) {
+          // Recover very slowly only when player is far away so traffic stays alive
+          if (distPlayer > 85) {
+            car.hp = 100;
+            car.hazardTimer = 0;
+          }
+        }
+        if (car.visible) {
+          car.root.rotation.x = car.joltPitch;
+        }
+        continue;
+      }
+
+      // Check forward clearance (player, player's vehicle, police cars, crime scene tapes, or another traffic car in same lane)
       let shouldBrake = false;
       const fwdX = Math.sin(car.yaw);
       const fwdZ = Math.cos(car.yaw);
@@ -342,7 +471,7 @@ export class CivilianTraffic3D {
         for (let j = 0; j < this.cars.length; j++) {
           if (i === j) continue;
           const o = this.cars[j];
-          if (checkObstacle(o.x, o.z, 1.5, 7.2, 1.85)) {
+          if (checkObstacle(o.x, o.z, 1.5, 7.6, 1.9)) {
             shouldBrake = true;
             break;
           }
@@ -351,15 +480,16 @@ export class CivilianTraffic3D {
       if (!shouldBrake && otherCars.length > 0) {
         for (let k = 0; k < otherCars.length; k++) {
           const oc = otherCars[k];
-          if (checkObstacle(oc.x, oc.z, 1.5, 7.0, 1.85)) {
+          if (checkObstacle(oc.x, oc.z, 1.5, 7.4, 2.0)) {
             shouldBrake = true;
             break;
           }
         }
       }
 
-      const targetSpeed = shouldBrake ? 0 : car.baseSpeed;
-      car.speed += (targetSpeed - car.speed) * Math.min(1, dt * 3.4);
+      const desiredBase = car.panicTimer > 0 ? car.baseSpeed * 1.45 : car.baseSpeed;
+      const targetSpeed = shouldBrake ? 0 : desiredBase;
+      car.speed += (targetSpeed - car.speed) * Math.min(1, dt * (shouldBrake ? 5.2 : 3.2));
 
       const wp = car.waypoints[car.wpIdx];
       const dx = wp.x - car.x;
@@ -378,6 +508,7 @@ export class CivilianTraffic3D {
       if (car.visible) {
         car.root.position.set(car.x, ROAD_SURFACE_Y, car.z);
         car.root.rotation.y = car.yaw;
+        car.root.rotation.x = car.joltPitch;
         if (car.speed > 0.05) {
           const spin = car.speed * dt * 2.9;
           for (let wi = 0; wi < car.wheels.length; wi++) {
@@ -385,6 +516,15 @@ export class CivilianTraffic3D {
           }
         }
       }
+    }
+
+    if (anyHazard) {
+      const blink = Math.sin(this.hazardBlinkPhase) > 0;
+      this.tailLightMat.emissiveColor = blink
+        ? new Color3(1.0, 0.45, 0.05)
+        : new Color3(this.isNight ? 0.95 : 0.32, this.isNight ? 0.12 : 0.05, this.isNight ? 0.12 : 0.05);
+    } else if (!this.isNight) {
+      this.tailLightMat.emissiveColor = new Color3(0.32, 0.05, 0.05);
     }
   }
 

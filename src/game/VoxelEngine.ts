@@ -125,6 +125,7 @@ import {
 } from './npcCity3D';
 import { CrimeScene3D, CrimeSceneReport } from './crimeScene3D';
 import { CivilianTraffic3D } from './civilianTraffic3D';
+import { worldSim } from './worldSimulation';
 import type { NpcActionId, NpcDialogSnapshot } from './npcCatalog';
 
 export type TimeOfDay = 'day' | 'sunset' | 'night';
@@ -392,6 +393,7 @@ export class VoxelEngine {
   private crimeScene3D: CrimeScene3D | null = null;
   private civilianTraffic3D: CivilianTraffic3D | null = null;
   private trafficObstacleScratch: Array<{ x: number; z: number }> = [];
+  private policeObstacleScratch: Array<{ x: number; z: number }> = [];
   private totalGameMinutes = 8 * 60;
   private npcNearbyThrottle = 0;
   private lastNearbyNpcKey = '';
@@ -4076,6 +4078,7 @@ export class VoxelEngine {
       x: number;
       z: number;
       name: string;
+      gender: 'm' | 'f';
       npcId: string;
       isPolice: boolean;
       wounded?: boolean;
@@ -4090,7 +4093,40 @@ export class VoxelEngine {
       const shotDir = new Vector3(baseDir.x + sx, baseDir.y + sy, baseDir.z + sz).normalize();
 
       const blockHit = this.raycastCombined(eyePos.x, eyePos.y, eyePos.z, shotDir.x, shotDir.y, shotDir.z, spec.range);
-      const maxNpcDist = blockHit.kind === 'voxel' ? blockHit.voxel.distance : blockHit.kind === 'furniture' ? blockHit.furn.distance : spec.range;
+      let maxEntityDist = blockHit.kind === 'voxel' ? blockHit.voxel.distance : blockHit.kind === 'furniture' ? blockHit.furn.distance : spec.range;
+
+      // Unified ballistic cover check: vehicles (player cars, civilian traffic, police viaturas) STOP bullets!
+      type VehHitKind =
+        | { kind: 'player'; carId: string; dist: number; x: number; y: number; z: number }
+        | { kind: 'traffic'; carId: string; dist: number; x: number; y: number; z: number }
+        | { kind: 'police'; carId: string; dist: number; x: number; y: number; z: number; isCabin: boolean };
+      let closestVehHit: VehHitKind | null = null;
+
+      const pCarHit = this.vehicles3D?.raycastHit(eyePos.x, eyePos.y, eyePos.z, shotDir.x, shotDir.y, shotDir.z, maxEntityDist);
+      if (pCarHit && pCarHit.dist < maxEntityDist) {
+        maxEntityDist = pCarHit.dist;
+        closestVehHit = { kind: 'player', carId: pCarHit.carId, dist: pCarHit.dist, x: pCarHit.x, y: pCarHit.y, z: pCarHit.z };
+      }
+
+      const tCarHit = this.civilianTraffic3D?.raycastHit(eyePos.x, eyePos.y, eyePos.z, shotDir.x, shotDir.y, shotDir.z, maxEntityDist);
+      if (tCarHit && tCarHit.dist < maxEntityDist) {
+        maxEntityDist = tCarHit.dist;
+        closestVehHit = { kind: 'traffic', carId: tCarHit.carId, dist: tCarHit.dist, x: tCarHit.x, y: tCarHit.y, z: tCarHit.z };
+      }
+
+      const pmCarHit = this.npcCity3D?.raycastPoliceCarHit(eyePos.x, eyePos.y, eyePos.z, shotDir.x, shotDir.y, shotDir.z, maxEntityDist);
+      if (pmCarHit && pmCarHit.dist < maxEntityDist) {
+        maxEntityDist = pmCarHit.dist;
+        closestVehHit = {
+          kind: 'police',
+          carId: pmCarHit.carId,
+          dist: pmCarHit.dist,
+          x: pmCarHit.x,
+          y: pmCarHit.y,
+          z: pmCarHit.z,
+          isCabin: pmCarHit.isCabin,
+        };
+      }
 
       const npcRes = this.npcCity3D?.hitscanShootNpc(
         eyePos.x,
@@ -4099,11 +4135,11 @@ export class VoxelEngine {
         shotDir.x,
         shotDir.y,
         shotDir.z,
-        maxNpcDist,
+        maxEntityDist,
         spec.damage
       );
 
-      let endPt = eyePos.add(shotDir.scale(maxNpcDist));
+      let endPt = eyePos.add(shotDir.scale(maxEntityDist));
       if (npcRes?.hit && npcRes.x !== undefined && npcRes.y !== undefined && npcRes.z !== undefined) {
         anyHit = true;
         if (npcRes.headshot) anyHead = true;
@@ -4113,15 +4149,32 @@ export class VoxelEngine {
             x: npcRes.x,
             z: npcRes.z,
             name: npcRes.name ?? 'Morador',
+            gender: npcRes.gender ?? 'm',
             npcId: npcRes.npcId ?? '',
             isPolice: Boolean(npcRes.isPolice),
             wounded: Boolean(npcRes.wounded),
             finishedOff: Boolean(npcRes.finishedOff),
           };
         }
-        const hitY = npcRes.y + (npcRes.headshot ? 1.55 : npcRes.wounded ? 0.3 : 1.05);
+        const hitY = npcRes.y + (npcRes.headshot ? 1.55 : npcRes.hitZone === 'legs' ? 0.55 : npcRes.wounded ? 0.3 : 1.05);
         endPt = new Vector3(npcRes.x, hitY, npcRes.z);
         this.spawnBloodParticles(endPt.x, endPt.y, endPt.z, npcRes.killed ? 14 : npcRes.wounded ? 10 : 6);
+      } else if (closestVehHit) {
+        anyHit = true;
+        endPt = new Vector3(closestVehHit.x, closestVehHit.y, closestVehHit.z);
+        if (closestVehHit.kind === 'player' && this.vehicles3D) {
+          const res = this.vehicles3D.applyBulletImpact(closestVehHit.carId, spec.damage, shotDir.x, shotDir.z);
+          if (res?.disabled) {
+            this.callbacks.onToast?.(`🔧 ${res.carName} ficou muito danificado pelos tiros!`);
+          }
+        } else if (closestVehHit.kind === 'traffic' && this.civilianTraffic3D) {
+          const res = this.civilianTraffic3D.applyBulletImpact(closestVehHit.carId, spec.damage);
+          if (res?.stopped) {
+            this.callbacks.onToast?.('🚗 Carro do trânsito parou avariado com pisca-alerta ligado!');
+          }
+        } else if (closestVehHit.kind === 'police' && this.npcCity3D) {
+          this.npcCity3D.applyPoliceCarBulletImpact(closestVehHit.carId, spec.damage, closestVehHit.isCabin);
+        }
       }
 
       if (p < 2 || spec.pellets === 1) {
@@ -4135,17 +4188,46 @@ export class VoxelEngine {
       soundManager.playHitMarker(anyHead || anyKilled);
     }
 
-    // Panic nearby civilians on gunshot
-    this.npcCity3D?.panicNearbyNpcs(this.pos.x, this.pos.z, 24);
+    // Panic nearby civilian traffic cars & pedestrians with shared WorldSimulation incident memory!
+    this.civilianTraffic3D?.notifyGunshotNear(this.pos.x, this.pos.z, 28);
 
     if (killedInfo && this.npcCity3D) {
       if (killedInfo.finishedOff) {
         this.crimeScene3D?.markCustomVictimFinishedOff(killedInfo.name);
+        worldSim.updateVictimStatus(null, killedInfo.name, 'dead');
         this.callbacks.onToast?.(`💀 Você finalizou ${killedInfo.name}! O SAMU vai constatar óbito e chamar o IML.`);
+        this.npcCity3D.panicNearbyNpcs(this.pos.x, this.pos.z, 24);
       } else {
-        // Real witness line-of-sight check: did anyone see you shoot them?
-        const witness = this.npcCity3D.checkWitnesses(killedInfo.x, killedInfo.z, killedInfo.npcId);
         const streetName = this.npcCity3D.getStreetNameAt(killedInfo.x, killedInfo.z);
+        // Real witness line-of-sight check first so incident & NPC memories share the exact same ID!
+        const inc = worldSim.recordIncident({
+          kind: killedInfo.isPolice ? 'tiroteio' : 'homicidio',
+          x: killedInfo.x,
+          z: killedInfo.z,
+          streetName,
+          witnessed: false,
+          victim: {
+            npcId: killedInfo.npcId,
+            name: killedInfo.name,
+            gender: killedInfo.gender,
+            wounded: Boolean(killedInfo.wounded),
+            x: killedInfo.x,
+            z: killedInfo.z,
+          },
+        });
+        const witness = this.npcCity3D.checkWitnesses(killedInfo.x, killedInfo.z, killedInfo.npcId, inc.id);
+        this.npcCity3D.panicNearbyNpcs(this.pos.x, this.pos.z, 26, inc.id);
+        if (witness.witnessed) {
+          worldSim.recordIncident({
+            kind: killedInfo.isPolice ? 'tiroteio' : 'homicidio',
+            x: killedInfo.x,
+            z: killedInfo.z,
+            streetName,
+            witnessed: true,
+            wantedClothesDesc: witness.clothesDesc,
+            witnesses: witness.witnessList,
+          });
+        }
         if (killedInfo.wounded) {
           this.callbacks.onToast?.(
             `🩸 ${killedInfo.name} caiu ferido mas ainda respira! Atire novamente para finalizar ou fuja antes da ambulância!`
@@ -4160,6 +4242,8 @@ export class VoxelEngine {
           witnessed: witness.witnessed,
           clothesDesc: witness.clothesDesc,
           victimWounded: Boolean(killedInfo.wounded),
+          incidentId: inc.id,
+          realWitnesses: witness.witnessList,
         });
         this.npcCity3D.alertPolicePatrolAt(
           killedInfo.x,
@@ -4172,11 +4256,13 @@ export class VoxelEngine {
               : 'Homicídio'
         );
       }
-    } else if (this.npcCity3D && Math.random() < 0.42) {
-      // Stray shots still draw delayed police patrol to check the street noise!
-      const witness = this.npcCity3D.checkWitnesses(this.pos.x, this.pos.z);
-      if (witness.policeSaw) {
-        this.npcCity3D.alertPolicePatrolAt(this.pos.x, this.pos.z, true, 'Disparos em via pública');
+    } else if (this.npcCity3D) {
+      this.npcCity3D.panicNearbyNpcs(this.pos.x, this.pos.z, 22);
+      if (Math.random() < 0.42) {
+        const witness = this.npcCity3D.checkWitnesses(this.pos.x, this.pos.z);
+        if (witness.policeSaw) {
+          this.npcCity3D.alertPolicePatrolAt(this.pos.x, this.pos.z, true, 'Disparos em via pública');
+        }
       }
     }
 
@@ -7393,12 +7479,22 @@ export class VoxelEngine {
     this.updateTvScreenProjection();
     this.updatePcScreenProjection();
 
+    worldSim.tick(dt);
     this.powerGrid3D?.update(dt, this.pos);
     this.cityInteriors3D?.update(dt);
+    this.policeObstacleScratch.length = 0;
+    if (this.vehicles3D) {
+      const playerCars = this.vehicles3D.getCarWorldPositions();
+      for (let i = 0; i < playerCars.length; i++) this.policeObstacleScratch.push(playerCars[i]);
+    }
+    if (this.civilianTraffic3D) {
+      const trafficCars = this.civilianTraffic3D.getTrafficPositions();
+      for (let i = 0; i < trafficCars.length; i++) this.policeObstacleScratch.push(trafficCars[i]);
+    }
     this.npcCity3D?.update(
       dt,
       this.pos,
-      this.vehicles3D ? this.vehicles3D.getCarWorldPositions() : [],
+      this.policeObstacleScratch,
       this.camera.position,
       this.activeVehicle !== null || this.modalOpen
     );

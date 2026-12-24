@@ -11,6 +11,7 @@ import {
   VertexData,
 } from '@babylonjs/core';
 import type { AABB } from './shapes';
+import { rayIntersectVehicleObb, type VehicleRayHit } from './worldSimulation';
 
 export type VehicleSeatIndex = 0 | 1 | 2;
 
@@ -89,6 +90,7 @@ interface CarInstance {
   yawVel: number;
   bumpActiveUntilMs: number;
   lastImpactMs: number;
+  hp: number;
   dirtyNet: boolean;
   // Remote interpolation targets
   targetX: number;
@@ -563,6 +565,7 @@ export class Vehicles3D {
       yawVel: 0,
       bumpActiveUntilMs: 0,
       lastImpactMs: 0,
+      hp: 100,
       dirtyNet: false,
       targetX: x,
       targetY: y,
@@ -1657,6 +1660,7 @@ export class Vehicles3D {
       car.yawVel = 0;
       car.bumpActiveUntilMs = 0;
       car.lastImpactMs = 0;
+      car.hp = 100;
       car.dirtyNet = false;
       car.targetX = def.x;
       car.targetY = 6.082;
@@ -1679,6 +1683,78 @@ export class Vehicles3D {
       out.push({ x: car.x, z: car.z });
     }
     return out;
+  }
+
+  public raycastHit(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number
+  ): (VehicleRayHit & { carId: string; carName: string; hp: number; occupied: boolean }) | null {
+    let best: (VehicleRayHit & { carId: string; carName: string; hp: number; occupied: boolean }) | null = null;
+    let bestDist = maxDist;
+    for (const car of this.cars.values()) {
+      const hit = rayIntersectVehicleObb(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        bestDist,
+        car.x,
+        car.y,
+        car.z,
+        car.yaw,
+        car.halfW,
+        car.halfL,
+        car.roofY
+      );
+      if (hit && hit.dist < bestDist) {
+        bestDist = hit.dist;
+        best = {
+          ...hit,
+          carId: car.id,
+          carName: car.name,
+          hp: car.hp,
+          occupied: car.seats.some((s) => s !== null),
+        };
+      }
+    }
+    return best;
+  }
+
+  public applyBulletImpact(carId: string, damage: number, shotDirX: number, shotDirZ: number): {
+    hp: number;
+    disabled: boolean;
+    carName: string;
+    x: number;
+    z: number;
+  } | null {
+    const car = this.cars.get(carId);
+    if (!car) return null;
+    const prevHp = car.hp;
+    car.hp = Math.max(0, car.hp - Math.max(4, damage * 0.28));
+    // Physical suspension jolt & slight lateral impulse on impact
+    car.pitchVel += (Math.random() - 0.5) * 0.45;
+    car.rollVel += (Math.random() - 0.5) * 0.65;
+    car.knockVx += shotDirX * 0.22;
+    car.knockVz += shotDirZ * 0.22;
+    car.bumpActiveUntilMs = Math.max(car.bumpActiveUntilMs, performance.now() + 260);
+    if (car.hp <= 0) {
+      car.speed *= 0.2;
+    }
+    this.onImpactCallback?.(0.32, 'car');
+    return {
+      hp: Math.round(car.hp),
+      disabled: prevHp > 0 && car.hp <= 0,
+      carName: car.name,
+      x: car.x,
+      z: car.z,
+    };
   }
 
   public dispose(): void {

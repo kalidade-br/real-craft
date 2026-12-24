@@ -34,6 +34,12 @@ import {
 import { getTownSidewalkCells, SidewalkCell } from './town';
 import { generateAmbientBubble, generateStreetChatter } from './realisticDialogue';
 import { isSpeechActive, speakText, type VoiceRole } from './voiceEngine';
+import {
+  rayIntersectVehicleObb,
+  worldSim,
+  type RealWitnessRecord,
+  type VehicleRayHit,
+} from './worldSimulation';
 
 export interface NearbyNpcInfo {
   id: string;
@@ -111,6 +117,8 @@ type NpcBehavior =
   | 'chat_npc'
   | 'react'
   | 'flee'
+  | 'cover'
+  | 'observe'
   | 'follow'
   | 'dialog'
   | 'stopped'
@@ -170,6 +178,14 @@ interface PedestrianEntity {
   handsUpTimer?: number;
   robbedCooldown?: number;
   weaponKind?: 'pistol' | 'rifle';
+  staggerTimer?: number;
+  staggerDirX?: number;
+  staggerDirZ?: number;
+  limpTimer?: number;
+  coverX?: number;
+  coverZ?: number;
+  observeX?: number;
+  observeZ?: number;
   customMeta?: {
     name: string;
     personalityLabel: string;
@@ -398,6 +414,16 @@ export class NpcCity3D {
   private cellmateChatCooldown = 14;
   private autoStopCooldown = 14;
   private recentCrimeMemoryTimer = 0;
+  private aiFrameTick = 0;
+  private policeCarHp = new Map<string, number>();
+  private dispatchedSceneCarId: string | null = null;
+  private dispatchedSceneTarget: {
+    x: number;
+    z: number;
+    witnessed: boolean;
+    reasonLabel: string;
+    timer: number;
+  } | null = null;
   private pendingPoliceDispatch: {
     timer: number;
     x: number;
@@ -1999,6 +2025,80 @@ export class NpcCity3D {
     return out;
   }
 
+  public raycastPoliceCarHit(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number
+  ): (VehicleRayHit & { carId: string; unitNumber: string; parked: boolean }) | null {
+    let best: (VehicleRayHit & { carId: string; unitNumber: string; parked: boolean }) | null = null;
+    let bestDist = maxDist;
+    for (let i = 0; i < this.policeCars.length; i++) {
+      const car = this.policeCars[i];
+      if (!car.active) continue;
+      const halfW = car.model === 'pickup' ? 1.06 : 0.96;
+      const halfL = car.model === 'pickup' ? 2.55 : 2.15;
+      const height = car.model === 'pickup' ? 1.88 : 1.62;
+      const hit = rayIntersectVehicleObb(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        bestDist,
+        car.x,
+        car.y,
+        car.z,
+        car.yaw,
+        halfW,
+        halfL,
+        height
+      );
+      if (hit && hit.dist < bestDist) {
+        bestDist = hit.dist;
+        best = {
+          ...hit,
+          carId: car.id,
+          unitNumber: car.unitNumber,
+          parked: car.parked,
+        };
+      }
+    }
+    return best;
+  }
+
+  public applyPoliceCarBulletImpact(
+    carId: string,
+    damage: number,
+    isCabin: boolean
+  ): { x: number; z: number; unitNumber: string; hp: number; alerted: boolean } | null {
+    const car = this.policeCars.find((c) => c.id === carId);
+    if (!car) return null;
+    const prevHp = this.policeCarHp.get(carId) ?? 120;
+    const nextHp = Math.max(0, prevHp - Math.max(5, damage * 0.28));
+    this.policeCarHp.set(carId, nextHp);
+    car.flashIntensity = Math.min(2.2, (car.flashIntensity || 1) + 0.6);
+
+    const radio = worldSim.pushRadio(
+      'PM',
+      'QRR',
+      `Viatura ${car.unitNumber} sob ataque${isCabin ? ' (estilhaço na cabine!)' : ''}! Solicitando apoio imediato!`,
+      `pm_hit_${car.id}`
+    );
+    if (radio) {
+      this.onToast?.(`📻 Rádio PM [${radio.code}]: ${radio.message}`);
+    }
+    // Immediate tactical alert when a police viatura is shot directly
+    if (this.playerEncounter.phase === 'idle' || this.playerEncounter.phase === 'searching') {
+      this.alertPolicePatrolAt(car.x, car.z, true, `Viatura ${car.unitNumber} alvejada`);
+    }
+    return { x: car.x, z: car.z, unitNumber: car.unitNumber, hp: Math.round(nextHp), alerted: true };
+  }
+
   public setGameHour(hour: number): void {
     const h = ((Math.floor(hour) % 24) + 24) % 24;
     this.currentHour = h;
@@ -2065,6 +2165,7 @@ export class NpcCity3D {
     playerInVehicle = false
   ): void {
     if (this.disposed) return;
+    this.aiFrameTick = (this.aiFrameTick + 1) & 255;
     this.wallRayTick = (this.wallRayTick + 1) & 1;
     const runWallRaysThisFrame = this.wallRayTick === 0;
     const eyePos = cameraPos ?? playerPos;
@@ -2077,6 +2178,24 @@ export class NpcCity3D {
         const job = this.pendingPoliceDispatch;
         this.pendingPoliceDispatch = null;
         this.executeDelayedPoliceArrival(job.x, job.z, job.witnessed, job.reasonLabel);
+      }
+    }
+
+    // Track real dispatched viatura driving to crime scene before officers exit its doors
+    if (this.dispatchedSceneCarId && this.dispatchedSceneTarget) {
+      const dCar = this.policeCars.find((c) => c.id === this.dispatchedSceneCarId);
+      if (!dCar) {
+        this.dispatchedSceneCarId = null;
+        this.dispatchedSceneTarget = null;
+      } else {
+        this.dispatchedSceneTarget.timer += dt;
+        const dd = Math.hypot(this.dispatchedSceneTarget.x - dCar.x, this.dispatchedSceneTarget.z - dCar.z);
+        if (dd <= 9.5 || this.dispatchedSceneTarget.timer >= 20) {
+          const tgt = this.dispatchedSceneTarget;
+          this.dispatchedSceneCarId = null;
+          this.dispatchedSceneTarget = null;
+          this.deployOfficersFromCar(dCar, tgt.x, tgt.z, tgt.witnessed, tgt.reasonLabel);
+        }
       }
     }
 
@@ -2263,9 +2382,14 @@ export class NpcCity3D {
       let goalX: number;
       let goalZ: number;
       let isPatrolWp = true;
+      const isSceneDispatchCar = this.dispatchedSceneCarId === car.id && this.dispatchedSceneTarget !== null;
       if (isArrestRideCar) {
         goalX = -2.2;
         goalZ = 8.6;
+        isPatrolWp = false;
+      } else if (isSceneDispatchCar && this.dispatchedSceneTarget) {
+        goalX = this.dispatchedSceneTarget.x;
+        goalZ = this.dispatchedSceneTarget.z;
         isPatrolWp = false;
       } else if (isCallCar && this.activeCall && this.activeCall.status === 'en_route') {
         goalX = this.activeCall.targetX;
@@ -2418,19 +2542,35 @@ export class NpcCity3D {
       this.updateAutoStop(dt, playerPos);
     }
 
-    // 2. Update living pedestrians (autonomous free-will AI)
-    for (const ent of this.pedestrians) {
+    // 2. Update living pedestrians (autonomous free-will AI with distance-tiered mobile optimization)
+    for (let piIdx = 0; piIdx < this.pedestrians.length; piIdx++) {
+      const ent = this.pedestrians[piIdx];
       if (!ent.visible) continue;
 
-      if (ent.greetCooldown > 0) ent.greetCooldown -= dt;
-      ent.thoughtTimer -= dt;
+      const distPlayer = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
+
+      // Mobile-first priority throttling: full speed near player, lighter step when far away
+      const isUrgent = Boolean(ent.wounded || ent.dead || ent.behavior === 'flee' || ent.behavior === 'dialog' || ent.behavior === 'stopped' || ent.behavior === 'arrested' || ent.staggerTimer);
+      let entDt = dt;
+      if (!isUrgent) {
+        if (distPlayer > 62) {
+          if (((this.aiFrameTick + piIdx) & 3) !== 0) continue;
+          entDt = Math.min(0.25, dt * 4);
+        } else if (distPlayer > 24) {
+          if (((this.aiFrameTick + piIdx) & 1) !== 0) continue;
+          entDt = Math.min(0.14, dt * 2);
+        }
+      }
+
+      if (ent.limpTimer && ent.limpTimer > 0) ent.limpTimer -= entDt;
+      if (ent.staggerTimer && ent.staggerTimer > 0) ent.staggerTimer -= entDt;
+      if (ent.greetCooldown > 0) ent.greetCooldown -= entDt;
+      ent.thoughtTimer -= entDt;
       if (ent.thoughtTimer <= 0) {
         ent.thoughtTimer = 9 + Math.random() * 11;
         const thoughts = NPC_PERSONALITIES[ent.profile.personality].thoughts;
         ent.profile.thought = thoughts[Math.floor(Math.random() * thoughts.length)];
       }
-
-      const distPlayer = Math.hypot(playerPos.x - ent.x, playerPos.z - ent.z);
 
       // Hide bubble cleanly when timed out or player is far away
       if (ent.bubbleTimer > 0) {
@@ -2545,11 +2685,26 @@ export class NpcCity3D {
       ) {
         ent.greetedPeriod = periodKey;
         ent.greetCooldown = 90 + Math.random() * 60;
-        const speakChance = ent.profile.ageGroup === 'police' ? 0.48 : 0.56;
+        const speakChance = ent.profile.ageGroup === 'police' ? 0.52 : 0.62;
         if (Math.random() < speakChance) {
-          const greet = generateStreetChatter(ent.profile.ageGroup, this.isNight, this.recentCrimeMemoryTimer > 0);
+          const mem = worldSim.getNpcLatestMemory(ent.id, 220);
+          let greet: string;
+          if (mem) {
+            if (mem.kind === 'homicidio' || mem.kind === 'tiroteio') {
+              greet =
+                mem.role === 'witness'
+                  ? `Eu vi tudo ali na ${mem.streetName}! Até agora tô tremendo com aqueles tiros!`
+                  : `Tu soube dos tiros na ${mem.streetName}? A cidade tá perigosa demais hoje!`;
+            } else if (mem.kind === 'assalto') {
+              greet = `Teve assalto ali na ${mem.streetName} agora há pouco... cuidado com teus pertences!`;
+            } else {
+              greet = `Ouvi barulho de tiro perto da ${mem.streetName}! A polícia já foi chamada.`;
+            }
+          } else {
+            greet = generateStreetChatter(ent.profile.ageGroup, this.isNight, this.recentCrimeMemoryTimer > 0);
+          }
           ent.lastSpokenText = greet;
-          this.showBubble(ent, greet, 4.2);
+          this.showBubble(ent, greet, 4.4);
           ent.yaw = lerpAngle(ent.yaw, Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z), 0.5);
           // Speak ambient street remark with a unique voice if no dialog/TV speech is blocking
           if (!this.activeDialogNpcId && !isSpeechActive()) {
@@ -2633,20 +2788,60 @@ export class NpcCity3D {
         // Delegacia officers hold their post smoothly, watching the street calmly (no waving!)
         ent.yaw = lerpAngle(ent.yaw, (ent.homeYaw ?? ent.yaw) + Math.sin(performance.now() * 0.0005 + ent.x) * 0.16, dt * 2.0);
       } else if (ent.behavior === 'flee') {
-        ent.behaviorTimer -= dt;
+        ent.behaviorTimer -= entDt;
+        const limpFactor = ent.limpTimer && ent.limpTimer > 0 ? 0.52 : 1.0;
         const awayYaw = Math.atan2(ent.x - playerPos.x, ent.z - playerPos.z);
-        ent.yaw = lerpAngle(ent.yaw, awayYaw, dt * 7);
-        const nx = ent.x + Math.sin(ent.yaw) * ent.walkSpeed * 1.9 * dt;
-        const nz = ent.z + Math.cos(ent.yaw) * ent.walkSpeed * 1.9 * dt;
-        if (Math.abs(nx) < 92 && Math.abs(nz) < 92) {
+        ent.yaw = lerpAngle(ent.yaw, awayYaw, entDt * 7);
+        const nx = ent.x + Math.sin(ent.yaw) * ent.walkSpeed * 1.9 * limpFactor * entDt;
+        const nz = ent.z + Math.cos(ent.yaw) * ent.walkSpeed * 1.9 * limpFactor * entDt;
+        if (
+          Math.abs(nx) < 92 &&
+          Math.abs(nz) < 92 &&
+          (!this.worldBlockQuery || this.worldBlockQuery(Math.floor(nx), 7, Math.floor(nz)) !== 'opaque')
+        ) {
           ent.x = nx;
           ent.z = nz;
         }
         moving = true;
-        speedMult = 1.85;
+        speedMult = 1.85 * limpFactor;
         if (ent.behaviorTimer <= 0) {
           ent.behavior = 'walk';
           ent.behaviorTimer = 5;
+        }
+      } else if (ent.behavior === 'cover') {
+        ent.behaviorTimer -= entDt;
+        const tx = ent.coverX ?? ent.x;
+        const tz = ent.coverZ ?? ent.z;
+        const dCov = Math.hypot(tx - ent.x, tz - ent.z);
+        if (dCov > 0.6) {
+          const toYaw = Math.atan2(tx - ent.x, tz - ent.z);
+          ent.yaw = lerpAngle(ent.yaw, toYaw, entDt * 7);
+          const nx = ent.x + Math.sin(ent.yaw) * ent.walkSpeed * 1.65 * entDt;
+          const nz = ent.z + Math.cos(ent.yaw) * ent.walkSpeed * 1.65 * entDt;
+          if (!this.worldBlockQuery || this.worldBlockQuery(Math.floor(nx), 7, Math.floor(nz)) !== 'opaque') {
+            ent.x = nx;
+            ent.z = nz;
+          }
+          moving = true;
+          speedMult = 1.6;
+        } else {
+          // Ducking behind wall/cover looking cautiously toward the threat
+          ent.yaw = lerpAngle(ent.yaw, Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z), entDt * 3);
+        }
+        if (ent.behaviorTimer <= 0) {
+          ent.behavior = 'walk';
+          ent.behaviorTimer = 6;
+        }
+      } else if (ent.behavior === 'observe') {
+        ent.behaviorTimer -= entDt;
+        const ox = ent.observeX ?? playerPos.x;
+        const oz = ent.observeZ ?? playerPos.z;
+        ent.yaw = lerpAngle(ent.yaw, Math.atan2(ox - ent.x, oz - ent.z), entDt * 3.5);
+        ent.reactionType = 'think';
+        if (ent.behaviorTimer <= 0) {
+          ent.behavior = 'walk';
+          ent.reactionType = 'none';
+          ent.behaviorTimer = 6;
         }
       } else if (ent.behavior === 'follow') {
         if (distPlayer > 2.6) {
@@ -2805,8 +3000,24 @@ export class NpcCity3D {
         }
       }
 
-      ent.root.position.set(ent.x, ent.y + yOffset, ent.z);
+      // Physical hit-recoil tilt & crouch behind cover (never robotic!)
+      let tiltX = 0;
+      let coverDropY = 0;
+      if (ent.staggerTimer && ent.staggerTimer > 0) {
+        tiltX = Math.sin(ent.staggerTimer * 28) * 0.28;
+        ent.x += (ent.staggerDirX ?? 0) * entDt * 1.8;
+        ent.z += (ent.staggerDirZ ?? 0) * entDt * 1.8;
+      } else if (ent.behavior === 'cover') {
+        coverDropY = -0.22;
+        tiltX = 0.22;
+      }
+      if (ent.limpTimer && ent.limpTimer > 0 && moving) {
+        yOffset -= Math.abs(Math.sin(ent.walkPhase)) * 0.08;
+      }
+
+      ent.root.position.set(ent.x, ent.y + yOffset + coverDropY, ent.z);
       ent.root.rotation.y = ent.yaw;
+      ent.root.rotation.x = tiltX;
     }
   }
 
@@ -3976,19 +4187,28 @@ export class NpcCity3D {
   public checkWitnesses(
     eventX: number,
     eventZ: number,
-    excludeNpcId?: string
-  ): { witnessed: boolean; witnessCount: number; policeSaw: boolean; clothesDesc?: string } {
+    excludeNpcId?: string,
+    incidentId?: string
+  ): {
+    witnessed: boolean;
+    witnessCount: number;
+    policeSaw: boolean;
+    clothesDesc?: string;
+    witnessList: RealWitnessRecord[];
+  } {
     let witnessCount = 0;
     let policeSaw = false;
+    const witnessList: RealWitnessRecord[] = [];
     const playerInside = this.isInsideAnyBuildingOrDelegacia(eventX, eventZ);
+    const streetName = this.getStreetNameAt(eventX, eventZ);
 
     for (const ent of this.pedestrians) {
-      if (ent.id === excludeNpcId || !ent.visible || ent.dead || ent.policeCarId || ent.behavior === 'jailed') {
+      if (ent.id === excludeNpcId || !ent.visible || ent.dead || ent.wounded || ent.policeCarId || ent.behavior === 'jailed') {
         continue;
       }
       const d = Math.hypot(ent.x - eventX, ent.z - eventZ);
       const isPolice = ent.profile.ageGroup === 'police';
-      const maxSight = isPolice ? 32 : 24;
+      const maxSight = isPolice ? 34 : 26;
       if (d > maxSight) continue;
 
       const npcInside = this.isInsideAnyBuildingOrDelegacia(ent.x, ent.z);
@@ -4010,11 +4230,47 @@ export class NpcCity3D {
       if (blocked) continue;
 
       witnessCount += 1;
+      const statementOptions = isPolice
+        ? [
+            `A guarnição visualizou a ação aqui na ${streetName} e acionou o reforço pelo rádio.`,
+            `Eu estava na ronda da ${streetName} e confirmei os disparos com características do suspeito.`,
+          ]
+        : [
+            `Eu tava bem aqui na ${streetName}, ouvi o estrondo e vi tudo! Que barbaridade, não dá mais pra sair de casa!`,
+            `Meu Deus, eu passei na ${streetName} na hora! Foi um desespero, espero que a polícia pegue esse vagabundo logo!`,
+            `Tava a poucos metros dali na ${streetName}. Corri pra me esconder atrás da parede, todo mundo entrou em pânico!`,
+          ];
+      const statement = statementOptions[Math.floor(Math.random() * statementOptions.length)];
+
+      if (witnessList.length < 5) {
+        witnessList.push({
+          npcId: ent.id,
+          name: ent.profile.name,
+          gender: ent.profile.skinSpec.gender === 'f' ? 'f' : 'm',
+          ageGroup: ent.profile.ageGroup,
+          x: ent.x,
+          z: ent.z,
+          sawSuspect: true,
+          statement,
+        });
+      }
+
+      if (incidentId) {
+        worldSim.addNpcMemory(ent.id, {
+          incidentId,
+          kind: 'tiroteio',
+          streetName,
+          role: 'witness',
+          atSec: worldSim.getTimeSec(),
+          sawShooter: true,
+        });
+      }
+
       if (isPolice) policeSaw = true;
-      else if (ent.id !== 'pm_stop_off_a' && ent.id !== 'pm_stop_off_b') {
+      else if (ent.id !== 'pm_stop_off_a' && ent.id !== 'pm_stop_off_b' && !ent.stationed) {
         ent.behavior = 'flee';
         ent.behaviorTimer = 9 + Math.random() * 5;
-        this.showBubble(ent, 'SOCORRO! ASSASSINO!', 4.2);
+        this.showBubble(ent, 'SOCORRO! CHAMA A POLÍCIA!', 4.2);
       }
     }
 
@@ -4024,20 +4280,51 @@ export class NpcCity3D {
       witnessCount,
       policeSaw,
       clothesDesc: witnessed ? this.buildWantedClothingDescription() : undefined,
+      witnessList,
     };
   }
 
-  public panicNearbyNpcs(x: number, z: number, radius = 22): void {
+  public panicNearbyNpcs(x: number, z: number, radius = 24, incidentId?: string): void {
+    const streetName = this.getStreetNameAt(x, z);
     for (const ent of this.pedestrians) {
-      if (!ent.visible || ent.dead || ent.policeCarId || ent.behavior === 'jailed' || ent.stationed) continue;
+      if (!ent.visible || ent.dead || ent.wounded || ent.policeCarId || ent.behavior === 'jailed' || ent.stationed) continue;
       if (ent.id === 'pm_stop_off_a' || ent.id === 'pm_stop_off_b') continue;
       if (ent.profile.ageGroup === 'police') continue;
       const d = Math.hypot(ent.x - x, ent.z - z);
-      if (d <= radius) {
+      if (d > radius) continue;
+
+      if (incidentId) {
+        worldSim.addNpcMemory(ent.id, {
+          incidentId,
+          kind: 'disparos',
+          streetName,
+          role: 'heard',
+          atSec: worldSim.getTimeSec(),
+        });
+      }
+
+      // Personality-based realistic reaction: seek cover, observe from afar, warn, or flee!
+      const p = ent.profile.personality;
+      if ((p === 'timido' || p === 'sabio') && d > 5.5) {
+        const awayX = (ent.x - x) / (d || 1);
+        const awayZ = (ent.z - z) / (d || 1);
+        ent.behavior = 'cover';
+        ent.coverX = Math.max(-90, Math.min(90, ent.x + awayX * 5.2 + (Math.random() - 0.5) * 3));
+        ent.coverZ = Math.max(-90, Math.min(90, ent.z + awayZ * 5.2 + (Math.random() - 0.5) * 3));
+        ent.behaviorTimer = 9 + Math.random() * 5;
+        if (Math.random() < 0.4) this.showBubble(ent, 'Abaixa! Protege atrás do muro!', 3.6);
+      } else if ((p === 'curioso' || p === 'brincalhao') && d > 11.5) {
+        ent.behavior = 'observe';
+        ent.observeX = x;
+        ent.observeZ = z;
+        ent.behaviorTimer = 10 + Math.random() * 6;
+        if (Math.random() < 0.45) this.showBubble(ent, 'O que tá acontecendo ali?!', 3.8);
+      } else {
         ent.behavior = 'flee';
         ent.behaviorTimer = 8 + Math.random() * 5;
-        if (Math.random() < 0.45) {
-          this.showBubble(ent, 'TIRO! CORRE!', 3.6);
+        if (Math.random() < 0.48) {
+          const cries = ['TIRO! CORRE!', 'MEU DEUS, TIRO!', 'SOCORRO!', 'VAMO SAIR DAQUI!'];
+          this.showBubble(ent, cries[Math.floor(Math.random() * cries.length)], 3.6);
         }
       }
     }
@@ -4055,11 +4342,13 @@ export class NpcCity3D {
   ): {
     hit: boolean;
     headshot?: boolean;
+    hitZone?: 'head' | 'torso' | 'legs';
     wounded?: boolean;
     killed?: boolean;
     finishedOff?: boolean;
     npcId?: string;
     name?: string;
+    gender?: 'm' | 'f';
     isPolice?: boolean;
     x?: number;
     y?: number;
@@ -4069,6 +4358,7 @@ export class NpcCity3D {
     let bestT = maxDist;
     let bestEnt: PedestrianEntity | null = null;
     let bestHead = false;
+    let bestZone: 'head' | 'torso' | 'legs' = 'torso';
 
     const invLen = 1 / Math.max(0.0001, Math.hypot(dx, dy, dz));
     const ndx = dx * invLen;
@@ -4076,9 +4366,8 @@ export class NpcCity3D {
     const ndz = dz * invLen;
 
     for (const ent of this.pedestrians) {
+      // Allow hitting ALL visible characters including stationed police, delegado & active foot officers!
       if (!ent.visible || ent.dead || ent.policeCarId) continue;
-      if (ent.id === 'pm_stop_off_a' && this.playerEncounter.phase === 'idle') continue;
-      if (ent.id === 'pm_stop_off_b' && this.playerEncounter.phase === 'idle') continue;
 
       const cx = ent.x;
       const cz = ent.z;
@@ -4088,27 +4377,46 @@ export class NpcCity3D {
       if (horizLenSq < 0.0001) continue;
 
       const t = (toX * ndx + toZ * ndz) / horizLenSq;
-      if (t <= 0.4 || t >= bestT) continue;
+      if (t <= 0.35 || t >= bestT) continue;
 
       const px = ox + ndx * t;
       const py = oy + ndy * t;
       const pz = oz + ndz * t;
       const rDist = Math.hypot(px - cx, pz - cz);
-      const h = ent.wounded ? 0.65 : 1.85 * ent.heightScale;
+      const crouchScale = ent.behavior === 'cover' ? 0.78 : 1.0;
+      const h = ent.wounded ? 0.65 : 1.88 * ent.heightScale * crouchScale;
 
-      if (rDist <= (ent.wounded ? 0.72 : 0.46) && py >= ent.y - 0.15 && py <= ent.y + h + 0.2) {
+      if (rDist <= (ent.wounded ? 0.76 : 0.48) && py >= ent.y - 0.15 && py <= ent.y + h + 0.18) {
         bestT = t;
         bestEnt = ent;
-        bestHead = !ent.wounded && py >= ent.y + h * 0.72;
+        if (!ent.wounded && py >= ent.y + h * 0.73) {
+          bestHead = true;
+          bestZone = 'head';
+        } else if (!ent.wounded && py <= ent.y + h * 0.36) {
+          bestHead = false;
+          bestZone = 'legs';
+        } else {
+          bestHead = false;
+          bestZone = 'torso';
+        }
       }
     }
 
     if (!bestEnt) return { hit: false };
 
     const wasWounded = Boolean(bestEnt.wounded);
-    const dealt = bestHead ? damage * 2.4 : damage;
+    const mult = bestZone === 'head' ? 2.4 : bestZone === 'legs' ? 0.72 : 1.0;
+    const dealt = damage * mult;
     bestEnt.hp = (bestEnt.hp ?? 100) - dealt;
     bestEnt.handsUpTimer = 0;
+
+    // Physical impact recoil / limp (no robotic freezing!)
+    bestEnt.staggerTimer = 0.28;
+    bestEnt.staggerDirX = ndx;
+    bestEnt.staggerDirZ = ndz;
+    if (bestZone === 'legs' && !bestEnt.dead) {
+      bestEnt.limpTimer = 14;
+    }
 
     let killed = false;
     let wounded = false;
@@ -4130,7 +4438,6 @@ export class NpcCity3D {
     };
 
     if (wasWounded) {
-      // Shooting a wounded, still-breathing victim finishes them off immediately!
       killed = true;
       finishedOff = true;
       bestEnt.wounded = false;
@@ -4145,7 +4452,6 @@ export class NpcCity3D {
       this.recentCrimeMemoryTimer = 160;
     } else if (bestEnt.hp <= 0) {
       if (!bestHead && bestEnt.hp > -45 && bestEnt.profile.ageGroup !== 'police') {
-        // Knock victim down WOUNDED & STILL BREATHING so player can finish them off OR SAMU can rush them to hospital!
         wounded = true;
         bestEnt.wounded = true;
         bestEnt.bleedTimer = 46;
@@ -4154,7 +4460,7 @@ export class NpcCity3D {
         bestEnt.root.rotation.x = Math.PI / 2;
         bestEnt.root.position.set(bestEnt.x, bestEnt.y + 0.16, bestEnt.z);
         ensureBloodPool(bestEnt);
-        this.showBubble(bestEnt, 'Argh... chama a ambulância... ainda tô vivo!', 4.2);
+        this.showBubble(bestEnt, 'Argh... chama a ambulância... ainda tô respirando!', 4.2);
         this.recentCrimeMemoryTimer = 140;
       } else {
         killed = true;
@@ -4171,19 +4477,23 @@ export class NpcCity3D {
     } else if (bestEnt.profile.ageGroup !== 'police') {
       bestEnt.behavior = 'flee';
       bestEnt.behaviorTimer = 12;
-      this.showBubble(bestEnt, 'AI! ME AJUDA, LEVEI UM TIRO!', 4.2);
+      this.showBubble(bestEnt, bestZone === 'legs' ? 'AI, MINHA PERNA! ME AJUDA!' : 'AI! LEVEI UM TIRO, SOCORRO!', 4.2);
     } else {
+      const radio = worldSim.pushRadio('PM', 'QRR', `Agente ${bestEnt.profile.name} alvejado! Reforço total!`, `off_hit_${bestEnt.id}`);
+      if (radio) this.onToast?.(`📻 Rádio PM [${radio.code}]: ${radio.message}`);
       this.showBubble(bestEnt, 'POLÍCIA ALVEJADA! REFORÇO!', 4.0);
     }
 
     return {
       hit: true,
       headshot: bestHead,
+      hitZone: bestZone,
       wounded,
       killed,
       finishedOff,
       npcId: bestEnt.id,
       name: bestEnt.profile.name,
+      gender: bestEnt.profile.skinSpec.gender === 'f' ? 'f' : 'm',
       isPolice: bestEnt.profile.ageGroup === 'police',
       x: bestEnt.x,
       y: bestEnt.y,
@@ -4326,19 +4636,53 @@ export class NpcCity3D {
     }
 
     if (car) {
-      this.footOffA.x = x + 4.8;
-      this.footOffA.y = SIDEWALK_SURFACE_Y;
-      this.footOffA.z = z - 3.8;
-      this.footOffB.x = x - 4.4;
-      this.footOffB.y = SIDEWALK_SURFACE_Y;
-      this.footOffB.z = z + 3.4;
-      this.footOffA.visible = true;
-      this.footOffB.visible = true;
-      this.footOffA.root.setEnabled(true);
-      this.footOffB.root.setEnabled(true);
-      enc.carId = car.id;
-    }
+      // REAL dispatch: drive the nearest active viatura to the scene first (no teleporting cops out of thin air!)
+      const dist = Math.hypot(car.x - x, car.z - z);
+      const radio = worldSim.pushRadio(
+        'PM',
+        'QAP',
+        `Viatura ${car.unitNumber} a caminho da ${this.getStreetNameAt(x, z)} (${reasonLabel}).`,
+        `dispatch_${car.unitNumber}`
+      );
+      if (radio) this.onToast?.(`📻 Rádio PM [${radio.code}]: ${radio.message}`);
 
+      if (dist <= 10.5) {
+        this.deployOfficersFromCar(car, x, z, witnessed, reasonLabel);
+      } else {
+        this.dispatchedSceneCarId = car.id;
+        this.dispatchedSceneTarget = { x, z, witnessed, reasonLabel, timer: 0 };
+        enc.carId = car.id;
+        worldSim.updateIncidentStages(null, { policeStatus: 'dispatched' });
+      }
+    }
+  }
+
+  private deployOfficersFromCar(
+    car: PoliceCarEntity,
+    x: number,
+    z: number,
+    witnessed: boolean,
+    reasonLabel: string
+  ): void {
+    const enc = this.playerEncounter;
+    if (enc.phase === 'jailed' || enc.phase === 'arrested_ride') return;
+
+    // Officers exit strictly from the REAL viatura doors!
+    const spotA = this.findSafeDismountSpot(car, -1, 1);
+    const spotB = this.findSafeDismountSpot(car, 1, -1);
+    this.footOffA.x = spotA.x;
+    this.footOffA.y = SIDEWALK_SURFACE_Y;
+    this.footOffA.z = spotA.z;
+    this.footOffB.x = spotB.x;
+    this.footOffB.y = SIDEWALK_SURFACE_Y;
+    this.footOffB.z = spotB.z;
+    this.footOffA.visible = true;
+    this.footOffB.visible = true;
+    this.footOffA.root.setEnabled(true);
+    this.footOffB.root.setEnabled(true);
+    enc.carId = car.id;
+
+    worldSim.updateIncidentStages(null, { policeStatus: 'on_scene' });
     enc.phase = 'searching';
     enc.searchTimer = witnessed ? 30 : 22;
     enc.searchIdx = 0;
@@ -4354,10 +4698,10 @@ export class NpcCity3D {
 
     if (witnessed) {
       this.showBubble(this.footOffA, 'Suspeito identificado! Fecha o cerco!', 4.2);
-      this.onToast?.('🚨 A viatura chegou! Testemunhas descreveram sua roupa!');
+      this.onToast?.('🚨 A viatura chegou! Os policiais desembarcaram com descrição da sua roupa!');
     } else {
       this.showBubble(this.footOffA, 'Alguém viu quem fez isso? Fazendo ronda...', 4.5);
-      this.onToast?.('🚓 A polícia chegou ao local, mas ninguém soube dizer quem foi.');
+      this.onToast?.('🚓 A viatura chegou ao local, mas ninguém soube dizer quem foi.');
     }
     this.emitEncounterSnapshot(true);
   }

@@ -22,6 +22,7 @@ import {
   generatePhaseReporterLines,
   type FamilyRelationLabel,
 } from './realisticDialogue';
+import { worldSim, type RealWitnessRecord } from './worldSimulation';
 
 export type CrimeType = 'homicidio' | 'tiroteio' | 'trafico' | 'armas' | 'assalto' | 'procurado';
 export type CrimeScenePhase =
@@ -76,6 +77,11 @@ export interface CrimeSceneReport {
   timeLabel: string;
   x: number;
   z: number;
+  incidentId?: string;
+  realWitnessName?: string;
+  realWitnessGender?: 'm' | 'f';
+  realWitnessLines?: string[];
+  caseCodes?: string[];
 }
 
 interface CrimeSpot {
@@ -322,6 +328,7 @@ export class CrimeScene3D {
   private onToast: ((msg: string) => void) | null = null;
   private getTimeLabel: (() => string) | null = null;
   private lastPlayerPos: Vector3 = new Vector3(0, 6, 0);
+  private activeIncidentId: string | null = null;
   private disposed = false;
 
   // Live real-time ENG broadcast camera feed (zero overhead unless Canal 14 TV is actively watching!)
@@ -1578,9 +1585,12 @@ export class CrimeScene3D {
     witnessed: boolean;
     clothesDesc?: string;
     victimWounded?: boolean;
+    incidentId?: string;
+    realWitnesses?: RealWitnessRecord[];
   }): void {
     const { type, x, z, streetName, witnessed, clothesDesc, victimWounded } = opts;
     const hasBody = type === 'homicidio' || type === 'tiroteio';
+    if (opts.incidentId) this.activeIncidentId = opts.incidentId;
 
     // MULTI-VICTIM SUPPORT: Killing/shooting 2+ people adds them to the existing scene instead of wiping Victim #1!
     if (
@@ -1870,6 +1880,10 @@ export class CrimeScene3D {
       timeLabel,
       x,
       z,
+      incidentId: opts.incidentId,
+      realWitnessName: opts.realWitnesses && opts.realWitnesses.length > 0 ? opts.realWitnesses[0].name : undefined,
+      realWitnessGender: opts.realWitnesses && opts.realWitnesses.length > 0 ? opts.realWitnesses[0].gender : undefined,
+      realWitnessLines: opts.realWitnesses && opts.realWitnesses.length > 0 ? [opts.realWitnesses[0].statement] : undefined,
     };
 
     this.onReportChange?.(this.report);
@@ -2879,15 +2893,33 @@ export class CrimeScene3D {
           this.ambTechA.root.setEnabled(false);
           this.ambTechB.root.setEnabled(false);
           this.ambPhaseTimer = 0;
+          const vRec = worldSim.updateVictimStatus(this.activeIncidentId, this.report.victimName, 'hospitalized');
+          worldSim.updateIncidentStages(this.activeIncidentId, { samuStatus: 'hospital_admitted' });
+          const hospCode = vRec?.caseCode ?? 'HOSP-0101';
+          const radio = worldSim.pushRadio(
+            'SAMU',
+            'QSL',
+            `Paciente ${this.report.victimName} encaminhado ao Hospital Municipal (${hospCode}).`,
+            `samu_hosp_${this.report.id}`
+          );
+          if (radio) this.onToast?.(`📻 Rádio SAMU [${radio.code}]: ${radio.message}`);
           const lines = generatePhaseReporterLines('ambulance_transporting', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
-          this.report = { ...this.report, phase: 'ambulance_transporting', reporterLines: lines, reporterLine: lines[0] };
+          this.report = {
+            ...this.report,
+            phase: 'ambulance_transporting',
+            reporterLines: lines,
+            reporterLine: lines[0],
+            caseCodes: [hospCode],
+          };
           this.reporterLineIdx = 0;
           this.reporterLineTimer = 5.5;
           this.onReportChange?.(this.report);
-          this.onToast?.(`🏥 ${this.report.victimName} foi levado(a) às pressas para o Hospital Municipal!`);
+          this.onToast?.(`🏥 ${this.report.victimName} deu entrada no Hospital Municipal (${hospCode})!`);
         }
       } else {
         // Already dead -> SAMU pronounces death & calls IML!
+        worldSim.updateVictimStatus(this.activeIncidentId, this.report.victimName, 'dead');
+        worldSim.updateIncidentStages(this.activeIncidentId, { samuStatus: 'pronounced_dead', imlStatus: 'called' });
         const lines = generatePhaseReporterLines('pronounced_dead', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
         this.report = { ...this.report, phase: 'pronounced_dead', reporterLines: lines, reporterLine: lines[0] };
         this.ambPhaseTimer = 0;
@@ -3022,8 +3054,29 @@ export class CrimeScene3D {
         this.imlTechA.root.setEnabled(false);
         this.imlTechB.root.setEnabled(false);
         this.imlPhaseTimer = 0;
+        const collectedCodes: string[] = [];
+        const allNames = this.report.victimNames?.length ? this.report.victimNames : [this.report.victimName];
+        for (const vName of allNames) {
+          const rec = worldSim.updateVictimStatus(this.activeIncidentId, vName, 'iml_collected');
+          if (rec?.caseCode) collectedCodes.push(rec.caseCode);
+        }
+        worldSim.updateIncidentStages(this.activeIncidentId, { imlStatus: 'collected', policeStatus: 'cleared' });
+        const codeText = collectedCodes.length > 0 ? collectedCodes.join(', ') : 'IML-2026';
+        const radio = worldSim.pushRadio(
+          'IML',
+          'QTH',
+          `Recolhimento concluído (${codeText}). Seguindo para necropsia.`,
+          `iml_done_${this.report.id}`
+        );
+        if (radio) this.onToast?.(`📻 Rádio IML [${radio.code}]: ${radio.message}`);
         const lines = generatePhaseReporterLines('iml_leaving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
-        this.report = { ...this.report, phase: 'iml_leaving', reporterLines: lines, reporterLine: lines[0] };
+        this.report = {
+          ...this.report,
+          phase: 'iml_leaving',
+          reporterLines: lines,
+          reporterLine: lines[0],
+          caseCodes: collectedCodes.length > 0 ? collectedCodes : this.report.caseCodes,
+        };
         this.reporterLineIdx = 0;
         this.reporterLineTimer = 5.5;
         this.onReportChange?.(this.report);

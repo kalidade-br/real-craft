@@ -12,7 +12,7 @@ import { generateExtraBroadcastCommentary } from '../game/realisticDialogue';
 import { isSpeechActive, speakText, stopAllSpeech, type VoiceRole } from '../game/voiceEngine';
 
 type MouthShape = 'closed' | 'small' | 'open' | 'wide' | 'round';
-type SpeakerRole = 'anchor' | 'victim' | 'family' | 'delegado' | 'samu' | 'iml';
+type SpeakerRole = 'anchor' | 'victim' | 'family' | 'delegado' | 'samu' | 'iml' | 'witness';
 
 interface BroadcastTurn {
   speaker: SpeakerRole;
@@ -547,8 +547,16 @@ export function MncNewsBroadcast({
   const hasDelegadoInterview = Boolean(!isWanted && (crimeReport.delegadoInterviewLines?.length ?? 0) > 0);
   const hasSamuInterview = Boolean(!isWanted && (crimeReport.samuInterviewLines?.length ?? 0) > 0);
   const hasImlInterview = Boolean(!isWanted && (crimeReport.imlInterviewLines?.length ?? 0) > 0);
+  const hasRealWitnessInterview = Boolean(
+    !isWanted && crimeReport.realWitnessName && (crimeReport.realWitnessLines?.length ?? 0) > 0
+  );
   const hasAnyInterview =
-    hasAliveInterview || hasFamilyInterview || hasDelegadoInterview || hasSamuInterview || hasImlInterview;
+    hasAliveInterview ||
+    hasFamilyInterview ||
+    hasDelegadoInterview ||
+    hasSamuInterview ||
+    hasImlInterview ||
+    hasRealWitnessInterview;
 
   // Build ordered broadcast dialogue turns: Anchor -> Interview(s) -> Anchor strong opinion!
   const scriptTurns = useMemo<BroadcastTurn[]>(() => {
@@ -643,6 +651,17 @@ export function MncNewsBroadcast({
 
     if (rLines[2]) pushAnchor(rLines[2]);
 
+    if (hasRealWitnessInterview && crimeReport.realWitnessLines && crimeReport.realWitnessName) {
+      for (const wl of crimeReport.realWitnessLines) {
+        turns.push({
+          speaker: 'witness',
+          speakerName: `TESTEMUNHA • ${crimeReport.realWitnessName}`,
+          gender: crimeReport.realWitnessGender ?? 'm',
+          text: wl,
+        });
+      }
+    }
+
     if (hasDelegadoInterview && crimeReport.delegadoInterviewLines) {
       for (const dl of crimeReport.delegadoInterviewLines) {
         turns.push({
@@ -672,6 +691,9 @@ export function MncNewsBroadcast({
     crimeReport.delegadoInterviewLines,
     crimeReport.samuInterviewLines,
     crimeReport.imlInterviewLines,
+    crimeReport.realWitnessName,
+    crimeReport.realWitnessGender,
+    crimeReport.realWitnessLines,
     crimeReport.delegadoName,
     crimeReport.samuDoctorName,
     crimeReport.samuGender,
@@ -790,7 +812,9 @@ export function MncNewsBroadcast({
               ? 'family'
               : turn.speaker === 'victim'
                 ? 'victim'
-                : 'anchor';
+                : turn.speaker === 'witness'
+                  ? 'pedestrian'
+                  : 'anchor';
 
     const cancelSpeech = speakText(
       turn.text,
@@ -1113,6 +1137,11 @@ export function MncNewsBroadcast({
                 <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
                 <span>{showVictimPanel ? `ENTREVISTA • ${intervieweeName}` : 'CAM 14 HD'}</span>
               </div>
+              {crimeReport.caseCodes && crimeReport.caseCodes.length > 0 && (
+                <div className="pointer-events-none absolute top-1.5 right-1.5 bg-blue-950/90 border border-blue-400/60 px-1.5 py-0.5 text-[7px] sm:text-[8px] font-black text-blue-100 uppercase tracking-wider">
+                  {crimeReport.caseCodes[0]}
+                </div>
+              )}
             </div>
           )}
         </div>
