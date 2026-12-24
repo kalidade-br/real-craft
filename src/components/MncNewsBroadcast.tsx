@@ -8,7 +8,8 @@ import {
 } from '../game/minecraftSkins';
 import { drawFaceTexture, drawShirtTexture, PlayerSkinConfig } from '../game/skins';
 
-import { generateExtraBroadcastCommentary } from '../game/realisticDialogue';
+import { generateHistoricalContextLine } from '../game/realisticDialogue';
+import { worldSim } from '../game/worldSimulation';
 import { isSpeechActive, speakText, stopAllSpeech, type VoiceRole } from '../game/voiceEngine';
 
 type MouthShape = 'closed' | 'small' | 'open' | 'wide' | 'round';
@@ -546,6 +547,7 @@ export function MncNewsBroadcast({
   );
   const hasDelegadoInterview = Boolean(!isWanted && (crimeReport.delegadoInterviewLines?.length ?? 0) > 0);
   const hasSamuInterview = Boolean(!isWanted && (crimeReport.samuInterviewLines?.length ?? 0) > 0);
+  const [broadcastDone, setBroadcastDone] = useState(false);
   const hasImlInterview = Boolean(!isWanted && (crimeReport.imlInterviewLines?.length ?? 0) > 0);
   const hasRealWitnessInterview = Boolean(
     !isWanted && crimeReport.realWitnessName && (crimeReport.realWitnessLines?.length ?? 0) > 0
@@ -674,6 +676,15 @@ export function MncNewsBroadcast({
     }
 
     if (rLines[3]) pushAnchor(rLines[3]);
+
+    // Real City History context (confirmed facts vs unknown suspect, never invented!)
+    const histStats = worldSim.getStreetCrimeStats(crimeReport.streetName);
+    const histLine = generateHistoricalContextLine(
+      histStats,
+      crimeReport.victimCount ?? 1,
+      Boolean(crimeReport.wantedClothes || crimeReport.realWitnessName)
+    );
+    pushAnchor(histLine);
     return turns;
   }, [
     crimeReport.id,
@@ -716,6 +727,7 @@ export function MncNewsBroadcast({
   useEffect(() => {
     setTurnIdx(0);
     setExtraTurnText(null);
+    setBroadcastDone(false);
     const first = scriptTurns[0];
     setActiveSpeaker(first?.speaker ?? 'anchor');
     setActiveSpeakerName(first?.speakerName ?? (crimeReport.reporterName || 'MNC'));
@@ -741,8 +753,14 @@ export function MncNewsBroadcast({
     drawPlayerMugshot(ctx, canvas.width, canvas.height, playerSkin, null);
   }, [isWanted, playerSkin, crimeReport.id]);
 
-  // Real Portuguese DISTINCT Voice Synthesis strictly lip-synced to active speaker's mouth!
+  // Real Portuguese DISTINCT Voice Synthesis strictly lip-synced — stops cleanly after closing line!
   useEffect(() => {
+    if (broadcastDone) {
+      speakingRef.current = false;
+      mouthShapeRef.current = 'closed';
+      voiceActiveCbRef.current?.(false);
+      return;
+    }
     const turn: BroadcastTurn | null = extraTurnText
       ? { speaker: 'anchor', speakerName: crimeReport.reporterName || 'Repórter MNC', gender: 'm', text: extraTurnText }
       : scriptTurns[turnIdx] ?? null;
@@ -766,27 +784,13 @@ export function MncNewsBroadcast({
       voiceActiveCbRef.current?.(false);
       nextTimer = window.setTimeout(() => {
         if (cancelled) return;
-        if (extraTurnText) {
-          // Keep generating BRAND NEW opinions instead of looping the exact same script!
-          setExtraTurnText(
-            generateExtraBroadcastCommentary(
-              crimeReport.streetName,
-              crimeReport.victimName,
-              crimeReport.victimCount ?? 1
-            )
-          );
-        } else if (turnIdx + 1 < scriptTurns.length) {
+        if (turnIdx + 1 < scriptTurns.length) {
           setTurnIdx(turnIdx + 1);
         } else {
-          setExtraTurnText(
-            generateExtraBroadcastCommentary(
-              crimeReport.streetName,
-              crimeReport.victimName,
-              crimeReport.victimCount ?? 1
-            )
-          );
+          // FINISHED cleanly — DO NOT repeat or loop indefinitely!
+          setBroadcastDone(true);
         }
-      }, 850);
+      }, 650);
     };
 
     if (vol <= 0.02) {

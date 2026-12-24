@@ -34,6 +34,8 @@ export type CrimeScenePhase =
   | 'iml_arriving'
   | 'iml_bagging'
   | 'iml_leaving'
+  | 'cleanup_arriving'
+  | 'cleanup_washing'
   | 'broadcast';
 
 export interface CrimeSceneReport {
@@ -313,6 +315,18 @@ export class CrimeScene3D {
     z: number;
     wounded: boolean;
   }> = [];
+
+  // Urban cleanup crew (arrives AFTER IML departs, scrubs away blood marks progressively!)
+  private bloodDiscs: Mesh[] = [];
+  private bloodMats: StandardMaterial[] = [];
+  private cleanupVanNode: TransformNode | null = null;
+  private cleanupWheels: Mesh[] = [];
+  private cleanupPos = { x: 0, z: 0, yaw: 0 };
+  private cleanupTechA: TechRef | null = null;
+  private cleanupTechB: TechRef | null = null;
+  private cleanupFoamDisc: Mesh | null = null;
+  private cleanupFoamMat: StandardMaterial | null = null;
+  private cleanupTimer = 0;
 
   private animTime = 0;
   private nextSpawnTimer = 28;
@@ -1617,6 +1631,8 @@ export class CrimeScene3D {
       bloodPlane.material = bloodMat;
       bloodPlane.isPickable = false;
       bloodPlane.parent = grp;
+      this.bloodDiscs.push(bloodPlane);
+      this.bloodMats.push(bloodMat);
 
       const vic = new TransformNode(`crime-victim-ex-${vIdx}`, this.scene);
       vic.position.set(x, ROAD_Y + 0.14, z);
@@ -1737,6 +1753,8 @@ export class CrimeScene3D {
       bloodPlane.material = bloodMat;
       bloodPlane.isPickable = false;
       bloodPlane.parent = grp;
+      this.bloodDiscs.push(bloodPlane);
+      this.bloodMats.push(bloodMat);
 
       const vic = new TransformNode('crime-victim-p', this.scene);
       vic.position.set(x, ROAD_Y + 0.14, z);
@@ -1934,6 +1952,8 @@ export class CrimeScene3D {
       bloodPlane.material = bloodMat;
       bloodPlane.isPickable = false;
       bloodPlane.parent = grp;
+      this.bloodDiscs.push(bloodPlane);
+      this.bloodMats.push(bloodMat);
 
       const vic = new TransformNode('crime-victim', this.scene);
       vic.position.set(spot.x, ROAD_Y + 0.14, spot.z);
@@ -2402,6 +2422,122 @@ export class CrimeScene3D {
     this.imlStretcherNode = this.buildStretcher(this.activeNode, rearX, rearZ, 'iml');
   }
 
+  private startCleanupCrew(parent: TransformNode, spot: CrimeSpot): void {
+    const truck = new TransformNode('cleanup-truck', this.scene);
+    this.cleanupPos = { x: spot.imlApproachX, z: spot.imlApproachZ, yaw: spot.imlYaw };
+    truck.position.set(this.cleanupPos.x, ROAD_Y, this.cleanupPos.z);
+    truck.rotation.y = this.cleanupPos.yaw;
+    truck.parent = parent;
+
+    const orangeMat = this.mkMat('cln-or', '#f97316', 0.25);
+    const whiteMat = this.mkMat('cln-wh', '#f8fafc', 0.22);
+    const darkMat = this.mkMat('cln-dk', '#111827', 0.2);
+    const tankMat = this.mkMat('cln-tk', '#38bdf8', 0.45);
+    const amberMat = this.mkMat('cln-am', '#facc15', 0.1, '#f59e0b');
+
+    const cab = MeshBuilder.CreateBox('cln-cab', { width: 1.85, height: 1.45, depth: 1.7 }, this.scene);
+    cab.position.set(0, 1.05, 1.15);
+    cab.material = orangeMat;
+    cab.parent = truck;
+
+    const bed = MeshBuilder.CreateBox('cln-bed', { width: 1.92, height: 0.45, depth: 2.35 }, this.scene);
+    bed.position.set(0, 0.72, -0.85);
+    bed.material = whiteMat;
+    bed.parent = truck;
+
+    const waterTank = MeshBuilder.CreateCylinder('cln-tank', { diameter: 1.12, height: 1.8, tessellation: 10 }, this.scene);
+    waterTank.rotation.x = Math.PI / 2;
+    waterTank.position.set(0, 1.38, -0.85);
+    waterTank.material = tankMat;
+    waterTank.parent = truck;
+
+    const beacon = MeshBuilder.CreateBox('cln-bc', { width: 0.65, height: 0.16, depth: 0.22 }, this.scene);
+    beacon.position.set(0, 1.86, 1.15);
+    beacon.material = amberMat;
+    beacon.parent = truck;
+
+    this.cleanupWheels = [];
+    for (const [wx, wz] of [
+      [-0.95, 1.2],
+      [0.95, 1.2],
+      [-0.95, -1.2],
+      [0.95, -1.2],
+    ]) {
+      const w = MeshBuilder.CreateCylinder(`cln-w-${wx}-${wz}`, { diameter: 0.72, height: 0.26, tessellation: 8 }, this.scene);
+      w.rotation.z = Math.PI / 2;
+      w.position.set(wx, 0.36, wz);
+      w.material = darkMat;
+      w.parent = truck;
+      this.cleanupWheels.push(w);
+    }
+
+    this.cleanupVanNode = truck;
+    this.cleanupTimer = 0;
+
+    // Soapy water foam disc (hidden until washing begins)
+    const fMat = this.mkMat('cln-foam', '#e0f2fe', 0.35, '#bae6fd');
+    fMat.alpha = 0;
+    this.cleanupFoamMat = fMat;
+    const fDisc = MeshBuilder.CreateDisc('cln-foam-disc', { radius: 2.35, tessellation: 16 }, this.scene);
+    fDisc.rotation.x = Math.PI / 2;
+    fDisc.position.set(spot.x, ROAD_Y + 0.022, spot.z);
+    fDisc.material = fMat;
+    fDisc.isPickable = false;
+    fDisc.setEnabled(false);
+    fDisc.parent = parent;
+    this.cleanupFoamDisc = fDisc;
+
+    worldSim.updateIncidentStages(this.activeIncidentId, { cleanupStatus: 'dispatched' });
+    this.onToast?.(`🧹 IML saiu. Equipe de Limpeza Urbana a caminho da ${spot.streetName}!`);
+
+    if (this.report) {
+      const lines = generatePhaseReporterLines('cleanup_arriving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
+      this.report = { ...this.report, phase: 'cleanup_arriving', reporterLines: lines, reporterLine: lines[0] };
+      this.reporterLineIdx = 0;
+      this.reporterLineTimer = 5.5;
+      this.onReportChange?.(this.report);
+    }
+  }
+
+  private spawnCleanupWorkers(parent: TransformNode, _spot: CrimeSpot): void {
+    const rearX = this.cleanupPos.x - Math.sin(this.cleanupPos.yaw) * 2.6;
+    const rearZ = this.cleanupPos.z - Math.cos(this.cleanupPos.yaw) * 2.6;
+    const sideX = Math.cos(this.cleanupPos.yaw) * 0.7;
+    const sideZ = -Math.sin(this.cleanupPos.yaw) * 0.7;
+
+    const wa = this.buildSimplePerson('cln-a', parent, rearX - sideX, rearZ - sideZ, this.cleanupPos.yaw, {
+      shirtHex: '#84cc16',
+      pantsHex: '#334155',
+      skinHex: '#c68642',
+      hairHex: '#18181b',
+    });
+    const wb = this.buildSimplePerson('cln-b', parent, rearX + sideX, rearZ + sideZ, this.cleanupPos.yaw, {
+      shirtHex: '#f97316',
+      pantsHex: '#1e293b',
+      skinHex: '#e0ac69',
+      hairHex: '#27272a',
+    });
+
+    // Attach broom / pressure-washer wand to right arms
+    const wandMat = this.mkMat('cln-wand', '#cbd5e1', 0.4);
+    const brushMat = this.mkMat('cln-br', '#facc15', 0.1);
+    for (const wRef of [wa, wb]) {
+      const stick = MeshBuilder.CreateCylinder('cln-stk', { height: 1.45, diameter: 0.05, tessellation: 6 }, this.scene);
+      stick.position.set(0, -0.58, 0.35);
+      stick.rotation.x = Math.PI / 3;
+      stick.material = wandMat;
+      stick.parent = wRef.armR;
+      const head = MeshBuilder.CreateBox('cln-hd', { width: 0.48, height: 0.08, depth: 0.14 }, this.scene);
+      head.position.set(0, -1.02, 0.85);
+      head.material = brushMat;
+      head.parent = wRef.armR;
+    }
+
+    this.addBubble(wa.root, 'cln-ba', 2.25, ['Lavando a pista com produto!', 'Equipe de Limpeza Urbana'], '#84cc16');
+    this.cleanupTechA = { ...wa, x: rearX - sideX, z: rearZ - sideZ, yaw: this.cleanupPos.yaw, walkPhase: 0 };
+    this.cleanupTechB = { ...wb, x: rearX + sideX, z: rearZ + sideZ, yaw: this.cleanupPos.yaw, walkPhase: 0 };
+  }
+
   private moveTech(t: TechRef, tx: number, tz: number, speed: number, dt: number): boolean {
     const dx = tx - t.x;
     const dz = tz - t.z;
@@ -2451,6 +2587,15 @@ export class CrimeScene3D {
     this.forensicConesNode = null;
     this.imlStretcherNode = null;
     this.extraVictims = [];
+    this.bloodDiscs = [];
+    this.bloodMats = [];
+    this.cleanupVanNode = null;
+    this.cleanupWheels = [];
+    this.cleanupTechA = null;
+    this.cleanupTechB = null;
+    this.cleanupFoamDisc = null;
+    this.cleanupFoamMat = null;
+    this.cleanupTimer = 0;
     this.broadcastStageNode = null;
     this.victimWounded = false;
     this.currentSpot = null;
@@ -3097,6 +3242,79 @@ export class CrimeScene3D {
         this.imlVanNode.rotation.y = this.imlPos.yaw;
         for (const w of this.imlVanWheels) w.rotation.x += speed * dt * 2.8;
       } else {
+        // IML departed -> keep blood marks on asphalt and dispatch Equipe de Limpeza Urbana!
+        if (this.imlVanNode) {
+          this.imlVanNode.dispose(false, true);
+          this.imlVanNode = null;
+          this.imlBeaconMat = null;
+        }
+        if (this.bloodDiscs.length > 0 && this.activeNode && this.currentSpot) {
+          this.startCleanupCrew(this.activeNode, this.currentSpot);
+        } else {
+          this.clearActiveScene(false);
+          this.nextSpawnTimer = 65 + Math.random() * 45;
+        }
+        return;
+      }
+    } else if (this.report?.phase === 'cleanup_arriving' && this.currentSpot && this.cleanupVanNode) {
+      const spot = this.currentSpot;
+      this.cleanupTimer += dt;
+      const dx = spot.imlStopX - this.cleanupPos.x;
+      const dz = spot.imlStopZ - this.cleanupPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.6 && this.cleanupTimer < 8.5) {
+        const speed = 5.0;
+        const step = Math.min(dist, speed * dt);
+        this.cleanupPos.x += (dx / dist) * step;
+        this.cleanupPos.z += (dz / dist) * step;
+        this.cleanupPos.yaw = Math.atan2(dx, dz);
+        this.cleanupVanNode.position.set(this.cleanupPos.x, ROAD_Y, this.cleanupPos.z);
+        this.cleanupVanNode.rotation.y = this.cleanupPos.yaw;
+        for (const w of this.cleanupWheels) w.rotation.x += speed * dt * 2.5;
+      } else {
+        this.spawnCleanupWorkers(this.activeNode!, spot);
+        this.cleanupTimer = 0;
+        worldSim.updateIncidentStages(this.activeIncidentId, { cleanupStatus: 'washing' });
+        const lines = generatePhaseReporterLines('cleanup_washing', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
+        this.report = { ...this.report, phase: 'cleanup_washing', reporterLines: lines, reporterLine: lines[0] };
+        this.reporterLineIdx = 0;
+        this.reporterLineTimer = 5.5;
+        this.onReportChange?.(this.report);
+      }
+    } else if (this.report?.phase === 'cleanup_washing' && this.currentSpot && this.cleanupTechA && this.cleanupTechB) {
+      const spot = this.currentSpot;
+      this.cleanupTimer += dt;
+      const washDuration = 12.0;
+      const progress = Math.min(1, this.cleanupTimer / washDuration);
+
+      // Workers walk onto stain and animate sweeping/pressure-washing side to side
+      const sweepA = Math.sin(this.cleanupTimer * 4.2) * 0.45;
+      const sweepB = Math.cos(this.cleanupTimer * 3.8) * 0.45;
+      this.moveTech(this.cleanupTechA, spot.x - 0.75 + sweepA, spot.z + 0.3, 1.8, dt);
+      this.moveTech(this.cleanupTechB, spot.x + 0.75 + sweepB, spot.z - 0.3, 1.8, dt);
+      this.cleanupTechA.armR.rotation.x = -1.15 + Math.sin(this.cleanupTimer * 6.5) * 0.35;
+      this.cleanupTechB.armR.rotation.x = -1.15 + Math.cos(this.cleanupTimer * 6.2) * 0.35;
+
+      // Progressively fade and shrink blood marks on the asphalt!
+      const stainAlpha = Math.max(0, 1 - progress * 1.05);
+      const stainScale = Math.max(0.15, 1 - progress * 0.75);
+      for (let bi = 0; bi < this.bloodMats.length; bi++) {
+        this.bloodMats[bi].alpha = stainAlpha;
+      }
+      for (let bi = 0; bi < this.bloodDiscs.length; bi++) {
+        this.bloodDiscs[bi].scaling.set(stainScale, stainScale, 1);
+      }
+      if (this.cleanupFoamDisc && this.cleanupFoamMat) {
+        this.cleanupFoamDisc.setEnabled(true);
+        const foamVis = Math.sin(progress * Math.PI);
+        this.cleanupFoamMat.alpha = 0.52 * foamVis;
+        const fScale = 0.7 + progress * 0.85;
+        this.cleanupFoamDisc.scaling.set(fScale, fScale, 1);
+      }
+
+      if (progress >= 1) {
+        worldSim.updateIncidentStages(this.activeIncidentId, { cleanupStatus: 'clean' });
+        this.onToast?.(`✨ Limpeza urbana concluída! A ${spot.streetName} voltou ao normal.`);
         this.clearActiveScene(false);
         this.nextSpawnTimer = 65 + Math.random() * 45;
         return;

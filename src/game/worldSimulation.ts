@@ -50,6 +50,58 @@ export interface WorldIncident {
   policeStatus: 'unreported' | 'dispatched' | 'on_scene' | 'cleared';
   samuStatus: 'idle' | 'dispatched' | 'treating' | 'transporting' | 'hospital_admitted' | 'pronounced_dead';
   imlStatus: 'idle' | 'called' | 'on_scene' | 'collected';
+  cleanupStatus: 'idle' | 'dispatched' | 'washing' | 'clean';
+}
+
+export interface EvidenceItem {
+  id: string;
+  kind: 'eyewitness_desc' | 'forensic_iml' | 'ballistics' | 'victim_id' | 'vehicle_damage';
+  description: string;
+  source: string;
+  atSec: number;
+}
+
+export interface PoliceCaseFile {
+  caseNumber: string; // e.g. INQ-2026-0001
+  incidentId: string;
+  streetName: string;
+  kind: WorldIncidentKind;
+  dayNumber: number;
+  victimNames: string[];
+  status: 'open' | 'active' | 'solved' | 'cold';
+  suspectStatus: 'unknown' | 'description_only' | 'identified';
+  suspectDesc?: string;
+  evidence: EvidenceItem[];
+  assignedTeam: string;
+  notes: string[];
+  updatedAtSec: number;
+}
+
+export interface CityHistoryEntry {
+  incidentId: string;
+  kind: WorldIncidentKind;
+  streetName: string;
+  dayNumber: number;
+  victimCount: number;
+  victimNames: string[];
+  witnessed: boolean;
+  confirmedFacts: string[];
+  unknownFacts: string[];
+  caseNumber: string;
+  emergencySummary: string;
+  recordedAtMs: number;
+}
+
+export interface StreetCrimeStats {
+  streetName: string;
+  totalCases: number;
+  totalVictims: number;
+  sameDayCases: number;
+  previousDayCases: number;
+  distinctStreetsInCity: number;
+  cityTotalCases: number;
+  cityTotalVictims: number;
+  openInvestigations: number;
 }
 
 export interface NpcMemoryEntry {
@@ -75,24 +127,76 @@ export type WorldEventListener = (incident: WorldIncident) => void;
 const MAX_INCIDENTS = 10;
 const MAX_MEMORIES_PER_NPC = 4;
 const MAX_RADIO_LOG = 16;
+const MAX_HISTORY_ENTRIES = 60;
+const CITY_HISTORY_STORAGE_KEY = 'realcraft_city_history_v1';
+const POLICE_CASES_STORAGE_KEY = 'realcraft_police_cases_v1';
 
-function makeCaseCode(prefix: 'HOSP' | 'IML', seq: number): string {
+function makeCaseCode(prefix: 'HOSP' | 'IML' | 'INQ', seq: number): string {
   const num = String(seq).padStart(4, '0');
-  return prefix === 'IML' ? `IML-2026-${num}` : `HOSP-${num}`;
+  if (prefix === 'IML') return `IML-2026-${num}`;
+  if (prefix === 'INQ') return `INQ-2026-${num}`;
+  return `HOSP-${num}`;
 }
 
 export class WorldSimulation {
   private simTimeSec = 0;
+  private currentDayNumber = 1;
   private incidentSeq = 1;
   private radioSeq = 1;
   private hospitalSeq = 101;
   private imlSeq = 41;
+  private inqSeq = 1;
 
   private incidents: WorldIncident[] = [];
+  private cityHistory: CityHistoryEntry[] = [];
+  private policeCases: PoliceCaseFile[] = [];
   private npcMemories = new Map<string, NpcMemoryEntry[]>();
   private radioLog: RadioDispatchEntry[] = [];
   private listeners = new Set<WorldEventListener>();
   private lastRadioByKey = new Map<string, number>();
+
+  constructor() {
+    this.loadPersistentMemory();
+  }
+
+  private loadPersistentMemory(): void {
+    try {
+      const hRaw = localStorage.getItem(CITY_HISTORY_STORAGE_KEY);
+      if (hRaw) {
+        const parsed = JSON.parse(hRaw) as CityHistoryEntry[];
+        if (Array.isArray(parsed)) this.cityHistory = parsed.slice(0, MAX_HISTORY_ENTRIES);
+      }
+      const cRaw = localStorage.getItem(POLICE_CASES_STORAGE_KEY);
+      if (cRaw) {
+        const parsed = JSON.parse(cRaw) as PoliceCaseFile[];
+        if (Array.isArray(parsed)) {
+          this.policeCases = parsed.slice(0, MAX_HISTORY_ENTRIES);
+          this.inqSeq = this.policeCases.length + 1;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private persistMemory(): void {
+    try {
+      localStorage.setItem(CITY_HISTORY_STORAGE_KEY, JSON.stringify(this.cityHistory.slice(0, MAX_HISTORY_ENTRIES)));
+      localStorage.setItem(POLICE_CASES_STORAGE_KEY, JSON.stringify(this.policeCases.slice(0, MAX_HISTORY_ENTRIES)));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  public setCurrentDayNumber(day: number): void {
+    if (Number.isFinite(day) && day >= 1) {
+      this.currentDayNumber = Math.floor(day);
+    }
+  }
+
+  public getCurrentDayNumber(): number {
+    return this.currentDayNumber;
+  }
 
   public tick(dt: number): void {
     this.simTimeSec += dt;
@@ -214,14 +318,169 @@ export class WorldSimulation {
       policeStatus: opts.witnessed ? 'dispatched' : 'unreported',
       samuStatus: 'idle',
       imlStatus: 'idle',
+      cleanupStatus: 'idle',
     };
 
     this.incidents.unshift(inc);
     if (this.incidents.length > MAX_INCIDENTS) {
       this.incidents.length = MAX_INCIDENTS;
     }
+
+    // Create persistent Police Investigation dossier & City History entry (never identify suspect without evidence!)
+    this.syncInvestigationAndHistory(inc);
     this.emit(inc);
     return inc;
+  }
+
+  private syncInvestigationAndHistory(inc: WorldIncident): void {
+    let caseFile = this.policeCases.find((c) => c.incidentId === inc.id);
+    const victimNames = inc.victims.map((v) => v.name);
+    if (!caseFile) {
+      caseFile = {
+        caseNumber: makeCaseCode('INQ', this.inqSeq++),
+        incidentId: inc.id,
+        streetName: inc.streetName,
+        kind: inc.kind,
+        dayNumber: this.currentDayNumber,
+        victimNames,
+        status: inc.witnessed ? 'active' : 'open',
+        suspectStatus: inc.witnessed && inc.wantedClothesDesc ? 'description_only' : 'unknown',
+        suspectDesc: inc.witnessed && inc.wantedClothesDesc ? inc.wantedClothesDesc : undefined,
+        evidence: [],
+        assignedTeam: inc.kind === 'homicidio' || inc.kind === 'tiroteio' ? 'Delegacia de Homicídios (DH)' : '7º BPM / 1ª DP',
+        notes: [
+          `Ocorrência registrada em ${inc.streetName} (${inc.kind}).`,
+        ],
+        updatedAtSec: this.simTimeSec,
+      };
+      this.policeCases.unshift(caseFile);
+      if (this.policeCases.length > MAX_HISTORY_ENTRIES) this.policeCases.length = MAX_HISTORY_ENTRIES;
+    } else {
+      caseFile.victimNames = victimNames;
+      caseFile.kind = inc.kind;
+      if (inc.witnessed && inc.wantedClothesDesc && caseFile.suspectStatus === 'unknown') {
+        caseFile.suspectStatus = 'description_only';
+        caseFile.suspectDesc = inc.wantedClothesDesc;
+      }
+      caseFile.updatedAtSec = this.simTimeSec;
+    }
+
+    // Attach valid evidence items strictly from actual in-game observations
+    if (inc.wantedClothesDesc && !caseFile.evidence.some((e) => e.kind === 'eyewitness_desc')) {
+      caseFile.evidence.push({
+        id: `ev_${Date.now()}_eye`,
+        kind: 'eyewitness_desc',
+        description: `Vestimentas do suspeito: ${inc.wantedClothesDesc}`,
+        source: inc.witnesses[0]?.name ? `Testemunha ocular (${inc.witnesses[0].name})` : 'Testemunha local',
+        atSec: this.simTimeSec,
+      });
+    }
+    if ((inc.kind === 'homicidio' || inc.kind === 'tiroteio') && !caseFile.evidence.some((e) => e.kind === 'ballistics')) {
+      caseFile.evidence.push({
+        id: `ev_${Date.now()}_bal`,
+        kind: 'ballistics',
+        description: 'Estojos e vestígios balísticos preservados na via.',
+        source: 'Perícia local',
+        atSec: this.simTimeSec,
+      });
+    }
+
+    const confirmedFacts = [
+      `Local confirmado: ${inc.streetName}.`,
+      ...(inc.victims.length > 0 ? [`${inc.victims.length} vítima(s) registrada(s).`] : []),
+      ...(inc.witnessed && inc.wantedClothesDesc ? [`Características relatadas por testemunha: ${inc.wantedClothesDesc}.`] : []),
+    ];
+    const unknownFacts = [
+      ...(!inc.witnessed ? ['Identidade e aparência do autor ainda desconhecidas.'] : ['Identidade civil do suspeito ainda não confirmada.']),
+      'Motivação exata do crime segue sob investigação.',
+    ];
+
+    const histIdx = this.cityHistory.findIndex((h) => h.incidentId === inc.id);
+    const entry: CityHistoryEntry = {
+      incidentId: inc.id,
+      kind: inc.kind,
+      streetName: inc.streetName,
+      dayNumber: this.currentDayNumber,
+      victimCount: Math.max(1, inc.victims.length),
+      victimNames,
+      witnessed: inc.witnessed,
+      confirmedFacts,
+      unknownFacts,
+      caseNumber: caseFile.caseNumber,
+      emergencySummary: `Polícia: ${inc.policeStatus} | SAMU: ${inc.samuStatus} | IML: ${inc.imlStatus}`,
+      recordedAtMs: Date.now(),
+    };
+    if (histIdx >= 0) this.cityHistory[histIdx] = entry;
+    else {
+      this.cityHistory.unshift(entry);
+      if (this.cityHistory.length > MAX_HISTORY_ENTRIES) this.cityHistory.length = MAX_HISTORY_ENTRIES;
+    }
+    this.persistMemory();
+  }
+
+  public addInvestigationEvidence(incidentId: string | null, item: Omit<EvidenceItem, 'id' | 'atSec'>): PoliceCaseFile | null {
+    const cf = incidentId
+      ? this.policeCases.find((c) => c.incidentId === incidentId)
+      : this.policeCases[0];
+    if (!cf) return null;
+    if (!cf.evidence.some((e) => e.kind === item.kind && e.description === item.description)) {
+      cf.evidence.push({
+        ...item,
+        id: `ev_${Date.now()}_${cf.evidence.length}`,
+        atSec: this.simTimeSec,
+      });
+      cf.notes.push(`${item.source}: ${item.description}`);
+      if (cf.evidence.length >= 3 && cf.suspectDesc) {
+        cf.suspectStatus = 'identified';
+        cf.status = 'active';
+      }
+      cf.updatedAtSec = this.simTimeSec;
+      this.persistMemory();
+    }
+    return cf;
+  }
+
+  public getStreetCrimeStats(streetName: string): StreetCrimeStats {
+    const norm = streetName.trim().toLowerCase();
+    let totalCases = 0;
+    let totalVictims = 0;
+    let sameDayCases = 0;
+    let previousDayCases = 0;
+    const streets = new Set<string>();
+    let cityTotalVictims = 0;
+
+    for (let i = 0; i < this.cityHistory.length; i++) {
+      const h = this.cityHistory[i];
+      streets.add(h.streetName.trim().toLowerCase());
+      cityTotalVictims += h.victimCount;
+      if (h.streetName.trim().toLowerCase() === norm) {
+        totalCases += 1;
+        totalVictims += h.victimCount;
+        if (h.dayNumber === this.currentDayNumber) sameDayCases += 1;
+        else previousDayCases += 1;
+      }
+    }
+
+    const openInvestigations = this.policeCases.filter((c) => c.status === 'open' || c.status === 'active').length;
+    return {
+      streetName,
+      totalCases,
+      totalVictims,
+      sameDayCases,
+      previousDayCases,
+      distinctStreetsInCity: streets.size,
+      cityTotalCases: this.cityHistory.length,
+      cityTotalVictims,
+      openInvestigations,
+    };
+  }
+
+  public getCityHistory(): CityHistoryEntry[] {
+    return this.cityHistory;
+  }
+
+  public getPoliceCases(): PoliceCaseFile[] {
+    return this.policeCases;
   }
 
   public getLatestIncidentNear(x: number, z: number, maxDist = 70): WorldIncident | null {
@@ -233,7 +492,7 @@ export class WorldSimulation {
   }
 
   public getActiveIncident(): WorldIncident | null {
-    return this.incidents.find((i) => i.policeStatus !== 'cleared') ?? this.incidents[0] ?? null;
+    return this.incidents.find((i) => i.cleanupStatus !== 'clean') ?? this.incidents[0] ?? null;
   }
 
   public updateVictimStatus(
@@ -254,13 +513,14 @@ export class WorldSimulation {
     } else if ((status === 'dead' || status === 'iml_collected') && !v.caseCode.startsWith('IML')) {
       v.caseCode = makeCaseCode('IML', this.imlSeq++);
     }
+    this.syncInvestigationAndHistory(inc);
     this.emit(inc);
     return v;
   }
 
   public updateIncidentStages(
     incidentId: string | null,
-    patch: Partial<Pick<WorldIncident, 'policeStatus' | 'samuStatus' | 'imlStatus'>>
+    patch: Partial<Pick<WorldIncident, 'policeStatus' | 'samuStatus' | 'imlStatus' | 'cleanupStatus'>>
   ): void {
     const inc = incidentId
       ? this.incidents.find((i) => i.id === incidentId)
@@ -269,6 +529,8 @@ export class WorldSimulation {
     if (patch.policeStatus) inc.policeStatus = patch.policeStatus;
     if (patch.samuStatus) inc.samuStatus = patch.samuStatus;
     if (patch.imlStatus) inc.imlStatus = patch.imlStatus;
+    if (patch.cleanupStatus) inc.cleanupStatus = patch.cleanupStatus;
+    this.syncInvestigationAndHistory(inc);
     this.emit(inc);
   }
 

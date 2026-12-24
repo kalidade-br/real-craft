@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Battery,
+  Briefcase,
   Calculator,
   Clock,
   Compass,
@@ -42,6 +43,8 @@ import { IphoneWalletPantryApp } from './iphone/IphoneWalletPantryApp';
 import { IphoneWhatsAppApp } from './iphone/IphoneWhatsAppApp';
 import { IphoneYouTubeApp } from './iphone/IphoneYouTubeApp';
 import { IphonePolice190App } from './iphone/IphonePolice190App';
+import { IphoneJobsApp } from './iphone/IphoneJobsApp';
+import type { ActiveShiftTask, JobId, JobsPersistedState } from '../game/jobsSystem';
 import type { NearbyCitizenOption, PoliceCallSnapshot } from '../game/npcCity3D';
 
 export type PhoneAppId =
@@ -57,6 +60,7 @@ export type PhoneAppId =
   | 'calculator'
   | 'clock'
   | 'police190'
+  | 'jobs'
   | 'settings';
 
 type BootStage = 'boot' | 'lock' | 'home';
@@ -122,6 +126,12 @@ interface IphoneOverlayProps {
   nearbyCitizens?: NearbyCitizenOption[];
   onRefreshCitizens?: () => void;
   onDispatchPolice190?: (opts: { reason: string; customText: string; suspectNpcId?: string | null }) => void;
+  jobsState?: JobsPersistedState;
+  activeShiftTask?: ActiveShiftTask | null;
+  onHireJob?: (jobId: JobId) => void;
+  onQuitJob?: () => void;
+  onStartShiftTask?: (task: ActiveShiftTask) => void;
+  onClaimShiftTask?: () => void;
 }
 
 export function IphoneOverlay({
@@ -149,6 +159,12 @@ export function IphoneOverlay({
   nearbyCitizens = [],
   onRefreshCitizens,
   onDispatchPolice190,
+  jobsState,
+  activeShiftTask = null,
+  onHireJob,
+  onQuitJob,
+  onStartShiftTask,
+  onClaimShiftTask,
 }: IphoneOverlayProps) {
   const [prefs, setPrefs] = useState<PhonePrefs>(() => loadPhonePrefs());
   const [stage, setStage] = useState<BootStage>(initialApp ? 'home' : 'boot');
@@ -316,6 +332,13 @@ export function IphoneOverlay({
           ? 1
           : undefined,
       renderIcon: () => <ShieldAlert className="w-6 h-6 text-white" />,
+    },
+    {
+      id: 'jobs',
+      label: 'Empregos',
+      bg: 'bg-gradient-to-br from-[#10b981] via-[#047857] to-[#0f172a]',
+      badge: activeShiftTask?.status === 'ready_to_claim' ? 1 : undefined,
+      renderIcon: () => <Briefcase className="w-6 h-6 text-white" />,
     },
     {
       id: 'settings',
@@ -627,6 +650,17 @@ export function IphoneOverlay({
                           nearbyCitizens={nearbyCitizens}
                           onRefreshCitizens={() => onRefreshCitizens?.()}
                           onDispatch={(opts) => onDispatchPolice190?.(opts)}
+                        />
+                      )}
+                      {activeApp === 'jobs' && jobsState && (
+                        <IphoneJobsApp
+                          dark={prefs.dark}
+                          jobsState={jobsState}
+                          activeTask={activeShiftTask}
+                          onHireJob={(jobId) => onHireJob?.(jobId)}
+                          onQuitJob={() => onQuitJob?.()}
+                          onStartTask={(task) => onStartShiftTask?.(task)}
+                          onClaimTask={() => onClaimShiftTask?.()}
                         />
                       )}
                       {activeApp === 'settings' && (

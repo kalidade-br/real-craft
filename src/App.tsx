@@ -4,6 +4,7 @@ import {
   ArrowUpFromLine,
   Banknote,
   Box,
+  Briefcase,
   Car,
   Compass,
   Download,
@@ -150,6 +151,16 @@ import {
   subscribeWhatsAppGlobal,
   updateBankProfile,
 } from './game/realLifeStore';
+import {
+  JOB_BY_ID,
+  getCareerStats,
+  loadJobsState,
+  saveJobsState,
+  type ActiveShiftTask,
+  type JobId,
+  type JobsPersistedState,
+} from './game/jobsSystem';
+import { worldSim } from './game/worldSimulation';
 import {
   ProximityVoiceManager,
   type IncomingCallInfo,
@@ -512,6 +523,12 @@ export default function App() {
     () => getGameCalendarState(gameClock.totalGameMinutes),
     [gameClock.totalGameMinutes]
   );
+  const [jobsState, setJobsState] = useState<JobsPersistedState>(() => loadJobsState());
+  const [activeShiftTask, setActiveShiftTask] = useState<ActiveShiftTask | null>(null);
+  const jobsStateRef = useRef<JobsPersistedState>(jobsState);
+  jobsStateRef.current = jobsState;
+  const activeShiftTaskRef = useRef<ActiveShiftTask | null>(activeShiftTask);
+  activeShiftTaskRef.current = activeShiftTask;
   const [isSleeping, setIsSleeping] = useState(false);
   const [sleepState, setSleepState] = useState<RoomSleepState | null>(null);
   const [soloSleepWaking, setSoloSleepWaking] = useState(false);
@@ -793,6 +810,114 @@ export default function App() {
     }, 120);
     return () => window.clearInterval(id);
   }, []);
+
+  // Keep central city history & police dossier calendar day synced with the game clock.
+  useEffect(() => {
+    worldSim.setCurrentDayNumber(calendarState.day);
+  }, [calendarState.day]);
+
+  // Advance active profession shift task timer every second.
+  useEffect(() => {
+    if (!activeShiftTask || activeShiftTask.status !== 'in_progress') return;
+    const id = window.setInterval(() => {
+      setActiveShiftTask((prev) => {
+        if (!prev || prev.status !== 'in_progress') return prev;
+        const nextSec = Math.min(prev.durationSec, prev.progressSec + 1);
+        if (nextSec >= prev.durationSec) {
+          showActionToast(`Tarefa concluída! Receba ${formatBRL(prev.payBRL)} no app Empregos.`);
+          return { ...prev, progressSec: nextSec, status: 'ready_to_claim' };
+        }
+        return { ...prev, progressSec: nextSec };
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activeShiftTask?.id, activeShiftTask?.status, showActionToast]);
+
+  const handleHireJob = useCallback(
+    (jobId: JobId) => {
+      const def = JOB_BY_ID[jobId];
+      if (!def) return;
+      setJobsState((prev) => {
+        const next: JobsPersistedState = { ...prev, currentJobId: jobId };
+        saveJobsState(next);
+        return next;
+      });
+      setActiveShiftTask(null);
+      showActionToast(`Contratado como ${def.title}! Uniforme: ${def.uniformLabel}.`);
+    },
+    [showActionToast]
+  );
+
+  const handleQuitJob = useCallback(() => {
+    const curId = jobsStateRef.current.currentJobId;
+    const title = curId ? JOB_BY_ID[curId]?.title : null;
+    setJobsState((prev) => {
+      const next: JobsPersistedState = { ...prev, currentJobId: null };
+      saveJobsState(next);
+      return next;
+    });
+    setActiveShiftTask(null);
+    if (title) showActionToast(`Você pediu demissão de ${title}.`);
+  }, [showActionToast]);
+
+  const handleStartShiftTask = useCallback(
+    (task: ActiveShiftTask) => {
+      setActiveShiftTask(task);
+      showActionToast(`Turno iniciado: ${task.title}`);
+    },
+    [showActionToast]
+  );
+
+  const handleClaimShiftTask = useCallback(() => {
+    const task = activeShiftTaskRef.current;
+    if (!task || task.status !== 'ready_to_claim') return;
+    const job = JOB_BY_ID[task.jobId];
+    if (!job) return;
+    setActiveShiftTask(null);
+
+    setBankAccount((prev) => {
+      const next: BankAccountState = {
+        ...prev,
+        cashBalance: Math.round((prev.cashBalance + task.payBRL) * 100) / 100,
+      };
+      saveLocalAccount(next);
+      return next;
+    });
+
+    setJobsState((prev) => {
+      const cur = getCareerStats(prev, task.jobId);
+      const nextXp = cur.xp + task.xpGain;
+      const nextLevel = 1 + Math.floor(nextXp / 100);
+      const nextRep = Math.min(5.0, Math.round((cur.reputation + 0.15) * 100) / 100);
+      const next: JobsPersistedState = {
+        ...prev,
+        careers: {
+          ...prev.careers,
+          [task.jobId]: {
+            xp: nextXp,
+            level: nextLevel,
+            reputation: nextRep,
+            completedTasks: cur.completedTasks + 1,
+            earnedTotalBRL: Math.round((cur.earnedTotalBRL + task.payBRL) * 100) / 100,
+          },
+        },
+        history: [
+          {
+            id: task.id,
+            jobTitle: job.title,
+            taskTitle: task.title,
+            payBRL: task.payBRL,
+            atIso: new Date().toISOString(),
+          },
+          ...prev.history,
+        ].slice(0, 30),
+      };
+      saveJobsState(next);
+      return next;
+    });
+
+    showActionToast(`+${formatBRL(task.payBRL)} recebido! (${job.title})`);
+  }, [showActionToast]);
 
   const addProductToCart = useCallback(
     (productId: string) => {
@@ -3485,6 +3610,12 @@ export default function App() {
                 const snap = engineRef.current?.dispatchPolice190(opts);
                 if (snap) setPoliceCallStatus(snap);
               }}
+              jobsState={jobsState}
+              activeShiftTask={activeShiftTask}
+              onHireJob={handleHireJob}
+              onQuitJob={handleQuitJob}
+              onStartShiftTask={handleStartShiftTask}
+              onClaimShiftTask={handleClaimShiftTask}
             />
           )}
 
@@ -3496,6 +3627,30 @@ export default function App() {
                 : 'max-w-[96vw]'
             }`}
           >
+
+            {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && !phoneOpen && activeShiftTask && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                className="pointer-events-auto flex items-center gap-2 rounded-lg bg-emerald-950/90 border border-emerald-400/45 px-2.5 py-1 shadow-xl text-[11px] text-white"
+              >
+                <Briefcase className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                <span className="font-semibold truncate max-w-[160px]">{activeShiftTask.title}</span>
+                {activeShiftTask.status === 'in_progress' ? (
+                  <span className="font-mono text-emerald-200 tabular-nums">
+                    {activeShiftTask.progressSec}/{activeShiftTask.durationSec}s
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleClaimShiftTask}
+                    className="rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black px-2 py-0.5 cursor-pointer"
+                  >
+                    Receber {formatBRL(activeShiftTask.payBRL)}
+                  </button>
+                )}
+              </div>
+            )}
 
             {!paused && !catalogOpen && !furnitureCatalogOpen && !activeStation && !wiringPrompt && !youtubeOpen && vehicleHud && (
               <div

@@ -1,3 +1,5 @@
+import type { StreetCrimeStats } from './worldSimulation';
+
 export type DialogueCrimeKind =
   | 'homicidio'
   | 'tiroteio'
@@ -951,6 +953,50 @@ export function generateExtraBroadcastCommentary(streetName: string, victimName:
   });
 }
 
+/**
+ * Produces a complete, grounded historical context line differentiating confirmed facts
+ * from unknowns, directly matching the real City History memory (never invented!).
+ */
+export function generateHistoricalContextLine(
+  stats: StreetCrimeStats,
+  victimCount: number,
+  witnessed: boolean
+): string {
+  return pickFresh(() => {
+    const unknownClause = witnessed
+      ? 'A identidade civil do autor ainda não foi confirmada pelas autoridades.'
+      : 'Até o momento, não há identificação confirmada do suspeito.';
+
+    if (victimCount >= 2 || stats.totalVictims >= 2) {
+      return pick([
+        `Uma ocorrência extremamente grave mobilizou as equipes policiais na ${stats.streetName}. Mais de uma vítima foi registrada no mesmo endereço, e a investigação segue em andamento. ${unknownClause}`,
+        `O balanço atualizado confirma ${Math.max(victimCount, stats.totalVictims)} vítima(s) ligada(s) à ${stats.streetName}. A Delegacia de Homicídios mantém o inquérito aberto. ${unknownClause}`,
+        `A situação na ${stats.streetName} é crítica: múltiplas vítimas foram contabilizadas no mesmo setor, com perícia e equipes de apoio em atuação. ${unknownClause}`,
+      ], 'hist_multi');
+    }
+
+    if (stats.previousDayCases >= 1 && stats.totalCases >= 2) {
+      return pick([
+        `Este já é o ${stats.totalCases}º caso registrado nos últimos dias na ${stats.streetName}. A sequência de ocorrências preocupa os moradores e aumenta a pressão sobre as autoridades. ${unknownClause}`,
+        `Segundo o histórico recente, a ${stats.streetName} volta a registrar violência pela ${stats.totalCases}ª vez em dias consecutivos. O inquérito segue sob responsabilidade policial. ${unknownClause}`,
+        `A recorrência na ${stats.streetName} chama atenção: já são ${stats.totalCases} ocorrências documentadas nesta região. ${unknownClause}`,
+      ], 'hist_repeat_day');
+    }
+
+    if (stats.distinctStreetsInCity >= 2 && stats.cityTotalCases >= 2) {
+      return pick([
+        `A cidade registra novos episódios de violência em ${stats.distinctStreetsInCity} bairros diferentes, somando ${stats.cityTotalCases} ocorrências no histórico. As autoridades investigam os casos e procuram identificar os responsáveis.`,
+        `Com registros em ${stats.distinctStreetsInCity} regiões distintas e ${stats.openInvestigations} inquérito(s) em aberto, a polícia reforça o monitoramento urbano. ${unknownClause}`,
+      ], 'hist_city_wave');
+    }
+
+    return pick([
+      `Até o encerramento deste boletim, o local confirmado é a ${stats.streetName}. A motivação ainda é desconhecida e ${unknownClause.toLowerCase()}`,
+      `Os fatos confirmados apontam ocorrência registrada na ${stats.streetName}. Seguimos acompanhando o andamento oficial junto à delegacia e aos órgãos de saúde. ${unknownClause}`,
+    ], 'hist_single');
+  });
+}
+
 export function generatePhaseReporterLines(
   phase:
     | 'ambulance_arriving'
@@ -960,7 +1006,9 @@ export function generatePhaseReporterLines(
     | 'finished_off'
     | 'iml_arriving'
     | 'iml_bagging'
-    | 'iml_leaving',
+    | 'iml_leaving'
+    | 'cleanup_arriving'
+    | 'cleanup_washing',
   streetName: string,
   victimName: string,
   victimCount = 1
@@ -1042,9 +1090,22 @@ export function generatePhaseReporterLines(
       return [
         pickFresh(
           () =>
-            `A viatura do IML deixa a ${streetName} rumo ao instituto médico legal. A rua volta lentamente à rotina, mas a dor e a indignação permanecem.`
+            `A viatura do IML deixa a ${streetName} rumo ao instituto médico legal. As marcas na pista aguardam a equipe de limpeza urbana.`
         ),
-        pickFresh(() => pick(ANCHOR_SIGN_OFFS, 'anc_so')),
+      ];
+    case 'cleanup_arriving':
+      return [
+        pickFresh(
+          () =>
+            `Após a remoção realizada pelo IML, a equipe de limpeza urbana chega à ${streetName} com equipamentos de higienização para lavar a via.`
+        ),
+      ];
+    case 'cleanup_washing':
+      return [
+        pickFresh(
+          () =>
+            `Trabalhadores fazem a lavagem completa do asfalto na ${streetName}. Assim que a pista for liberada, o trânsito e a rotina retornam ao normal. Encerramos nossa cobertura por aqui.`
+        ),
       ];
   }
 }

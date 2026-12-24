@@ -2668,10 +2668,11 @@ export class NpcCity3D {
         }
       }
 
-      // Calm, NON-REPETITIVE greeting: speak at most ONCE per day period (with distinct pt-BR voice!)
+      // Natural NPC silence: DO NOT speak unsolicitedly to strangers walking past!
+      // Only a small fraction (~22%) of NPCs who personally witnessed/heard a RECENT event may whisper a comment once.
       const periodKey = this.getDayPeriodKey();
       if (
-        distPlayer < 4.2 &&
+        distPlayer < 4.5 &&
         ent.greetCooldown <= 0 &&
         ent.greetedPeriod !== periodKey &&
         ent.behavior !== 'dialog' &&
@@ -2683,45 +2684,45 @@ export class NpcCity3D {
         ent.id !== 'pm_stop_off_a' &&
         ent.id !== 'pm_stop_off_b'
       ) {
-        ent.greetedPeriod = periodKey;
-        ent.greetCooldown = 90 + Math.random() * 60;
-        const speakChance = ent.profile.ageGroup === 'police' ? 0.52 : 0.62;
-        if (Math.random() < speakChance) {
-          const mem = worldSim.getNpcLatestMemory(ent.id, 220);
-          let greet: string;
-          if (mem) {
-            if (mem.kind === 'homicidio' || mem.kind === 'tiroteio') {
-              greet =
-                mem.role === 'witness'
-                  ? `Eu vi tudo ali na ${mem.streetName}! Até agora tô tremendo com aqueles tiros!`
-                  : `Tu soube dos tiros na ${mem.streetName}? A cidade tá perigosa demais hoje!`;
-            } else if (mem.kind === 'assalto') {
-              greet = `Teve assalto ali na ${mem.streetName} agora há pouco... cuidado com teus pertences!`;
-            } else {
-              greet = `Ouvi barulho de tiro perto da ${mem.streetName}! A polícia já foi chamada.`;
+        const mem = worldSim.getNpcLatestMemory(ent.id, 180);
+        if (mem && (mem.role === 'witness' || mem.role === 'heard')) {
+          ent.greetedPeriod = `${periodKey}_${mem.incidentId}`;
+          ent.greetCooldown = 140 + Math.random() * 60;
+          // Only ~22% of real witnesses comment naturally — everyone else stays quiet!
+          if (Math.random() < 0.22) {
+            const witnessPool = [
+              `Que situação aqui na ${mem.streetName}... até agora tô abalado.`,
+              `Foi ali na ${mem.streetName}, um susto enorme pra quem tava passando.`,
+              `Ainda bem que a emergência foi acionada na ${mem.streetName}.`,
+              `Nunca pensei que ia ver isso de perto na ${mem.streetName}...`,
+            ];
+            const heardPool = [
+              `Ouvi um barulho muito forte vindo da ${mem.streetName} agora há pouco.`,
+              `Parece que deu problema perto da ${mem.streetName}, todo mundo ficou tenso.`,
+              `A rua ficou estranha depois daquele barulho na ${mem.streetName}.`,
+            ];
+            const pool = mem.role === 'witness' ? witnessPool : heardPool;
+            const remark = pool[Math.floor(Math.random() * pool.length)];
+            if (remark !== ent.lastSpokenText) {
+              ent.lastSpokenText = remark;
+              this.showBubble(ent, remark, 4.2);
+              if (!this.activeDialogNpcId && !isSpeechActive()) {
+                const vRole: VoiceRole =
+                  ent.profile.ageGroup === 'police'
+                    ? 'police'
+                    : ent.profile.ageGroup === 'elder'
+                      ? 'elder'
+                      : ent.profile.ageGroup === 'child'
+                        ? 'child'
+                        : 'pedestrian';
+                speakText(remark, {
+                  role: vRole,
+                  gender: ent.profile.skinSpec.gender === 'f' ? 'f' : 'm',
+                  seedKey: `${ent.profile.id}:${ent.profile.name}`,
+                  volume: 0.55,
+                });
+              }
             }
-          } else {
-            greet = generateStreetChatter(ent.profile.ageGroup, this.isNight, this.recentCrimeMemoryTimer > 0);
-          }
-          ent.lastSpokenText = greet;
-          this.showBubble(ent, greet, 4.4);
-          ent.yaw = lerpAngle(ent.yaw, Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z), 0.5);
-          // Speak ambient street remark with a unique voice if no dialog/TV speech is blocking
-          if (!this.activeDialogNpcId && !isSpeechActive()) {
-            const vRole: VoiceRole =
-              ent.profile.ageGroup === 'police'
-                ? 'police'
-                : ent.profile.ageGroup === 'elder'
-                  ? 'elder'
-                  : ent.profile.ageGroup === 'child'
-                    ? 'child'
-                    : 'pedestrian';
-            speakText(greet, {
-              role: vRole,
-              gender: ent.profile.skinSpec.gender === 'f' ? 'f' : 'm',
-              seedKey: `${ent.profile.id}:${ent.profile.name}`,
-              volume: 0.65,
-            });
           }
         }
       }
@@ -4860,10 +4861,15 @@ export class NpcCity3D {
       this.activeDialogNpcId = null;
     }
     const ent = this.pedestrians.find((p) => p.id === npcId);
-    if (ent && ent.behavior === 'dialog') {
-      ent.behavior = 'walk';
-      ent.reactionType = 'none';
-      ent.behaviorTimer = 4;
+    if (ent) {
+      // Keep character quiet after conversation ends until a new real event happens
+      ent.greetCooldown = Math.max(ent.greetCooldown, 140);
+      if (ent.behavior === 'dialog') {
+        ent.behavior = 'walk';
+        ent.reactionType = 'none';
+        ent.behaviorTimer = 6;
+      }
+      if (ent.mouthMesh) ent.mouthMesh.setEnabled(false);
     }
   }
 
