@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Armchair,
   ArrowUpFromLine,
@@ -41,31 +41,64 @@ import {
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { FurnitureBar } from './components/FurnitureBar';
-import { FurnitureCatalogModal } from './components/FurnitureCatalogModal';
 import { GraphicsSettingsPanel } from './components/GraphicsSettingsPanel';
-import { ActiveStation, InteractiveBlockModal } from './components/InteractiveBlockModal';
+import type { ActiveStation } from './components/InteractiveBlockModal';
 import { MobileHudControls } from './components/MobileHudControls';
 import { PaintBar, PAINT_PRESETS } from './components/PaintBar';
 import { NibSideMode, RotationMode, ShapeBar } from './components/ShapeBar';
 import { RokuRemoteControl } from './components/RokuRemoteControl';
-import { RokuTvScreen, RokuTvScreenHandle } from './components/RokuTvScreen';
-import { SonyAudioPlayer } from './components/SonyAudioPlayer';
+import type { RokuTvScreenHandle } from './components/RokuTvScreen';
 import { SonyRemoteControl } from './components/SonyRemoteControl';
-import { IphoneOverlay, type PhoneAppId } from './components/IphoneOverlay';
+import type { PhoneAppId } from './components/IphoneOverlay';
 import { PcFocusHud } from './components/PcFocusHud';
-import { PcWindowsDesktop, PcWindowsDesktopHandle } from './components/PcWindowsDesktop';
-import { WiringGameModal } from './components/WiringGameModal';
-import { YouTubeTvModal } from './components/YouTubeTvModal';
+import type { PcWindowsDesktopHandle } from './components/PcWindowsDesktop';
 import { GamepadSettingsModal } from './components/GamepadSettingsModal';
 import { MinecraftLobby } from './components/MinecraftLobby';
 import { MultiplayerChat } from './components/MultiplayerChat';
-import { BankTerminalModal } from './components/BankTerminalModal';
 import { GameCalendarHud } from './components/GameCalendarHud';
-import { MarketCheckoutModal } from './components/MarketCheckoutModal';
-import { MarketShelfModal } from './components/MarketShelfModal';
 import { SleepOverlay } from './components/SleepOverlay';
 import { VoiceHudBar } from './components/VoiceHudBar';
 import { LoadingScreen } from './components/LoadingScreen';
+
+const FurnitureCatalogModal = lazy(() =>
+  import('./components/FurnitureCatalogModal').then((m) => ({ default: m.FurnitureCatalogModal }))
+);
+const InteractiveBlockModal = lazy(() =>
+  import('./components/InteractiveBlockModal').then((m) => ({ default: m.InteractiveBlockModal }))
+);
+const RokuTvScreen = lazy(() =>
+  import('./components/RokuTvScreen').then((m) => ({ default: m.RokuTvScreen }))
+);
+const SonyAudioPlayer = lazy(() =>
+  import('./components/SonyAudioPlayer').then((m) => ({ default: m.SonyAudioPlayer }))
+);
+const IphoneOverlay = lazy(() =>
+  import('./components/IphoneOverlay').then((m) => ({ default: m.IphoneOverlay }))
+);
+const PcWindowsDesktop = lazy(() =>
+  import('./components/PcWindowsDesktop').then((m) => ({ default: m.PcWindowsDesktop }))
+);
+const WiringGameModal = lazy(() =>
+  import('./components/WiringGameModal').then((m) => ({ default: m.WiringGameModal }))
+);
+const YouTubeTvModal = lazy(() =>
+  import('./components/YouTubeTvModal').then((m) => ({ default: m.YouTubeTvModal }))
+);
+const BankTerminalModal = lazy(() =>
+  import('./components/BankTerminalModal').then((m) => ({ default: m.BankTerminalModal }))
+);
+const MarketCheckoutModal = lazy(() =>
+  import('./components/MarketCheckoutModal').then((m) => ({ default: m.MarketCheckoutModal }))
+);
+const MarketShelfModal = lazy(() =>
+  import('./components/MarketShelfModal').then((m) => ({ default: m.MarketShelfModal }))
+);
+const NpcInteractPanel = lazy(() =>
+  import('./components/NpcInteractPanel').then((m) => ({ default: m.NpcInteractPanel }))
+);
+const PoliceEncounterOverlay = lazy(() =>
+  import('./components/PoliceEncounterOverlay').then((m) => ({ default: m.PoliceEncounterOverlay }))
+);
 import { RotateDeviceOverlay } from './components/RotateDeviceOverlay';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import type { CommerceAnchor } from './game/cityCommerce3D';
@@ -143,7 +176,6 @@ import type {
 import { createDefaultSkin, PlayerSkinConfig, sanitizeSkinColors, sanitizeSkinImageUrl } from './game/skins';
 import type { FurnitureSaveData } from './game/furniture';
 import type { WorldSaveData } from './game/world';
-import { renderVenezianaBlockPreviewDataUrl } from './game/venezianaWindow';
 import {
   BLOCKS,
   BlockId,
@@ -175,8 +207,7 @@ import {
 } from './game/mapBackup';
 import { BlockRotation, BlockShape, BlockShapeType, NIB_SIZE_OPTIONS, NibSizeIndex } from './game/shapes';
 import { soundManager } from './game/sound';
-import { getBlockPreviewUrl } from './game/textures';
-import { ControlMode, ScreenYouTubeInfo, SeatedFurnitureInfo, TimeOfDay, TvRemoteInfo, VoxelEngine, WeaponHudState } from './game/VoxelEngine';
+import type { ControlMode, ScreenYouTubeInfo, SeatedFurnitureInfo, TimeOfDay, TvRemoteInfo, VoxelEngine, WeaponHudState } from './game/VoxelEngine';
 import {
   getDefaultGraphicsSettings,
   GRAPHICS_PRESETS,
@@ -184,8 +215,6 @@ import {
   sanitizeGraphicsSettings,
 } from './game/graphicsSettings';
 import type { NearbyVehicleInfo, VehicleHudInfo } from './game/vehicles3D';
-import { NpcInteractPanel } from './components/NpcInteractPanel';
-import { PoliceEncounterOverlay } from './components/PoliceEncounterOverlay';
 import type {
   NearbyCitizenOption,
   NearbyNpcInfo,
@@ -364,11 +393,13 @@ export default function App() {
   const engineRef = useRef<VoxelEngine | null>(null);
   const initialPrefs = useMemo(() => loadPrefs(), []);
 
+  const [worldActive, setWorldActive] = useState(false);
+  const pendingOnlineWorldRef = useRef<WorldDetail | null>(null);
   const [started, setStarted] = useState(false);
   const [paused, setPaused] = useState(false);
   const [bootProgress, setBootProgress] = useState(0.05);
-  const [bootLabel, setBootLabel] = useState('Iniciando REAL CRAFT...');
-  const [bootDone, setBootDone] = useState(false);
+  const [bootLabel, setBootLabel] = useState('Preparando mundo...');
+  const [bootDone, setBootDone] = useState(true);
   const [worldEnteringMsg, setWorldEnteringMsg] = useState<string | null>(null);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [pointerLocked, setPointerLocked] = useState(false);
@@ -558,6 +589,12 @@ export default function App() {
   const mpClientRef = useRef<MultiplayerClient | null>(null);
   const skinRef = useRef<PlayerSkinConfig>(skin);
   skinRef.current = skin;
+  const authTokenRef = useRef<string | null>(authToken);
+  authTokenRef.current = authToken;
+  const accountRef = useRef<AccountProfile | null>(account);
+  accountRef.current = account;
+  const guestNameRef = useRef<string>(guestName);
+  guestNameRef.current = guestName;
   useEffect(() => {
     engineRef.current?.setPlayerSkin(skin.skinId, skin.colors);
   }, [skin]);
@@ -567,19 +604,31 @@ export default function App() {
   const activeBlockDef = BLOCKS[activeBlockId];
   const heldFurnitureDef = heldFurnitureId ? FURNITURE_BY_ID[heldFurnitureId] : null;
 
-  // Precompute isometric block thumbnails
-  const blockPreviews = useMemo(() => {
-    const map: Record<number, string> = {};
-    for (const id of PLACEABLE_BLOCKS) {
-      const contrabandIcon = renderContrabandPreviewDataUrl(id);
-      map[id] = contrabandIcon
-        ? contrabandIcon
-        : id === BlockId.VENEZIANA_WINDOW_3
-          ? renderVenezianaBlockPreviewDataUrl()
-          : getBlockPreviewUrl(id);
-    }
-    return map;
-  }, []);
+  // Lazily generate isometric block thumbnails ONLY after entering a world (keeps lobby instant & Babylon-free!)
+  const [blockPreviews, setBlockPreviews] = useState<Record<number, string>>({});
+  useEffect(() => {
+    if (!worldActive || Object.keys(blockPreviews).length > 0) return;
+    let cancelled = false;
+    void Promise.all([
+      import('./game/textures'),
+      import('./game/venezianaWindow'),
+    ]).then(([texMod, venMod]) => {
+      if (cancelled) return;
+      const map: Record<number, string> = {};
+      for (const id of PLACEABLE_BLOCKS) {
+        const contrabandIcon = renderContrabandPreviewDataUrl(id);
+        map[id] = contrabandIcon
+          ? contrabandIcon
+          : id === BlockId.VENEZIANA_WINDOW_3
+            ? venMod.renderVenezianaBlockPreviewDataUrl()
+            : texMod.getBlockPreviewUrl(id);
+      }
+      setBlockPreviews(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [worldActive, blockPreviews]);
 
   const hotbarRef = useRef(hotbar);
   hotbarRef.current = hotbar;
@@ -1271,6 +1320,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!worldActive) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -1280,19 +1330,51 @@ export default function App() {
     let voiceManager: ProximityVoiceManager | null = null;
     let mpClient: MultiplayerClient | null = null;
 
-    const boot = () => {
+    const boot = async () => {
       if (cancelled) return;
       try {
-        setBootProgress(0.08);
+        setBootDone(false);
+        setBootProgress(0.04);
+        setBootLabel('Baixando motor gráfico...');
+        const { VoxelEngine: VoxelEngineClass } = await import('./game/VoxelEngine');
+        if (cancelled) return;
+        setBootProgress(0.09);
         setBootLabel('Iniciando motor 3D...');
-        engine = new VoxelEngine(canvas, {
+        engine = new VoxelEngineClass(canvas, {
       onLoadProgress: (progress, label) => {
         if (cancelled) return;
         setBootProgress(progress);
         setBootLabel(label);
         if (progress >= 1) {
+          const pendingWorld = pendingOnlineWorldRef.current;
+          pendingOnlineWorldRef.current = null;
+          if (pendingWorld && engine) {
+            engine.importMapBackupSnapshot(
+              (pendingWorld.worldData?.world ?? { deltas: {} }) as WorldSaveData,
+              (pendingWorld.worldData?.furniture ?? { placed: [], removedDefaults: [] }) as FurnitureSaveData
+            );
+            engine.setTimeOfDay(pendingWorld.timeOfDay);
+            setTimeOfDay(pendingWorld.timeOfDay);
+            setChatMessages(pendingWorld.messages ?? []);
+            setActiveWorld(pendingWorld);
+            mpClientRef.current?.connect(pendingWorld.id, {
+              worldCode: pendingWorld.code,
+              token: authTokenRef.current ?? undefined,
+              guestName: accountRef.current?.displayName || guestNameRef.current,
+              skin: skinRef.current,
+            });
+          } else {
+            engine?.setVehicleSelfPlayerId('local');
+          }
           window.setTimeout(() => {
-            if (!cancelled) setBootDone(true);
+            if (cancelled) return;
+            setStarted(true);
+            setPaused(false);
+            setLobbyOpen(false);
+            engineRef.current?.setModalOpen(false);
+            engineRef.current?.enterGame();
+            setWorldEnteringMsg(null);
+            setBootDone(true);
           }, 180);
         }
       },
@@ -1593,14 +1675,17 @@ export default function App() {
       eng.setFillSpaceMode(Boolean(initialPrefs.fillSpaceMode));
       eng.setPaintColor(initialPrefs.paintColor);
       eng.setSelectedBlock(initialPrefs.hotbar[initialPrefs.activeSlot], initialPrefs.activeSlot);
+      eng.setPlayerSkin(skinRef.current.skinId, skinRef.current.colors);
       eng.setModalOpen(true);
     }
     mpClientRef.current = mpClient;
     soundManager.setMuted(initialPrefs.muted);
     };
 
-    // Defer heavy 3D engine initialization by one frame so the loading screen paints instantly
-    initTimer = window.setTimeout(boot, 16);
+    // Defer heavy 3D engine initialization by one frame so the crime-warning loading screen paints instantly
+    initTimer = window.setTimeout(() => {
+      void boot();
+    }, 16);
 
     return () => {
       cancelled = true;
@@ -1619,6 +1704,7 @@ export default function App() {
       engineRef.current = null;
     };
   }, [
+    worldActive,
     handlePickBlock,
     handlePickFurniture,
     selectHotbarSlot,
@@ -1628,6 +1714,13 @@ export default function App() {
     showPhoneBanner,
     initialPrefs,
   ]);
+
+  // Only capture 3D furniture thumbnails when the player actually opens the furniture catalog
+  useEffect(() => {
+    if (furnitureCatalogOpen && engineRef.current) {
+      engineRef.current.requestFurniturePreviews();
+    }
+  }, [furnitureCatalogOpen]);
 
   // Keyboard shortcuts for Catalog (B / Tab), Furniture (M), Rotate (R), & Pause (ESC)
   useEffect(() => {
@@ -2571,14 +2664,17 @@ export default function App() {
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-slate-950 touch-none select-none">
-      {/* Babylon.js WebGL Viewport */}
-      <canvas
-        ref={canvasRef}
-        className={`block w-full h-full outline-none touch-none ${
-          controlMode === 'pc' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
-        }`}
-        aria-label="Mundo 3D estilo Minecraft em Babylon.js"
-      />
+      {/* Babylon.js WebGL Viewport — mounted ONLY after leaving the lobby so the lobby uses 0 GPU/RAM! */}
+      {worldActive && (
+        <canvas
+          ref={canvasRef}
+          className={`block w-full h-full outline-none touch-none ${
+            controlMode === 'pc' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+          }`}
+          aria-label="Mundo 3D estilo Minecraft em Babylon.js"
+        />
+      )}
+      <Suspense fallback={null}>
 
       {/* 3D Perspective-Projected Multi · Roku TV Screen Overlay (occluded by walls!) */}
       <div
@@ -4163,8 +4259,13 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setPaused(false);
+                  setStarted(false);
+                  setActiveWorld(null);
+                  setWorldActive(false);
+                  setBootDone(true);
                   setLobbyOpen(true);
-                  engineRef.current?.setModalOpen(true);
+                  setNpcDialog(null);
+                  setPlayerEncounter((prev) => ({ ...prev, phase: 'idle' }));
                 }}
                 className="flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#3c8527] hover:bg-[#49a031] border-2 border-lime-400/40 text-white font-display font-bold uppercase text-xs tracking-wide transition-colors"
               >
@@ -4484,7 +4585,10 @@ export default function App() {
           onOpenLobby={() => {
             setLobbyOpen(true);
             setPaused(false);
-            engineRef.current?.setModalOpen(true);
+            setStarted(false);
+            setActiveWorld(null);
+            setWorldActive(false);
+            setBootDone(true);
             if (document.pointerLockElement) document.exitPointerLock?.();
           }}
         />
@@ -4517,22 +4621,36 @@ export default function App() {
         onClose={() => {
           setLobbyOpen(false);
           setPaused(false);
-          engineRef.current?.setModalOpen(false);
-          engineRef.current?.enterGame();
-          engineRef.current?.requestFurniturePreviews();
+          if (worldActive && engineRef.current) {
+            engineRef.current.setModalOpen(false);
+            engineRef.current.enterGame();
+          } else {
+            pendingOnlineWorldRef.current = null;
+            setBootProgress(0.03);
+            setBootLabel('Preparando cidade...');
+            setBootDone(false);
+            setWorldActive(true);
+          }
         }}
         onPlayOffline={() => {
-          mpClientRef.current?.disconnect();
-          engineRef.current?.clearRemotePlayers();
-          engineRef.current?.setVehicleSelfPlayerId('local');
+          pendingOnlineWorldRef.current = null;
           setActiveWorld(null);
           setChatMessages([]);
           setLobbyOpen(false);
-          setStarted(true);
           setPaused(false);
-          engineRef.current?.setModalOpen(false);
-          engineRef.current?.enterGame();
-          window.setTimeout(() => engineRef.current?.requestFurniturePreviews(), 1500);
+          if (worldActive && engineRef.current) {
+            mpClientRef.current?.disconnect();
+            engineRef.current.clearRemotePlayers();
+            engineRef.current.setVehicleSelfPlayerId('local');
+            setStarted(true);
+            engineRef.current.setModalOpen(false);
+            engineRef.current.enterGame();
+          } else {
+            setBootProgress(0.03);
+            setBootLabel('Preparando cidade...');
+            setBootDone(false);
+            setWorldActive(true);
+          }
         }}
         onAuthSuccess={(token, profile) => {
           setAuthToken(token);
@@ -4559,33 +4677,40 @@ export default function App() {
           mpClientRef.current?.sendSkinUpdate(nextName, nextSkin);
         }}
         onEnterWorld={(detail: WorldDetail) => {
-          setWorldEnteringMsg(`Carregando "${detail.name}"...`);
-          window.setTimeout(() => {
-            const engine = engineRef.current;
-            if (engine) {
-              engine.importMapBackupSnapshot(
-                (detail.worldData?.world ?? { deltas: {} }) as WorldSaveData,
-                (detail.worldData?.furniture ?? { placed: [], removedDefaults: [] }) as FurnitureSaveData
-              );
-              engine.setTimeOfDay(detail.timeOfDay);
-            }
-            setTimeOfDay(detail.timeOfDay);
-            setChatMessages(detail.messages ?? []);
-            setActiveWorld(detail);
-            setLobbyOpen(false);
-            setStarted(true);
-            setPaused(false);
-            engineRef.current?.setModalOpen(false);
-            engineRef.current?.enterGame();
-            mpClientRef.current?.connect(detail.id, {
-              worldCode: detail.code,
-              token: authToken ?? undefined,
-              guestName: account?.displayName || guestName,
-              skin,
-            });
-            window.setTimeout(() => setWorldEnteringMsg(null), 350);
-            window.setTimeout(() => engineRef.current?.requestFurniturePreviews(), 2000);
-          }, 30);
+          pendingOnlineWorldRef.current = detail;
+          setActiveWorld(detail);
+          setChatMessages(detail.messages ?? []);
+          setLobbyOpen(false);
+          setPaused(false);
+          if (worldActive && engineRef.current) {
+            setWorldEnteringMsg(`Carregando "${detail.name}"...`);
+            window.setTimeout(() => {
+              const engine = engineRef.current;
+              if (engine) {
+                engine.importMapBackupSnapshot(
+                  (detail.worldData?.world ?? { deltas: {} }) as WorldSaveData,
+                  (detail.worldData?.furniture ?? { placed: [], removedDefaults: [] }) as FurnitureSaveData
+                );
+                engine.setTimeOfDay(detail.timeOfDay);
+              }
+              setTimeOfDay(detail.timeOfDay);
+              setStarted(true);
+              engineRef.current?.setModalOpen(false);
+              engineRef.current?.enterGame();
+              mpClientRef.current?.connect(detail.id, {
+                worldCode: detail.code,
+                token: authToken ?? undefined,
+                guestName: account?.displayName || guestName,
+                skin,
+              });
+              window.setTimeout(() => setWorldEnteringMsg(null), 350);
+            }, 30);
+          } else {
+            setBootProgress(0.03);
+            setBootLabel(`Carregando "${detail.name}"...`);
+            setBootDone(false);
+            setWorldActive(true);
+          }
         }}
         onSaveCurrentWorld={async (worldId: string) => {
           if (!authToken || !engineRef.current) return;
@@ -4760,12 +4885,12 @@ export default function App() {
         }}
       />
 
-      {/* Progressive Startup Loading Screen */}
-      {!bootDone && (
+      {/* Progressive World Loading Screen with Crime Warnings (ONLY when entering a world!) */}
+      {worldActive && !bootDone && (
         <LoadingScreen
           progress={bootProgress}
           label={bootLabel}
-          subtitle="Carregando mundo aos poucos para evitar travamentos..."
+          subtitle="Carregando mapa, viaturas, NPCs e móveis aos poucos para não travar."
         />
       )}
 
@@ -4801,6 +4926,7 @@ export default function App() {
 
       {/* Landscape Orientation Prompt for Portrait Mobile Devices */}
       <RotateDeviceOverlay />
+      </Suspense>
     </div>
   );
 }

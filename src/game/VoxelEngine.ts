@@ -101,6 +101,7 @@ import {
 } from './world';
 import {
   ChunkRuntimeStats,
+  detectDeviceTier,
   getDefaultGraphicsSettings,
   GraphicsSettings,
 } from './graphicsSettings';
@@ -308,10 +309,17 @@ export class VoxelEngine {
   >();
   private lampGlowMat: StandardMaterial | null = null;
   private readonly isMobileGpu: boolean;
+  private readonly isWeakDevice: boolean;
   private graphicsSettings: GraphicsSettings;
   private shadowCastersDirty = true;
   private lampSyncThrottle = 0;
   private furnitureCullThrottle = 0;
+  private commerceCheckThrottle = 0;
+  private adaptiveLowFpsSec = 0;
+  private adaptiveScaleExtra = 0;
+  private readyForPlay = false;
+  private readonly tempOrbitTarget = new Vector3();
+  private readonly tempRackVec = new Vector3();
   private lastFrameRenderMs = 0;
   private smoothedFps = 60;
 
@@ -621,9 +629,11 @@ export class VoxelEngine {
       typeof window !== 'undefined' &&
       (Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
         /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
+    this.isWeakDevice = detectDeviceTier() === 'potato';
     this.graphicsSettings = getDefaultGraphicsSettings(this.isMobileGpu);
 
     this.engine = VoxelEngine.createResilientEngine(canvas, this.isMobileGpu);
+    this.engine.enableOfflineSupport = false;
 
     this.scene = new Scene(this.engine);
     this.scene.skipPointerMovePicking = true;
@@ -682,7 +692,7 @@ export class VoxelEngine {
 
     this.callbacks.onLoadProgress?.(0.12, 'Preparando texturas...');
     const grassTuftTex = createGrassTuftTexture(this.scene);
-    const atlasTex = createVoxelAtlasTexture(this.scene, this.isMobileGpu);
+    const atlasTex = createVoxelAtlasTexture(this.scene, this.isMobileGpu || this.isWeakDevice);
     this.callbacks.onLoadProgress?.(0.28, 'Configurando materiais...');
 
     this.opaqueMat = new StandardMaterial('voxel-opaque-mat', this.scene);
@@ -1026,8 +1036,10 @@ export class VoxelEngine {
     this.engine.runRenderLoop(() => {
       if (this.disposed) return;
       const now = performance.now();
-      const cap = !this.started
-        ? 24
+      const cap = !this.readyForPlay
+        ? 10
+        : !this.started
+        ? 20
         : this.graphicsSettings.targetFpsCap;
       if (cap > 0 && this.lastFrameRenderMs > 0) {
         const minInterval = 1000 / cap - 1.5;
@@ -1042,6 +1054,10 @@ export class VoxelEngine {
         this.smoothedFps = this.smoothedFps * 0.88 + instFps * 0.12;
       }
       const dt = Math.min(frameElapsedMs / 1000, 0.05);
+      if (!this.readyForPlay) {
+        // Keep the browser snappy while staged world subsystems are still loading
+        return;
+      }
       this.update(dt);
       this.scene.render();
     });
@@ -1231,15 +1247,50 @@ export class VoxelEngine {
     this.callbacks.onLoadProgress?.(0.74, 'Carregando móveis aos poucos...');
     await this.furnitureManager.loadAsync((ratio) => {
       if (this.disposed) return;
-      const pct = 0.74 + ratio * 0.25;
+      const pct = 0.74 + ratio * 0.2;
       this.callbacks.onLoadProgress?.(
-        Math.min(0.99, pct),
+        Math.min(0.94, pct),
         ratio < 0.75 ? 'Carregando móveis...' : 'Organizando casas...'
       );
     });
     if (this.disposed) return;
+
+    await yieldFrame();
+    if (this.disposed) return;
+    this.callbacks.onLoadProgress?.(0.96, 'Otimizando cenário para seu aparelho...');
+    this.runStaticSceneOptimizationPass();
     this.refreshSunShadowMap();
+    this.furnitureManager.updateDistanceCulling(
+      this.pos.x,
+      this.pos.z,
+      this.graphicsSettings.furnitureCulling ? this.graphicsSettings.renderRadius * CHUNK_SIZE + 8 : null
+    );
+    await yieldFrame();
+    if (this.disposed) return;
+    this.readyForPlay = true;
     this.callbacks.onLoadProgress?.(1, 'Pronto!');
+  }
+
+  private runStaticSceneOptimizationPass(): void {
+    const meshes = this.scene.meshes;
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i];
+      if (!m) continue;
+      if (m.isWorldMatrixFrozen) {
+        m.doNotSyncBoundingInfo = true;
+      }
+      const nm = m.name || '';
+      if (
+        nm.startsWith('pg-') ||
+        nm.startsWith('street-') ||
+        nm.startsWith('sky-') ||
+        nm.startsWith('sun-') ||
+        nm.startsWith('moon-')
+      ) {
+        m.isPickable = false;
+      }
+    }
+    this.scene.cleanCachedTextureBuffer();
   }
 
   private createPanoramicSkyDome(): { mesh: Mesh; mat: ShaderMaterial } {
@@ -1792,6 +1843,8 @@ export class VoxelEngine {
     this.graphicsSettings = { ...next };
 
     // 1. Hardware resolution scaling (inverse of scale multiplier)
+    this.adaptiveScaleExtra = 0;
+    this.adaptiveLowFpsSec = 0;
     const scaling = 1 / Math.max(0.5, Math.min(1, next.resolutionScale));
     this.engine.setHardwareScalingLevel(scaling);
     this.engine.resize();
@@ -7242,13 +7295,40 @@ export class VoxelEngine {
       const cx = this.pos.x + Math.cos(this.orbitAngle) * 18;
       const cz = this.pos.z + Math.sin(this.orbitAngle) * 18;
       this.camera.position.set(cx, this.pos.y + 8.5, cz);
-      this.camera.setTarget(new Vector3(this.pos.x, this.pos.y + 1.0, this.pos.z));
+      this.tempOrbitTarget.set(this.pos.x, this.pos.y + 1.0, this.pos.z);
+      this.camera.setTarget(this.tempOrbitTarget);
       this.grassMat.setVector3('cameraPos', this.camera.position);
       this.targetBox.setEnabled(false);
       this.crackBox.setEnabled(false);
       this.handMesh.setEnabled(false);
       this.furnitureManager.hideGhost();
       return;
+    }
+
+    // Adaptive FPS stabilizer for very weak/old mobile devices ("Pocket antigo")
+    if ((this.isMobileGpu || this.isWeakDevice) && !this.modalOpen && this.smoothedFps < 19) {
+      this.adaptiveLowFpsSec += dt;
+      if (this.adaptiveLowFpsSec >= 3.0) {
+        this.adaptiveLowFpsSec = 0;
+        if (this.graphicsSettings.grassTufts || this.graphicsSettings.lampShadows) {
+          this.graphicsSettings.grassTufts = false;
+          this.graphicsSettings.lampShadows = false;
+          this.world.setChunkSettings({
+            renderRadius: this.graphicsSettings.renderRadius,
+            maxGenPerFrame: 1,
+            maxMeshPerFrame: 1,
+            chunkBuildBudgetMs: 4,
+            grassTufts: false,
+          });
+          this.clearAllLampLights();
+        } else if (this.adaptiveScaleExtra < 0.45) {
+          this.adaptiveScaleExtra = Math.min(0.45, this.adaptiveScaleExtra + 0.15);
+          const baseScaling = 1 / Math.max(0.5, Math.min(1, this.graphicsSettings.resolutionScale));
+          this.engine.setHardwareScalingLevel(Math.min(2.45, baseScaling + this.adaptiveScaleExtra));
+        }
+      }
+    } else if (this.smoothedFps > 24) {
+      this.adaptiveLowFpsSec = 0;
     }
 
     // Live spatial audio + wall muffling + subtle camera sub-bass micro-shake for Sony AV rack!
@@ -7260,8 +7340,8 @@ export class VoxelEngine {
     if (nearestRack) {
       sonyAudioEngine.setActiveRack(nearestRack.uid);
       const st = sonyAudioEngine.getState();
-      const rackPt = new Vector3(nearestRack.x, nearestRack.y, nearestRack.z);
-      const occluded = this.isScreenPointOccluded(this.camera.position, rackPt);
+      this.tempRackVec.set(nearestRack.x, nearestRack.y, nearestRack.z);
+      const occluded = this.isScreenPointOccluded(this.camera.position, this.tempRackVec);
       let effVol = 0;
       if (!soundManager.isMuted() && st.power && nearestRack.dist < 26) {
         const distNorm = Math.max(0, Math.min(1, (nearestRack.dist - 2.2) / 23.8));
@@ -7297,7 +7377,9 @@ export class VoxelEngine {
     }
     this.updateTvScreenProjection();
     this.updatePcScreenProjection();
-    this.grassMat.setVector3('cameraPos', this.camera.position);
+    if (this.graphicsSettings.grassTufts) {
+      this.grassMat.setVector3('cameraPos', this.camera.position);
+    }
 
     this.powerGrid3D?.update(dt, this.pos);
     this.cityInteriors3D?.update(dt);
@@ -7309,15 +7391,19 @@ export class VoxelEngine {
       this.activeVehicle !== null || this.modalOpen
     );
     this.crimeScene3D?.update(dt, this.pos);
-    const nearbyCommerce = this.cityInteriors3D?.findNearestInteractive(
-      this.pos.x,
-      this.pos.y,
-      this.pos.z
-    ) ?? null;
-    const nextCommerceId = nearbyCommerce?.id ?? null;
-    if (nextCommerceId !== this.lastNearbyCommerceId) {
-      this.lastNearbyCommerceId = nextCommerceId;
-      this.callbacks.onNearbyCommerceChange?.(nearbyCommerce);
+    this.commerceCheckThrottle += dt;
+    if (this.commerceCheckThrottle >= 0.16) {
+      this.commerceCheckThrottle = 0;
+      const nearbyCommerce = this.cityInteriors3D?.findNearestInteractive(
+        this.pos.x,
+        this.pos.y,
+        this.pos.z
+      ) ?? null;
+      const nextCommerceId = nearbyCommerce?.id ?? null;
+      if (nextCommerceId !== this.lastNearbyCommerceId) {
+        this.lastNearbyCommerceId = nextCommerceId;
+        this.callbacks.onNearbyCommerceChange?.(nearbyCommerce);
+      }
     }
     this.lampSyncThrottle += dt;
     if (this.shadowCastersDirty || this.lampSyncThrottle >= 0.8) {

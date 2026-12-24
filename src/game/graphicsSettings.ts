@@ -116,6 +116,8 @@ export const FPS_CAP_OPTIONS: { value: TargetFpsCap; label: string }[] = [
   { value: 0, label: 'Livre' },
 ];
 
+export type DevicePerformanceTier = 'potato' | 'mobile' | 'desktop';
+
 export function detectIsMobileDevice(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -124,8 +126,44 @@ export function detectIsMobileDevice(): boolean {
   );
 }
 
+export function detectDeviceTier(): DevicePerformanceTier {
+  if (typeof window === 'undefined') return 'desktop';
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  const mem = typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null;
+  const cores = typeof nav.hardwareConcurrency === 'number' ? nav.hardwareConcurrency : null;
+  const isMobile = detectIsMobileDevice();
+  const isVeryOldDevice =
+    (mem !== null && mem <= 3) ||
+    (cores !== null && cores <= 4) ||
+    /Android\s([1-8]\.|9\b)|GT-S5300|SM-G530|SM-J[1-5]/i.test(navigator.userAgent);
+
+  if (isMobile && isVeryOldDevice) return 'potato';
+  if (isVeryOldDevice && !isMobile && mem !== null && mem <= 2) return 'potato';
+  if (isMobile) return 'mobile';
+  return 'desktop';
+}
+
 export function getDefaultGraphicsSettings(isMobile = detectIsMobileDevice()): GraphicsSettings {
-  if (isMobile) {
+  const tier = isMobile ? detectDeviceTier() : detectDeviceTier();
+  if (tier === 'potato') {
+    return {
+      ...GRAPHICS_PRESETS.eco,
+      preset: 'eco',
+      renderRadius: 2,
+      maxGenPerFrame: 1,
+      maxMeshPerFrame: 1,
+      chunkBuildBudgetMs: 4,
+      resolutionScale: 0.5,
+      grassTufts: false,
+      lampShadows: false,
+      maxActiveLamps: 0,
+      fogEnabled: true,
+      furnitureCulling: true,
+      cloudsEnabled: true,
+      targetFpsCap: 30,
+    };
+  }
+  if (isMobile || tier === 'mobile') {
     return {
       ...GRAPHICS_PRESETS.eco,
       preset: 'eco',

@@ -413,6 +413,7 @@ export class NpcCity3D {
     dialogOpened?: boolean;
   } | null = null;
   private playerStopCooldown = 48;
+  private wallRayTick = 0;
   private getGameMinutes: (() => number) | null = null;
   private onSetGameMinutes: ((totalMinutes: number) => void) | null = null;
   private onTriggerWantedBroadcast: ((clothesDesc: string, streetName?: string) => void) | null = null;
@@ -2028,6 +2029,8 @@ export class NpcCity3D {
     playerInVehicle = false
   ): void {
     if (this.disposed) return;
+    this.wallRayTick = (this.wallRayTick + 1) & 1;
+    const runWallRaysThisFrame = this.wallRayTick === 0;
     const eyePos = cameraPos ?? playerPos;
     const viewerIndoors = this.isPointIndoors(eyePos.x, eyePos.y, eyePos.z);
 
@@ -2061,12 +2064,12 @@ export class NpcCity3D {
       car.haloRightMat.alpha = rHot ? (this.isNight ? 0.82 : 0.5) * dim : 0.02;
 
       const distPlayer = Math.hypot(playerPos.x - car.x, playerPos.z - car.z);
-      const nearCar = distPlayer < 52;
+      const nearCar = distPlayer < 38 && !viewerIndoors;
 
       // Lateral facade rays: clamp ground glow & snap one-sided red wall-wash flush to REAL exterior walls!
       let leftClear = 7.5;
       let rightClear = 7.5;
-      if (nearCar) {
+      if (nearCar && runWallRaysThisFrame) {
         const rightX = Math.cos(car.yaw);
         const rightZ = -Math.sin(car.yaw);
         const barWorldY = car.y + (car.model === 'pickup' ? 1.72 : 1.5);
@@ -2105,7 +2108,7 @@ export class NpcCity3D {
           car.wallWashRightMesh.setEnabled(false);
           car.wallWashRightMat.alpha = 0;
         }
-      } else {
+      } else if (!nearCar) {
         car.wallWashLeftMesh.setEnabled(false);
         car.wallWashRightMesh.setEnabled(false);
       }

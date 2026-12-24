@@ -3358,9 +3358,15 @@ function getHdTileCanvas(tileIdx: number): HTMLCanvasElement | null {
 }
 
 export function createVoxelAtlasTexture(scene: Scene, lowMem = false): DynamicTexture {
+  const atlasSize = lowMem ? ATLAS_SIZE / 2 : ATLAS_SIZE; // 1024 on mobile/weak GPU, 2048 on desktop
+  const cellSize = lowMem ? CELL_SIZE / 2 : CELL_SIZE;
+  const innerOffset = lowMem ? INNER_OFFSET / 2 : INNER_OFFSET;
+  const innerSize = lowMem ? INNER_SIZE / 2 : INNER_SIZE;
+  const pixelScale = innerSize / 16;
+
   const tex = new DynamicTexture(
     'voxel-atlas',
-    { width: ATLAS_SIZE, height: ATLAS_SIZE },
+    { width: atlasSize, height: atlasSize },
     scene,
     !lowMem,
     lowMem ? Texture.BILINEAR_SAMPLINGMODE : Texture.TRILINEAR_SAMPLINGMODE
@@ -3374,32 +3380,46 @@ export function createVoxelAtlasTexture(scene: Scene, lowMem = false): DynamicTe
   if ('imageSmoothingEnabled' in ctx) {
     ctx.imageSmoothingEnabled = false;
   }
-  ctx.clearRect(0, 0, ATLAS_SIZE, ATLAS_SIZE);
+  ctx.clearRect(0, 0, atlasSize, atlasSize);
 
   const allTileIndices = Object.values(TileIndex);
   for (const tileIdx of allTileIndices) {
     const col = tileIdx % ATLAS_GRID;
     const row = Math.floor(tileIdx / ATLAS_GRID);
-    const cellX = col * CELL_SIZE;
-    const cellY = row * CELL_SIZE;
+    const cellX = col * cellSize;
+    const cellY = row * cellSize;
 
     const hdCanvas = getHdTileCanvas(tileIdx);
     if (hdCanvas) {
-      drawHdTileToAtlas(ctx, hdCanvas, cellX, cellY);
+      if (lowMem) {
+        const ix = cellX + innerOffset;
+        const iy = cellY + innerOffset;
+        ctx.drawImage(hdCanvas, 0, 0, INNER_SIZE, INNER_SIZE, ix, iy, innerSize, innerSize);
+        ctx.drawImage(hdCanvas, 0, 0, INNER_SIZE, 1, ix, cellY, innerSize, innerOffset);
+        ctx.drawImage(hdCanvas, 0, INNER_SIZE - 1, INNER_SIZE, 1, ix, iy + innerSize, innerSize, innerOffset);
+        ctx.drawImage(hdCanvas, 0, 0, 1, INNER_SIZE, cellX, iy, innerOffset, innerSize);
+        ctx.drawImage(hdCanvas, INNER_SIZE - 1, 0, 1, INNER_SIZE, ix + innerSize, iy, innerOffset, innerSize);
+        ctx.drawImage(hdCanvas, 0, 0, 1, 1, cellX, cellY, innerOffset, innerOffset);
+        ctx.drawImage(hdCanvas, INNER_SIZE - 1, 0, 1, 1, ix + innerSize, cellY, innerOffset, innerOffset);
+        ctx.drawImage(hdCanvas, 0, INNER_SIZE - 1, 1, 1, cellX, iy + innerSize, innerOffset, innerOffset);
+        ctx.drawImage(hdCanvas, INNER_SIZE - 1, INNER_SIZE - 1, 1, 1, ix + innerSize, iy + innerSize, innerOffset, innerOffset);
+      } else {
+        drawHdTileToAtlas(ctx, hdCanvas, cellX, cellY);
+      }
       continue;
     }
 
     const pixels = getTilePixels(tileIdx);
 
-    // Draw inner 16x16 at 12x scale (192x192) + clamp 32px outer edge padding to eliminate mip/bleed seams
+    // Draw inner 16x16 + clamp outer edge padding to eliminate mip/bleed seams
     for (let py = 0; py < 16; py++) {
       for (let px = 0; px < 16; px++) {
         ctx.fillStyle = pixels[py][px];
         ctx.fillRect(
-          cellX + INNER_OFFSET + px * PIXEL_SCALE,
-          cellY + INNER_OFFSET + py * PIXEL_SCALE,
-          PIXEL_SCALE,
-          PIXEL_SCALE
+          cellX + innerOffset + px * pixelScale,
+          cellY + innerOffset + py * pixelScale,
+          pixelScale,
+          pixelScale
         );
       }
     }
@@ -3407,28 +3427,28 @@ export function createVoxelAtlasTexture(scene: Scene, lowMem = false): DynamicTe
     // Top & bottom edge padding
     for (let px = 0; px < 16; px++) {
       ctx.fillStyle = pixels[0][px];
-      ctx.fillRect(cellX + INNER_OFFSET + px * PIXEL_SCALE, cellY, PIXEL_SCALE, INNER_OFFSET);
+      ctx.fillRect(cellX + innerOffset + px * pixelScale, cellY, pixelScale, innerOffset);
       ctx.fillStyle = pixels[15][px];
-      ctx.fillRect(cellX + INNER_OFFSET + px * PIXEL_SCALE, cellY + INNER_OFFSET + INNER_SIZE, PIXEL_SCALE, INNER_OFFSET);
+      ctx.fillRect(cellX + innerOffset + px * pixelScale, cellY + innerOffset + innerSize, pixelScale, innerOffset);
     }
 
     // Left & right edge padding
     for (let py = 0; py < 16; py++) {
       ctx.fillStyle = pixels[py][0];
-      ctx.fillRect(cellX, cellY + INNER_OFFSET + py * PIXEL_SCALE, INNER_OFFSET, PIXEL_SCALE);
+      ctx.fillRect(cellX, cellY + innerOffset + py * pixelScale, innerOffset, pixelScale);
       ctx.fillStyle = pixels[py][15];
-      ctx.fillRect(cellX + INNER_OFFSET + INNER_SIZE, cellY + INNER_OFFSET + py * PIXEL_SCALE, INNER_OFFSET, PIXEL_SCALE);
+      ctx.fillRect(cellX + innerOffset + innerSize, cellY + innerOffset + py * pixelScale, innerOffset, pixelScale);
     }
 
     // 4 corners padding
     ctx.fillStyle = pixels[0][0];
-    ctx.fillRect(cellX, cellY, INNER_OFFSET, INNER_OFFSET);
+    ctx.fillRect(cellX, cellY, innerOffset, innerOffset);
     ctx.fillStyle = pixels[0][15];
-    ctx.fillRect(cellX + INNER_OFFSET + INNER_SIZE, cellY, INNER_OFFSET, INNER_OFFSET);
+    ctx.fillRect(cellX + innerOffset + innerSize, cellY, innerOffset, innerOffset);
     ctx.fillStyle = pixels[15][0];
-    ctx.fillRect(cellX, cellY + INNER_OFFSET + INNER_SIZE, INNER_OFFSET, INNER_OFFSET);
+    ctx.fillRect(cellX, cellY + innerOffset + innerSize, innerOffset, innerOffset);
     ctx.fillStyle = pixels[15][15];
-    ctx.fillRect(cellX + INNER_OFFSET + INNER_SIZE, cellY + INNER_OFFSET + INNER_SIZE, INNER_OFFSET, INNER_OFFSET);
+    ctx.fillRect(cellX + innerOffset + innerSize, cellY + innerOffset + innerSize, innerOffset, innerOffset);
   }
 
   tex.update(true);
