@@ -4064,7 +4064,15 @@ export class VoxelEngine {
     let anyHit = false;
     let anyHead = false;
     let anyKilled = false;
-    let killedInfo: { x: number; z: number; name: string; npcId: string; isPolice: boolean } | null = null;
+    let killedInfo: {
+      x: number;
+      z: number;
+      name: string;
+      npcId: string;
+      isPolice: boolean;
+      wounded?: boolean;
+      finishedOff?: boolean;
+    } | null = null;
 
     const spreadFactor = this.weaponAds ? spec.spread * 0.35 : spec.spread;
     for (let p = 0; p < spec.pellets; p++) {
@@ -4091,19 +4099,21 @@ export class VoxelEngine {
       if (npcRes?.hit && npcRes.x !== undefined && npcRes.y !== undefined && npcRes.z !== undefined) {
         anyHit = true;
         if (npcRes.headshot) anyHead = true;
-        if (npcRes.killed) {
-          anyKilled = true;
+        if (npcRes.killed || npcRes.wounded) {
+          if (npcRes.killed) anyKilled = true;
           killedInfo = {
             x: npcRes.x,
             z: npcRes.z,
             name: npcRes.name ?? 'Morador',
             npcId: npcRes.npcId ?? '',
             isPolice: Boolean(npcRes.isPolice),
+            wounded: Boolean(npcRes.wounded),
+            finishedOff: Boolean(npcRes.finishedOff),
           };
         }
-        const hitY = npcRes.y + (npcRes.headshot ? 1.55 : 1.05);
+        const hitY = npcRes.y + (npcRes.headshot ? 1.55 : npcRes.wounded ? 0.3 : 1.05);
         endPt = new Vector3(npcRes.x, hitY, npcRes.z);
-        this.spawnBloodParticles(endPt.x, endPt.y, endPt.z, npcRes.killed ? 12 : 6);
+        this.spawnBloodParticles(endPt.x, endPt.y, endPt.z, npcRes.killed ? 14 : npcRes.wounded ? 10 : 6);
       }
 
       if (p < 2 || spec.pellets === 1) {
@@ -4121,26 +4131,41 @@ export class VoxelEngine {
     this.npcCity3D?.panicNearbyNpcs(this.pos.x, this.pos.z, 24);
 
     if (killedInfo && this.npcCity3D) {
-      // Real witness line-of-sight check: did anyone see you kill them?
-      const witness = this.npcCity3D.checkWitnesses(killedInfo.x, killedInfo.z, killedInfo.npcId);
-      const streetName = this.npcCity3D.getStreetNameAt(killedInfo.x, killedInfo.z);
-      this.crimeScene3D?.triggerCustomCrimeScene({
-        type: killedInfo.isPolice ? 'tiroteio' : 'homicidio',
-        x: killedInfo.x,
-        z: killedInfo.z,
-        streetName,
-        victimName: killedInfo.name,
-        witnessed: witness.witnessed,
-        clothesDesc: witness.clothesDesc,
-      });
-      this.npcCity3D.alertPolicePatrolAt(
-        killedInfo.x,
-        killedInfo.z,
-        witness.witnessed,
-        killedInfo.isPolice ? 'Policial alvejado' : 'Homicídio'
-      );
+      if (killedInfo.finishedOff) {
+        this.crimeScene3D?.markCustomVictimFinishedOff(killedInfo.name);
+        this.callbacks.onToast?.(`💀 Você finalizou ${killedInfo.name}! O SAMU vai constatar óbito e chamar o IML.`);
+      } else {
+        // Real witness line-of-sight check: did anyone see you shoot them?
+        const witness = this.npcCity3D.checkWitnesses(killedInfo.x, killedInfo.z, killedInfo.npcId);
+        const streetName = this.npcCity3D.getStreetNameAt(killedInfo.x, killedInfo.z);
+        if (killedInfo.wounded) {
+          this.callbacks.onToast?.(
+            `🩸 ${killedInfo.name} caiu ferido mas ainda respira! Atire novamente para finalizar ou fuja antes da ambulância!`
+          );
+        }
+        this.crimeScene3D?.triggerCustomCrimeScene({
+          type: killedInfo.isPolice ? 'tiroteio' : 'homicidio',
+          x: killedInfo.x,
+          z: killedInfo.z,
+          streetName,
+          victimName: killedInfo.name,
+          witnessed: witness.witnessed,
+          clothesDesc: witness.clothesDesc,
+          victimWounded: Boolean(killedInfo.wounded),
+        });
+        this.npcCity3D.alertPolicePatrolAt(
+          killedInfo.x,
+          killedInfo.z,
+          witness.witnessed,
+          killedInfo.isPolice
+            ? 'Policial alvejado'
+            : killedInfo.wounded
+              ? 'Tentativa de homicídio'
+              : 'Homicídio'
+        );
+      }
     } else if (this.npcCity3D && Math.random() < 0.42) {
-      // Stray shots still draw police patrol to check the street noise!
+      // Stray shots still draw delayed police patrol to check the street noise!
       const witness = this.npcCity3D.checkWitnesses(this.pos.x, this.pos.z);
       if (witness.policeSaw) {
         this.npcCity3D.alertPolicePatrolAt(this.pos.x, this.pos.z, true, 'Disparos em via pública');

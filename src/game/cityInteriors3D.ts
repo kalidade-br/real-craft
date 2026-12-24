@@ -63,6 +63,7 @@ export class CityInteriors3D {
     this.buildPlazaStallsAndField(mats, baseY);
     this.buildGatedCondos(mats, baseY);
     this.buildPoliceStation(mats, baseY);
+    this.buildHospital(mats, baseY);
     this.buildNightShutters(baseY);
     this.buildHouseExteriorDecor(mats, baseY);
     this.commerce = new CityCommerce3D(this.scene, this.root, baseY);
@@ -1635,6 +1636,97 @@ export class CityInteriors3D {
     entBeaconMat.diffuseColor = Color3.FromHexString('#dc2626');
     entBeaconMat.emissiveColor = new Color3(1.0, 0.08, 0.08);
     this.box('dp-ent-lamp', 0.28, 0.22, 0.64, 5.82, baseY + 3.85, -2.5, entBeaconMat);
+  }
+
+  private buildHospital(
+    m: ReturnType<CityInteriors3D['createSharedMaterials']>,
+    baseY: number
+  ): void {
+    const floorTop = baseY + 0.084;
+    this.floorOverlay(
+      'hosp-floor',
+      6.15,
+      15.85,
+      23.15,
+      40.85,
+      floorTop,
+      this.makeTileFloorMat('hosp', '#f8fafc', '#e0f2fe', '#bae6fd', 9, 5, 14)
+    );
+
+    // Bold West rooftop sign facing Rua das Acácias
+    const mainSignMat = this.makeSignMat(
+      'hosp-main-sign',
+      '#ffffff',
+      '#dc2626',
+      'HOSPITAL MUNICIPAL',
+      'PRONTO-SOCORRO 24H • SAMU 192',
+      '#b91c1c',
+      '#0284c7',
+      0.34
+    );
+    this.box('hosp-sign-frame', 0.25, 1.85, 11.4, 5.78, baseY + 6.35, 32.0, m.white);
+    const signW = MeshBuilder.CreatePlane('hosp-sign-w', { width: 11.0, height: 1.65 }, this.scene);
+    signW.position.set(5.63, baseY + 6.35, 32.0);
+    signW.rotation.y = Math.PI / 2;
+    signW.material = mainSignMat;
+    signW.isPickable = false;
+    signW.parent = this.root;
+
+    // North side sign visible from Delegacia patio
+    const sideSignMat = this.makeSignMat(
+      'hosp-side-sign',
+      '#0284c7',
+      '#ffffff',
+      'HOSPITAL • 192',
+      'EMERGÊNCIA • UTI',
+      '#ffffff',
+      '#fde047',
+      0.28
+    );
+    const signN = MeshBuilder.CreatePlane('hosp-sign-n', { width: 5.8, height: 1.2 }, this.scene);
+    signN.position.set(11.0, baseY + 6.1, 22.86);
+    signN.rotation.y = 0;
+    signN.material = sideSignMat;
+    signN.isPickable = false;
+    signN.parent = this.root;
+
+    // Glowing Red Cross emblem directly above Pronto-Socorro entrance
+    const crossMat = new StandardMaterial('hosp-cross-glow', this.scene);
+    crossMat.diffuseColor = Color3.FromHexString('#dc2626');
+    crossMat.emissiveColor = new Color3(0.95, 0.08, 0.08);
+    this.box('hosp-cross-v', 0.14, 1.15, 0.34, 5.84, baseY + 4.05, 31.5, crossMat);
+    this.box('hosp-cross-h', 0.14, 0.34, 1.15, 5.84, baseY + 4.05, 31.5, crossMat);
+
+    // Ambulance parking bay lines painted on front asphalt patio
+    const redBayMat = new StandardMaterial('hosp-bay-red', this.scene);
+    redBayMat.diffuseColor = Color3.FromHexString('#dc2626');
+    redBayMat.emissiveColor = new Color3(0.18, 0.02, 0.02);
+    for (const lz of [34.5, 39.2]) {
+      this.box(`hosp-bay-${lz}`, 5.2, 0.025, 0.16, 2.3, baseY + 0.085, lz, redBayMat);
+    }
+    this.box('hosp-bay-end', 0.16, 0.025, 4.86, 4.9, baseY + 0.085, 36.85, redBayMat);
+
+    // Reception desk & computer terminal
+    this.box('hosp-desk-base', 1.0, 1.0, 4.4, 9.6, floorTop + 0.52, 31.5, m.white);
+    this.box('hosp-desk-top', 1.24, 0.12, 4.6, 9.6, floorTop + 1.06, 31.5, m.blue);
+    this.box('hosp-mon-st', 0.16, 0.22, 0.16, 9.6, floorTop + 1.22, 31.5, m.black);
+    this.box('hosp-mon-sc', 0.08, 0.44, 0.68, 9.6, floorTop + 1.44, 31.5, m.black);
+
+    // Waiting benches
+    this.box('hosp-bench-1', 0.62, 0.46, 3.2, 7.8, floorTop + 0.25, 26.2, m.blue);
+    this.box('hosp-bench-2', 0.62, 0.46, 3.2, 7.8, floorTop + 0.25, 37.8, m.blue);
+
+    // 2 Emergency hospital beds / stretchers with pillows & IV stand
+    for (const [idx, bz] of [
+      [1, 26.8],
+      [2, 36.8],
+    ] as const) {
+      this.box(`hosp-bed-fr-${idx}`, 2.1, 0.45, 1.05, 13.8, floorTop + 0.26, bz, m.darkMetal);
+      this.box(`hosp-bed-mt-${idx}`, 2.02, 0.22, 0.98, 13.8, floorTop + 0.58, bz, m.white);
+      this.box(`hosp-bed-pl-${idx}`, 0.42, 0.16, 0.72, 14.5, floorTop + 0.74, bz, m.blue);
+      this.box(`hosp-iv-pole-${idx}`, 0.07, 1.85, 0.07, 14.8, floorTop + 0.95, bz + 0.85, m.chrome);
+      this.box(`hosp-iv-bag-${idx}`, 0.18, 0.28, 0.1, 14.8, floorTop + 1.72, bz + 0.72, m.white);
+    }
   }
 
   public update(dt: number): void {

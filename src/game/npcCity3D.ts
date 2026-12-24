@@ -32,6 +32,7 @@ import {
   MinecraftSkinSpec,
 } from './minecraftSkins';
 import { getTownSidewalkCells, SidewalkCell } from './town';
+import { generateAmbientBubble, generateStreetChatter } from './realisticDialogue';
 
 export interface NearbyNpcInfo {
   id: string;
@@ -159,6 +160,8 @@ interface PedestrianEntity {
   homeYaw?: number;
   jailTimer?: number;
   hp?: number;
+  wounded?: boolean;
+  bleedTimer?: number;
   dead?: boolean;
   corpseTimer?: number;
   bloodMesh?: Mesh | null;
@@ -392,6 +395,14 @@ export class NpcCity3D {
   private cellmateIds = new Set<string>();
   private cellmateChatCooldown = 14;
   private autoStopCooldown = 14;
+  private recentCrimeMemoryTimer = 0;
+  private pendingPoliceDispatch: {
+    timer: number;
+    x: number;
+    z: number;
+    witnessed: boolean;
+    reasonLabel: string;
+  } | null = null;
   private activeStop: {
     carId: string;
     targetNpcId: string;
@@ -2034,6 +2045,16 @@ export class NpcCity3D {
     const eyePos = cameraPos ?? playerPos;
     const viewerIndoors = this.isPointIndoors(eyePos.x, eyePos.y, eyePos.z);
 
+    if (this.recentCrimeMemoryTimer > 0) this.recentCrimeMemoryTimer -= dt;
+    if (this.pendingPoliceDispatch) {
+      this.pendingPoliceDispatch.timer -= dt;
+      if (this.pendingPoliceDispatch.timer <= 0) {
+        const job = this.pendingPoliceDispatch;
+        this.pendingPoliceDispatch = null;
+        this.executeDelayedPoliceArrival(job.x, job.z, job.witnessed, job.reasonLabel);
+      }
+    }
+
     // 1. Update PM Police Fleet (realistic triple-burst LED giroflex + lateral wall wash + zero-lag light pool!)
     const activeByDist: { car: PoliceCarEntity; dist: number }[] = [];
 
@@ -2390,6 +2411,31 @@ export class NpcCity3D {
       if (ent.bubbleTimer > 0) {
         ent.bubbleTimer -= dt;
       }
+      if (ent.wounded && !ent.dead) {
+        ent.bleedTimer = (ent.bleedTimer ?? 42) - dt;
+        // Visible shallow breathing motion while lying wounded on the asphalt!
+        const breath = Math.sin(performance.now() * 0.0042) * 0.025;
+        ent.root.rotation.x = Math.PI / 2;
+        ent.root.position.set(ent.x, ent.y + 0.16 + breath, ent.z);
+        if (ent.bubbleTimer <= 0) {
+          const gasps = [
+            'Argh... ainda tô respirando...',
+            'Me ajuda... chama o SAMU...',
+            'Ai... tá doendo demais...',
+            'Não me deixa morrer aqui...',
+          ];
+          this.showBubble(ent, gasps[Math.floor(Math.random() * gasps.length)], 3.8);
+        }
+        if (ent.bleedTimer <= 0) {
+          // Victim succumbed to bleeding before ambulance reached them
+          ent.wounded = false;
+          ent.dead = true;
+          ent.corpseTimer = 140;
+          ent.bubbleShown = false;
+          ent.bubbleMesh.setEnabled(false);
+        }
+        continue;
+      }
       if (ent.dead) {
         ent.corpseTimer = (ent.corpseTimer ?? 140) - dt;
         if (ent.bubbleShown) {
@@ -2401,6 +2447,7 @@ export class NpcCity3D {
         ent.root.position.set(ent.x, ent.y + 0.16, ent.z);
         if (ent.corpseTimer <= 0) {
           ent.dead = false;
+          ent.wounded = false;
           ent.hp = 100;
           ent.root.rotation.x = 0;
           if (ent.bloodMesh) {
@@ -2613,9 +2660,9 @@ export class NpcCity3D {
               other.chatPartnerId = ent.id;
               ent.behaviorTimer = 4.2;
               other.behaviorTimer = 4.2;
-              if (distPlayer < 12) {
-                const line = NPC_PERSONALITIES[ent.profile.personality].chatLines[0];
-                this.showBubble(ent, line, 3.6);
+              if (distPlayer < 14) {
+                const line = generateAmbientBubble(this.recentCrimeMemoryTimer > 0, ent.profile.ageGroup);
+                this.showBubble(ent, line, 4.0);
               }
               break;
             }
@@ -3200,6 +3247,8 @@ export class NpcCity3D {
 
   private isInsideAnyBuildingOrDelegacia(px: number, pz: number): boolean {
     if (px >= 4.2 && px <= 19.0 && pz >= -14.0 && pz <= 13.5) return true;
+    // Hospital Municipal Nova Serra
+    if (px >= 5.0 && px <= 17.0 && pz >= 22.5 && pz <= 41.5) return true;
     const st = this.playerStateQuery?.();
     if (st?.underRoof) return true;
     return false;
@@ -3861,11 +3910,12 @@ export class NpcCity3D {
   }
 
   public getStreetNameAt(x: number, z: number): string {
+    if (x >= 4 && x <= 20 && z >= -15 && z <= 14) return 'Delegacia do 7º BPM';
+    if (x >= 0 && x <= 18 && z >= 22 && z <= 42) return 'Hospital Municipal';
     if (Math.abs(x - 38) < 16) return 'Av. Horizonte Central';
     if (Math.abs(x + 6) < 14) return 'Rua das Acácias';
     if (Math.abs(z + 47) < 14) return 'Av. do Sol Poente';
     if (Math.abs(z - 47) < 14) return 'Rua das Bromélias';
-    if (x >= 4 && x <= 20 && z >= -15 && z <= 14) return 'Delegacia do 7º BPM';
     return 'Região Central';
   }
 
@@ -3951,7 +4001,9 @@ export class NpcCity3D {
   ): {
     hit: boolean;
     headshot?: boolean;
+    wounded?: boolean;
     killed?: boolean;
+    finishedOff?: boolean;
     npcId?: string;
     name?: string;
     isPolice?: boolean;
@@ -3988,24 +4040,46 @@ export class NpcCity3D {
       const py = oy + ndy * t;
       const pz = oz + ndz * t;
       const rDist = Math.hypot(px - cx, pz - cz);
-      const h = 1.85 * ent.heightScale;
+      const h = ent.wounded ? 0.65 : 1.85 * ent.heightScale;
 
-      if (rDist <= 0.46 && py >= ent.y - 0.1 && py <= ent.y + h + 0.15) {
+      if (rDist <= (ent.wounded ? 0.72 : 0.46) && py >= ent.y - 0.15 && py <= ent.y + h + 0.2) {
         bestT = t;
         bestEnt = ent;
-        bestHead = py >= ent.y + h * 0.72;
+        bestHead = !ent.wounded && py >= ent.y + h * 0.72;
       }
     }
 
     if (!bestEnt) return { hit: false };
 
+    const wasWounded = Boolean(bestEnt.wounded);
     const dealt = bestHead ? damage * 2.4 : damage;
     bestEnt.hp = (bestEnt.hp ?? 100) - dealt;
     bestEnt.handsUpTimer = 0;
 
     let killed = false;
-    if (bestEnt.hp <= 0) {
+    let wounded = false;
+    let finishedOff = false;
+
+    const ensureBloodPool = (ent: PedestrianEntity) => {
+      if (ent.bloodMesh) return;
+      const bMat = new StandardMaterial(`npc_blood_${ent.id}`, this.scene);
+      bMat.diffuseColor = new Color3(0.42, 0.03, 0.03);
+      bMat.specularColor = new Color3(0.25, 0.06, 0.06);
+      bMat.zOffset = -3;
+      const disc = MeshBuilder.CreateDisc(`npc_blood_disc_${ent.id}`, { radius: 1.05, tessellation: 14 }, this.scene);
+      disc.rotation.x = Math.PI / 2;
+      disc.position.set(ent.x, ent.y + 0.02, ent.z);
+      disc.material = bMat;
+      disc.isPickable = false;
+      disc.parent = this.root;
+      ent.bloodMesh = disc;
+    };
+
+    if (wasWounded) {
+      // Shooting a wounded, still-breathing victim finishes them off immediately!
       killed = true;
+      finishedOff = true;
+      bestEnt.wounded = false;
       bestEnt.dead = true;
       bestEnt.corpseTimer = 140;
       bestEnt.behavior = 'idle_look';
@@ -4013,19 +4087,32 @@ export class NpcCity3D {
       bestEnt.bubbleMesh.setEnabled(false);
       bestEnt.root.rotation.x = Math.PI / 2;
       bestEnt.root.position.set(bestEnt.x, bestEnt.y + 0.16, bestEnt.z);
-
-      if (!bestEnt.bloodMesh) {
-        const bMat = new StandardMaterial(`npc_blood_${bestEnt.id}`, this.scene);
-        bMat.diffuseColor = new Color3(0.42, 0.03, 0.03);
-        bMat.specularColor = new Color3(0.25, 0.06, 0.06);
-        bMat.zOffset = -3;
-        const disc = MeshBuilder.CreateDisc(`npc_blood_disc_${bestEnt.id}`, { radius: 1.05, tessellation: 14 }, this.scene);
-        disc.rotation.x = Math.PI / 2;
-        disc.position.set(bestEnt.x, bestEnt.y + 0.02, bestEnt.z);
-        disc.material = bMat;
-        disc.isPickable = false;
-        disc.parent = this.root;
-        bestEnt.bloodMesh = disc;
+      ensureBloodPool(bestEnt);
+      this.recentCrimeMemoryTimer = 160;
+    } else if (bestEnt.hp <= 0) {
+      if (!bestHead && bestEnt.hp > -45 && bestEnt.profile.ageGroup !== 'police') {
+        // Knock victim down WOUNDED & STILL BREATHING so player can finish them off OR SAMU can rush them to hospital!
+        wounded = true;
+        bestEnt.wounded = true;
+        bestEnt.bleedTimer = 46;
+        bestEnt.hp = 35;
+        bestEnt.behavior = 'idle_look';
+        bestEnt.root.rotation.x = Math.PI / 2;
+        bestEnt.root.position.set(bestEnt.x, bestEnt.y + 0.16, bestEnt.z);
+        ensureBloodPool(bestEnt);
+        this.showBubble(bestEnt, 'Argh... chama a ambulância... ainda tô vivo!', 4.2);
+        this.recentCrimeMemoryTimer = 140;
+      } else {
+        killed = true;
+        bestEnt.dead = true;
+        bestEnt.corpseTimer = 140;
+        bestEnt.behavior = 'idle_look';
+        bestEnt.bubbleShown = false;
+        bestEnt.bubbleMesh.setEnabled(false);
+        bestEnt.root.rotation.x = Math.PI / 2;
+        bestEnt.root.position.set(bestEnt.x, bestEnt.y + 0.16, bestEnt.z);
+        ensureBloodPool(bestEnt);
+        this.recentCrimeMemoryTimer = 160;
       }
     } else if (bestEnt.profile.ageGroup !== 'police') {
       bestEnt.behavior = 'flee';
@@ -4038,7 +4125,9 @@ export class NpcCity3D {
     return {
       hit: true,
       headshot: bestHead,
+      wounded,
       killed,
+      finishedOff,
       npcId: bestEnt.id,
       name: bestEnt.profile.name,
       isPolice: bestEnt.profile.ageGroup === 'police',
@@ -4140,6 +4229,34 @@ export class NpcCity3D {
   public alertPolicePatrolAt(x: number, z: number, witnessed: boolean, reasonLabel = 'Disparos'): void {
     const enc = this.playerEncounter;
     if (enc.phase === 'jailed' || enc.phase === 'arrested_ride') return;
+    this.recentCrimeMemoryTimer = 160;
+
+    // Realistic police response delay (12–24 seconds instead of spawning out of thin air!)
+    const delaySec = witnessed ? 12 + Math.random() * 6 : 18 + Math.random() * 7;
+    if (!this.pendingPoliceDispatch || delaySec < this.pendingPoliceDispatch.timer) {
+      this.pendingPoliceDispatch = {
+        timer: delaySec,
+        x,
+        z,
+        witnessed,
+        reasonLabel,
+      };
+    }
+    this.onToast?.(
+      witnessed
+        ? `📞 Alguém ligou 190 (${reasonLabel}). A viatura pode demorar ~${Math.round(delaySec)}s para chegar!`
+        : `🤫 Ninguém viu você! Mesmo assim a ronda pode checar o barulho em ~${Math.round(delaySec)}s.`
+    );
+  }
+
+  private executeDelayedPoliceArrival(
+    x: number,
+    z: number,
+    witnessed: boolean,
+    reasonLabel: string
+  ): void {
+    const enc = this.playerEncounter;
+    if (enc.phase === 'jailed' || enc.phase === 'arrested_ride') return;
 
     let car = this.policeCars.find((c) => c.id === enc.carId);
     if (!car) {
@@ -4155,12 +4272,12 @@ export class NpcCity3D {
     }
 
     if (car) {
-      this.footOffA.x = x + 4.5;
+      this.footOffA.x = x + 4.8;
       this.footOffA.y = SIDEWALK_SURFACE_Y;
-      this.footOffA.z = z - 3.5;
-      this.footOffB.x = x - 4.2;
+      this.footOffA.z = z - 3.8;
+      this.footOffB.x = x - 4.4;
       this.footOffB.y = SIDEWALK_SURFACE_Y;
-      this.footOffB.z = z + 3.2;
+      this.footOffB.z = z + 3.4;
       this.footOffA.visible = true;
       this.footOffB.visible = true;
       this.footOffA.root.setEnabled(true);
@@ -4169,7 +4286,7 @@ export class NpcCity3D {
     }
 
     enc.phase = 'searching';
-    enc.searchTimer = witnessed ? 28 : 22;
+    enc.searchTimer = witnessed ? 30 : 22;
     enc.searchIdx = 0;
     enc.searchKnowsSuspect = witnessed;
     enc.searchPoints = [
@@ -4178,15 +4295,15 @@ export class NpcCity3D {
       { x: x + 6.5, z: z + 5.2 },
     ];
     enc.message = witnessed
-      ? `Polícia acionada (${reasonLabel}) com suas características! Fuja!`
-      : `Polícia faz ronda no local (${reasonLabel}) — ninguém te viu!`;
+      ? `Polícia chegou ao local (${reasonLabel}) com suas características! Fuja!`
+      : `Polícia chegou para checar (${reasonLabel}) — ninguém te viu!`;
 
     if (witnessed) {
       this.showBubble(this.footOffA, 'Suspeito identificado! Fecha o cerco!', 4.2);
-      this.onToast?.('🚨 Testemunhas descreveram sua roupa para a polícia!');
+      this.onToast?.('🚨 A viatura chegou! Testemunhas descreveram sua roupa!');
     } else {
       this.showBubble(this.footOffA, 'Alguém viu quem fez isso? Fazendo ronda...', 4.5);
-      this.onToast?.('🕵️ Ninguém te viu! A polícia faz ronda no local sem saber quem foi.');
+      this.onToast?.('🚓 A polícia chegou ao local, mas ninguém soube dizer quem foi.');
     }
     this.emitEncounterSnapshot(true);
   }
@@ -4252,7 +4369,12 @@ export class NpcCity3D {
     if (!ent.policeCarId && !ent.stationed) {
       ent.behavior = 'dialog';
     }
-    const greeting = getNpcGreeting(ent.profile, this.currentHour);
+    const greeting = generateStreetChatter(
+      ent.profile.ageGroup,
+      this.isNight,
+      this.recentCrimeMemoryTimer > 0
+    );
+    void getNpcGreeting;
     ent.lastSpokenText = greeting;
     ent.lastReaction = 'none';
     ent.lastReplies = buildRepliesForContext(

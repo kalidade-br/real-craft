@@ -9,7 +9,7 @@ import {
 import { drawFaceTexture, drawShirtTexture, PlayerSkinConfig } from '../game/skins';
 
 type MouthShape = 'closed' | 'small' | 'open' | 'wide' | 'round';
-type SpeakerRole = 'anchor' | 'victim';
+type SpeakerRole = 'anchor' | 'victim' | 'family';
 
 interface BroadcastTurn {
   speaker: SpeakerRole;
@@ -497,59 +497,78 @@ export function MncNewsBroadcast({
       crimeReport.phase === 'active' &&
       (crimeReport.victimInterviewLines?.length ?? 0) > 0
   );
+  const hasFamilyInterview = Boolean(
+    !isWanted &&
+      !hasAliveInterview &&
+      (crimeReport.phase === 'active' || crimeReport.phase === 'pronounced_dead') &&
+      (crimeReport.familyInterviewLines?.length ?? 0) > 0
+  );
+  const hasAnyInterview = hasAliveInterview || hasFamilyInterview;
 
-  // Build ordered broadcast dialogue turns (anchor -> live victim interview if alive -> anchor)
+  const intervieweeName = hasFamilyInterview
+    ? crimeReport.familyRoleLabel || crimeReport.familyName || 'FAMILIAR'
+    : crimeReport.victimName;
+  const intervieweeGender: 'm' | 'f' = hasFamilyInterview
+    ? crimeReport.familyGender ?? 'f'
+    : crimeReport.victimGender ?? 'm';
+
+  // Build ordered broadcast dialogue turns (anchor -> victim or family interview -> anchor opinion)
   const scriptTurns = useMemo<BroadcastTurn[]>(() => {
     const turns: BroadcastTurn[] = [];
     if (isWanted) {
-      turns.push({
-        speaker: 'anchor',
-        text: `Atenção, plantão urgente! Foragido é procurado pela polícia na região de ${crimeReport.streetName}. ${
-          crimeReport.wantedClothes ? `Suspeito veste ${crimeReport.wantedClothes}.` : ''
-        }`,
-      });
-      turns.push({
-        speaker: 'anchor',
-        text: `As autoridades pedem ajuda da população para localizar o suspeito. Qualquer informação, ligue imediatamente para o 190.`,
-      });
+      for (const line of crimeReport.reporterLines ?? []) {
+        turns.push({ speaker: 'anchor', text: line });
+      }
+      if (turns.length === 0) {
+        turns.push({
+          speaker: 'anchor',
+          text: `Atenção, plantão urgente! Foragido é procurado pela polícia na região de ${crimeReport.streetName}. ${
+            crimeReport.wantedClothes ? `Suspeito veste ${crimeReport.wantedClothes}.` : ''
+          }`,
+        });
+      }
       return turns;
     }
 
-    if (crimeReport.phase === 'iml_arriving') {
-      turns.push({
-        speaker: 'anchor',
-        text: `Atenção ao vivo: a equipe do Instituto Médico Legal acaba de chegar na ${crimeReport.streetName}.`,
-      });
-      return turns;
-    }
-    if (crimeReport.phase === 'iml_bagging') {
-      turns.push({
-        speaker: 'anchor',
-        text: `A perícia isola a área enquanto os técnicos colocam o corpo na bolsa preta na ${crimeReport.streetName}.`,
-      });
-      return turns;
-    }
-    if (crimeReport.phase === 'iml_leaving') {
-      turns.push({
-        speaker: 'anchor',
-        text: `A viatura do IML deixa o local da ocorrência na ${crimeReport.streetName}.`,
-      });
+    if (
+      crimeReport.phase === 'ambulance_arriving' ||
+      crimeReport.phase === 'ambulance_treating' ||
+      crimeReport.phase === 'ambulance_transporting' ||
+      crimeReport.phase === 'iml_arriving' ||
+      crimeReport.phase === 'iml_bagging' ||
+      crimeReport.phase === 'iml_leaving'
+    ) {
+      const lines = crimeReport.reporterLines?.length ? crimeReport.reporterLines : [crimeReport.reporterLine || crimeReport.headline];
+      for (const l of lines) {
+        turns.push({ speaker: 'anchor', text: l });
+      }
       return turns;
     }
 
-    const intro = crimeReport.reporterLines?.[0] || crimeReport.detail || crimeReport.headline;
-    turns.push({ speaker: 'anchor', text: intro });
+    const rLines = crimeReport.reporterLines?.length
+      ? crimeReport.reporterLines
+      : [crimeReport.detail || crimeReport.headline];
+
+    turns.push({ speaker: 'anchor', text: rLines[0] });
+    if (rLines[1]) turns.push({ speaker: 'anchor', text: rLines[1] });
 
     if (hasAliveInterview && crimeReport.victimInterviewLines) {
       for (const vLine of crimeReport.victimInterviewLines) {
         turns.push({ speaker: 'victim', text: vLine });
       }
+    } else if (hasFamilyInterview && crimeReport.familyInterviewLines) {
+      for (const fLine of crimeReport.familyInterviewLines) {
+        turns.push({ speaker: 'family', text: fLine });
+      }
+    }
+
+    if (rLines[2]) {
+      turns.push({ speaker: 'anchor', text: rLines[2] });
+    } else {
       turns.push({
         speaker: 'anchor',
-        text: `A polícia segue em ronda na ${crimeReport.streetName}. Voltamos a qualquer momento com mais informações no MNC Notícias.`,
+        text: `A equipe segue acompanhando tudo na ${crimeReport.streetName}. Voltamos a qualquer momento no MNC Notícias.`,
       });
-    } else if (crimeReport.reporterLines?.[1]) {
-      turns.push({ speaker: 'anchor', text: crimeReport.reporterLines[1] });
     }
     return turns;
   }, [
@@ -559,10 +578,13 @@ export function MncNewsBroadcast({
     crimeReport.streetName,
     crimeReport.headline,
     crimeReport.detail,
+    crimeReport.reporterLine,
     crimeReport.wantedClothes,
     crimeReport.reporterLines,
     crimeReport.victimInterviewLines,
+    crimeReport.familyInterviewLines,
     hasAliveInterview,
+    hasFamilyInterview,
     isWanted,
   ]);
 
@@ -659,7 +681,7 @@ export function MncNewsBroadcast({
         ptVoices.find((v) => v.lang.toLowerCase() === 'pt-br') ??
         ptVoices[0];
       const preferredVictim =
-        crimeReport.victimGender === 'f'
+        intervieweeGender === 'f'
           ? ptVoices.find((v) => /maria|luciana|fernanda|francisca|female|mulher|google/i.test(v.name)) ?? preferredAnchor
           : ptVoices.find((v) => v !== preferredAnchor) ?? preferredAnchor;
 
@@ -669,8 +691,8 @@ export function MncNewsBroadcast({
         utt.rate = 1.03;
       } else {
         if (preferredVictim) utt.voice = preferredVictim;
-        utt.pitch = crimeReport.victimGender === 'f' ? 1.24 : 1.08;
-        utt.rate = 0.97;
+        utt.pitch = intervieweeGender === 'f' ? 1.24 : 1.06;
+        utt.rate = turn.speaker === 'family' ? 0.94 : 0.97;
       }
 
       utt.onstart = () => {
@@ -720,13 +742,13 @@ export function MncNewsBroadcast({
         // ignore
       }
     };
-  }, [turnIdx, scriptTurns, effectiveAudioVolume, muted, crimeReport.victimGender]);
+  }, [turnIdx, scriptTurns, effectiveAudioVolume, muted, intervieweeGender]);
 
-  // Smooth 60fps animation loop for BOTH journalist anchor AND interviewed alive victim!
+  // Smooth 60fps animation loop for journalist anchor AND interviewed victim/family member!
   useEffect(() => {
     let raf = 0;
     const startTs = performance.now();
-    const victimSeed = hashString(crimeReport.victimName || 'vitima');
+    const victimSeed = hashString(intervieweeName || 'vitima');
     const shapesCycle: MouthShape[] = ['open', 'small', 'wide', 'round', 'open', 'closed'];
 
     const loop = (now: number) => {
@@ -750,7 +772,9 @@ export function MncNewsBroadcast({
       }
 
       const anchorSpeaking = isActuallySpeaking && activeSpeakerRef.current === 'anchor';
-      const victimSpeaking = isActuallySpeaking && activeSpeakerRef.current === 'victim';
+      const victimSpeaking =
+        isActuallySpeaking &&
+        (activeSpeakerRef.current === 'victim' || activeSpeakerRef.current === 'family');
 
       const anchorCanvas = anchorCanvasRef.current;
       if (anchorCanvas) {
@@ -781,7 +805,7 @@ export function MncNewsBroadcast({
             victimCanvas.width,
             victimCanvas.height,
             victimSeed,
-            crimeReport.victimGender ?? 'm',
+            intervieweeGender,
             victimSpeaking ? liveShape : 'closed',
             victimBlink,
             vBob,
@@ -795,7 +819,7 @@ export function MncNewsBroadcast({
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [crimeReport.victimName, crimeReport.victimGender]);
+  }, [intervieweeName, intervieweeGender]);
 
   const titleMap: Record<CrimeSceneReport['type'], string> = {
     homicidio: 'HOMICÍDIO NA CIDADE',
@@ -807,15 +831,27 @@ export function MncNewsBroadcast({
   };
 
   const headlineText =
-    activeSpeaker === 'victim' && hasAliveInterview
-      ? 'VÍTIMA RELATA O OCORRIDO AO VIVO'
-      : crimeReport.phase === 'iml_arriving'
-        ? 'IML CHEGA AO LOCAL'
-        : crimeReport.phase === 'iml_bagging'
-          ? 'IML RECOLHE O CORPO'
-          : crimeReport.phase === 'iml_leaving'
-            ? 'IML DEIXA O LOCAL'
-            : titleMap[crimeReport.type] ?? 'PLANTÃO MNC NOTÍCIAS';
+    activeSpeaker === 'family' && hasFamilyInterview
+      ? `${(crimeReport.familyRoleLabel || 'FAMILIAR').toUpperCase()} DESABAFA AO VIVO`
+      : activeSpeaker === 'victim' && hasAliveInterview
+        ? 'VÍTIMA RELATA O OCORRIDO AO VIVO'
+        : crimeReport.phase === 'ambulance_arriving'
+          ? 'AMBULÂNCIA DO SAMU A CAMINHO'
+          : crimeReport.phase === 'ambulance_treating'
+            ? 'SAMU SOCORRE VÍTIMA NO LOCAL'
+            : crimeReport.phase === 'ambulance_transporting'
+              ? 'LEVADA ÀS PRESSAS AO HOSPITAL'
+              : crimeReport.phase === 'pronounced_dead'
+                ? 'ÓBITO CONSTATADO NO LOCAL'
+                : crimeReport.phase === 'iml_arriving'
+                  ? 'IML CHEGA AO LOCAL'
+                  : crimeReport.phase === 'iml_bagging'
+                    ? 'IML RECOLHE O CORPO'
+                    : crimeReport.phase === 'iml_leaving'
+                      ? 'IML DEIXA O LOCAL'
+                      : crimeReport.victimWounded
+                        ? 'TENTATIVA DE HOMICÍDIO • VÍTIMA RESPIRA'
+                        : titleMap[crimeReport.type] ?? 'PLANTÃO MNC NOTÍCIAS';
 
   const crimesList = crimeReport.crimesList?.length
     ? crimeReport.crimesList
@@ -829,7 +865,7 @@ export function MncNewsBroadcast({
       ? 'DESCONHECIDO'
       : (playerName || 'DESCONHECIDO').toUpperCase().slice(0, 14);
 
-  const showVictimPanel = hasAliveInterview && activeSpeaker === 'victim';
+  const showVictimPanel = hasAnyInterview && (activeSpeaker === 'victim' || activeSpeaker === 'family');
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#061229] select-none font-sans">
@@ -957,8 +993,8 @@ export function MncNewsBroadcast({
                 }`}
               />
 
-              {/* Live Victim Interview Closeup (when victim is alive & speaking!) */}
-              {hasAliveInterview && (
+              {/* Live Victim / Family Interview Closeup */}
+              {hasAnyInterview && (
                 <canvas
                   ref={victimCanvasRef}
                   width={260}
@@ -972,7 +1008,7 @@ export function MncNewsBroadcast({
               {/* Monitor corner label */}
               <div className="pointer-events-none absolute top-1.5 left-1.5 flex items-center gap-1 bg-black/75 px-1.5 py-0.5 text-[8px] sm:text-[9px] font-black text-white uppercase tracking-wider">
                 <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                <span>{showVictimPanel ? `ENTREVISTA • ${crimeReport.victimName}` : 'CAM 14 HD'}</span>
+                <span>{showVictimPanel ? `ENTREVISTA • ${intervieweeName}` : 'CAM 14 HD'}</span>
               </div>
             </div>
           )}
@@ -1017,7 +1053,7 @@ export function MncNewsBroadcast({
         {/* Black Live Spoken Subtitle Bar */}
         <div className="bg-[#09090b] px-3 py-1 border-t border-white/10">
           <div className="text-[9.5px] sm:text-[11px] font-semibold text-white/95 truncate">
-            {showVictimPanel ? `${crimeReport.victimName}: "${currentSubtitle}"` : currentSubtitle}
+            {showVictimPanel ? `${intervieweeName}: "${currentSubtitle}"` : currentSubtitle}
           </div>
         </div>
 

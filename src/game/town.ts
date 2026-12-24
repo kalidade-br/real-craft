@@ -1556,7 +1556,67 @@ function buildTownBlueprint(): TownBlueprint {
   set(15, 10, 7, BlockId.LAMP_ON);
   set(5, 9, -2, BlockId.LAMP_ON);
   set(5, 9, 5, BlockId.LAMP_ON);
-  fillHouseRowZ(-1, 16, 23, 41, 'W');
+  // --- HOSPITAL MUNICIPAL NOVA SERRA • PRONTO-SOCORRO 192 (x: -1..16, z: 23..41, frente p/ Rua das Acácias!) ---
+  fill(-1, 5, 23, 16, 5, 41, BlockId.STONE);
+  for (let x = -1; x <= 16; x++) {
+    for (let z = 23; z <= 41; z++) {
+      if (x >= 6 && x <= 16 && z >= 23 && z <= 41) continue;
+      set(x, 6, z, BlockId.ASPHALT);
+    }
+  }
+  fill(6, 5, 23, 16, 5, 41, BlockId.STONE);
+  clearBox(6, 6, 23, 16, 10, 41);
+  fill(6, 6, 23, 16, 6, 41, BlockId.WHITE_CERAMIC);
+  // Crisp white ceramic entrance ramp at Pronto-Socorro doorway (x:6, z:30..33)
+  fill(6, 5, 30, 6, 5, 33, BlockId.STONE);
+  fill(6, 6, 30, 6, 6, 33, BlockId.WHITE_CERAMIC);
+  for (let x = 6; x <= 16; x++) {
+    for (let z = 23; z <= 41; z++) {
+      if (x !== 6 && x !== 16 && z !== 23 && z !== 41) continue;
+      const wm = rectWallMeta(x, z, 6, 16, 23, 41);
+      // Wide open Pronto-Socorro entrance facing West onto Rua das Acácias
+      if (x === 6 && z >= 30 && z <= 33) continue;
+      // Front glass reception / emergency windows
+      if (x === 6 && ((z >= 25 && z <= 28) || (z >= 35 && z <= 39))) {
+        setBrickPainted(x, 6, z, '#0284c7', wm);
+        set(x, 7, z, BlockId.GLASS);
+        set(x, 8, z, BlockId.GLASS);
+        setBrickPainted(x, 9, z, '#dc2626', wm);
+        setBrickPainted(x, 10, z, '#f8fafc', wm);
+        continue;
+      }
+      // Side North windows facing Delegacia
+      if (z === 23 && (x === 8 || x === 9 || x === 12 || x === 13)) {
+        setBrickPainted(x, 6, z, '#0284c7', wm);
+        set(x, 7, z, BlockId.GLASS);
+        set(x, 8, z, BlockId.GLASS);
+        setBrickPainted(x, 9, z, '#dc2626', wm);
+        setBrickPainted(x, 10, z, '#f8fafc', wm);
+        continue;
+      }
+      for (let y = 6; y <= 10; y++) {
+        const col = y === 6 ? '#0284c7' : y === 9 ? '#dc2626' : '#f8fafc';
+        setBrickPainted(x, y, z, col, wm);
+      }
+    }
+  }
+  // Thin flat hospital roof slab + crisp white/red medical parapet
+  fill(5, 11, 23, 16, 11, 41, BlockId.STONE, THIN_SLAB);
+  for (let x = 5; x <= 16; x++) {
+    paintAllFaces(x, 11, 23, '#0284c7');
+    paintAllFaces(x, 11, 41, '#0284c7');
+  }
+  for (let z = 23; z <= 41; z++) {
+    paintAllFaces(5, 11, z, '#dc2626');
+    paintAllFaces(16, 11, z, '#0284c7');
+  }
+  // Bright interior hospital lamps + ambulance bay security light
+  set(9, 10, 26, BlockId.LAMP_ON);
+  set(9, 10, 32, BlockId.LAMP_ON);
+  set(9, 10, 38, BlockId.LAMP_ON);
+  set(14, 10, 27, BlockId.LAMP_ON);
+  set(14, 10, 36, BlockId.LAMP_ON);
+  set(5, 9, 31, BlockId.LAMP_ON);
   // South & North corners of Rua das Acácias (beyond Av. do Sol Poente & Rua das Bromélias)
   fillHouseRowZ(-24, -12, -87, -54, 'E');
   fillHouseRowZ(-1, 16, -87, -54, 'W');

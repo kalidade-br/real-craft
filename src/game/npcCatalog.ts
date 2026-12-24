@@ -3,6 +3,7 @@ import {
   MINECRAFT_PEOPLE_SKINS,
   MinecraftSkinSpec,
 } from './minecraftSkins';
+import { generateStreetChatter } from './realisticDialogue';
 
 export type NpcAgeGroup = 'adult' | 'elder' | 'child' | 'police';
 
@@ -708,14 +709,14 @@ export function runNpcAction(
   switch (action) {
     case 'greet':
       return {
-        text: pick(meta.greetingsDay),
+        text: generateStreetChatter(profile.ageGroup, false, Math.random() < 0.25),
         moodDelta: 6,
         reaction: 'wave',
         replies: buildRepliesForContext(profile, 'friendly'),
       };
     case 'chat':
       return {
-        text: pick(meta.chatLines),
+        text: generateStreetChatter(profile.ageGroup, false, Math.random() < 0.45),
         moodDelta: 5,
         reaction: 'think',
         replies: buildRepliesForContext(profile, 'chat'),
@@ -926,7 +927,7 @@ export function buildRepliesForContext(
       id: 'ask_more',
       label: 'Sério? Me conta mais!',
       tone: 'neutral',
-      npcAnswer: `Pois é! ${pick(NPC_PERSONALITIES[profile.personality].chatLines)}`,
+      npcAnswer: generateStreetChatter(profile.ageGroup, false, Math.random() < 0.5),
       moodDelta: 6,
       reaction: 'think',
     },
