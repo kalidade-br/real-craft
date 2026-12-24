@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Briefcase,
   MessageCircle,
@@ -7,6 +7,7 @@ import {
   Sparkles,
   UserRound,
   UserX,
+  Volume2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -16,6 +17,70 @@ import type {
   NpcDialogSnapshot,
   NpcReplyOption,
 } from '../game/npcCatalog';
+import { isSpeechActive, speakText, stopAllSpeech, type VoiceRole } from '../game/voiceEngine';
+
+type MouthShape = 'closed' | 'small' | 'open' | 'wide' | 'round';
+
+function shapeFromFragment(fragment: string): MouthShape {
+  const s = fragment.toLowerCase();
+  const m = s.match(/[aáàâãeéêiíoóôõuú]/);
+  if (!m) return 'small';
+  if ('aáàâã'.includes(m[0])) return 'open';
+  if ('eéêií'.includes(m[0])) return 'wide';
+  if ('oóôõuú'.includes(m[0])) return 'round';
+  return 'small';
+}
+
+function drawNpcAnimatedMouth(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  shape: MouthShape,
+  blinking: boolean
+): void {
+  const cx = Math.round(w * 0.5);
+  const my = Math.round(h * 0.72);
+  if (blinking) {
+    ctx.fillStyle = '#1f1612';
+    ctx.fillRect(Math.round(w * 0.22), Math.round(h * 0.44), Math.round(w * 0.18), Math.max(2, Math.round(h * 0.06)));
+    ctx.fillRect(Math.round(w * 0.6), Math.round(h * 0.44), Math.round(w * 0.18), Math.max(2, Math.round(h * 0.06)));
+  }
+  if (shape === 'closed') {
+    ctx.fillStyle = '#7f3f36';
+    ctx.fillRect(cx - 8, my, 16, 3);
+    return;
+  }
+  if (shape === 'small') {
+    ctx.fillStyle = '#3a1114';
+    ctx.fillRect(cx - 7, my - 1, 14, 6);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(cx - 5, my - 1, 10, 2);
+    return;
+  }
+  if (shape === 'wide') {
+    ctx.fillStyle = '#3a1114';
+    ctx.fillRect(cx - 10, my - 2, 20, 7);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(cx - 8, my - 2, 16, 2);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(cx - 4, my + 3, 8, 2);
+    return;
+  }
+  if (shape === 'round') {
+    ctx.fillStyle = '#3a1114';
+    ctx.fillRect(cx - 6, my - 2, 12, 9);
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(cx - 3, my + 4, 6, 3);
+    return;
+  }
+  // open
+  ctx.fillStyle = '#3a1114';
+  ctx.fillRect(cx - 8, my - 2, 16, 10);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(cx - 6, my - 2, 12, 2);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(cx - 4, my + 5, 8, 3);
+}
 
 interface NpcInteractPanelProps {
   dialog: NpcDialogSnapshot;
@@ -63,7 +128,123 @@ export const NpcInteractPanel: React.FC<NpcInteractPanelProps> = ({
   onClose,
 }) => {
   const [reportText, setReportText] = useState('');
+  const [isTalking, setIsTalking] = useState(false);
+  const portraitCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const faceImgRef = useRef<HTMLImageElement | null>(null);
+  const speakingRef = useRef(false);
+  const mouthShapeRef = useRef<MouthShape>('closed');
+  const lastWordTsRef = useRef(0);
+
   const { profile } = dialog;
+
+  // Load NPC face bitmap once per NPC
+  useEffect(() => {
+    const img = new Image();
+    img.onload = () => {
+      faceImgRef.current = img;
+    };
+    img.src = profile.faceUrl;
+    return () => {
+      faceImgRef.current = null;
+    };
+  }, [profile.faceUrl]);
+
+  // Speak every NPC line with a UNIQUE persistent pt-BR voice tied to their id/name/age/gender!
+  useEffect(() => {
+    if (!dialog.spokenText?.trim()) return;
+    const role: VoiceRole =
+      profile.ageGroup === 'police'
+        ? 'police'
+        : profile.ageGroup === 'elder'
+          ? 'elder'
+          : profile.ageGroup === 'child'
+            ? 'child'
+            : 'pedestrian';
+
+    let cancelled = false;
+    const cancel = speakText(
+      dialog.spokenText,
+      {
+        role,
+        gender: profile.skinSpec.gender === 'f' ? 'f' : 'm',
+        seedKey: `${profile.id}:${profile.name}`,
+        volume: 0.92,
+      },
+      {
+        onStart: () => {
+          if (cancelled) return;
+          speakingRef.current = true;
+          lastWordTsRef.current = 0;
+          mouthShapeRef.current = 'open';
+          setIsTalking(true);
+        },
+        onWord: (charIdx, full) => {
+          if (cancelled) return;
+          speakingRef.current = true;
+          lastWordTsRef.current = performance.now();
+          mouthShapeRef.current = shapeFromFragment(full.slice(charIdx, charIdx + 10));
+        },
+        onEnd: () => {
+          if (cancelled) return;
+          speakingRef.current = false;
+          mouthShapeRef.current = 'closed';
+          setIsTalking(false);
+        },
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      speakingRef.current = false;
+      mouthShapeRef.current = 'closed';
+      setIsTalking(false);
+      cancel();
+    };
+  }, [dialog.npcId, dialog.spokenText, profile.id, profile.name, profile.ageGroup, profile.skinSpec.gender]);
+
+  useEffect(() => {
+    return () => stopAllSpeech();
+  }, []);
+
+  // 60fps lip-synced portrait canvas animation matching the NPC's speaking voice!
+  useEffect(() => {
+    let raf = 0;
+    const startTs = performance.now();
+    const shapes: MouthShape[] = ['open', 'small', 'wide', 'round', 'open', 'closed'];
+    const loop = (now: number) => {
+      const canvas = portraitCanvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const t = (now - startTs) / 1000;
+          const blinking = (t % 3.9) > 3.74;
+          const talkingNow = speakingRef.current && isSpeechActive();
+          let shape: MouthShape = 'closed';
+          if (talkingNow) {
+            const dtWord = now - lastWordTsRef.current;
+            shape =
+              lastWordTsRef.current > 0 && dtWord < 220
+                ? mouthShapeRef.current
+                : shapes[Math.floor(t * 9.8) % shapes.length];
+          }
+          ctx.imageSmoothingEnabled = false;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          const img = faceImgRef.current;
+          if (img) {
+            ctx.drawImage(img, 0, talkingNow ? Math.sin(t * 8.5) * 1.1 : 0, canvas.width, canvas.height);
+          } else {
+            ctx.fillStyle = '#d4a373';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
+          drawNpcAnimatedMouth(ctx, canvas.width, canvas.height, shape, blinking);
+        }
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [profile.faceUrl]);
+
   const moodColor =
     profile.mood >= 70
       ? 'bg-emerald-400'
@@ -91,6 +272,7 @@ export const NpcInteractPanel: React.FC<NpcInteractPanelProps> = ({
             <UserRound className="w-3.5 h-3.5 text-cyan-300" />
           )}
           <span>{profile.ageGroup === 'police' ? 'Viatura PM • 190' : 'Perfil do Cidadão'}</span>
+          {isTalking && <Volume2 className="w-3 h-3 text-emerald-300 animate-pulse" />}
         </div>
         <button
           type="button"
@@ -103,16 +285,17 @@ export const NpcInteractPanel: React.FC<NpcInteractPanelProps> = ({
       </div>
 
       <div className="p-2.5 space-y-2.5">
-        {/* Portrait + identity stats */}
+        {/* Live lip-synced Portrait + identity stats */}
         <div className="flex gap-2.5">
           <div
             className="relative shrink-0 w-16 h-16 rounded-lg overflow-hidden border-2 shadow-inner"
             style={{ borderColor: profile.badgeColor }}
           >
-            <img
-              src={profile.faceUrl}
-              alt={profile.name}
-              className="w-full h-full object-cover [image-rendering:pixelated]"
+            <canvas
+              ref={portraitCanvasRef}
+              width={64}
+              height={64}
+              className="w-full h-full block [image-rendering:pixelated]"
             />
           </div>
           <div className="min-w-0 flex-1 space-y-1">

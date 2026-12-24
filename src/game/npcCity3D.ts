@@ -33,6 +33,7 @@ import {
 } from './minecraftSkins';
 import { getTownSidewalkCells, SidewalkCell } from './town';
 import { generateAmbientBubble, generateStreetChatter } from './realisticDialogue';
+import { isSpeechActive, speakText, type VoiceRole } from './voiceEngine';
 
 export interface NearbyNpcInfo {
   id: string;
@@ -121,6 +122,7 @@ interface PedestrianEntity {
   profile: NpcProfile;
   root: TransformNode;
   headPivot: TransformNode;
+  mouthMesh?: Mesh;
   armL: TransformNode;
   armR: TransformNode;
   legL: TransformNode;
@@ -1264,6 +1266,19 @@ export class NpcCity3D {
     facePlane.material = this.getOrCreateFaceMat(profile.skinSpec);
     facePlane.parent = headPivot;
 
+    // 3D talking mouth overlay (scales smoothly while speaking — zero per-frame texture upload!)
+    const mouthMat = this.makeColorMat(`npc_mthm_${id}`, '#3a1114', ownMats, 0.05);
+    const mouthMesh = MeshBuilder.CreateBox(
+      `npc_mth_${id}`,
+      { width: headSize * 0.24, height: headSize * 0.09, depth: 0.02 },
+      this.scene
+    );
+    mouthMesh.position.set(0, headSize * 0.26, headSize * 0.5 + 0.014);
+    mouthMesh.material = mouthMat;
+    mouthMesh.isPickable = false;
+    mouthMesh.setEnabled(false);
+    mouthMesh.parent = headPivot;
+
     // Distinct Minecraft hair shapes (ponytail, pigtails, afro volume, elder bun!)
     if (profile.skinSpec.hairStyle === 'ponytail') {
       const tail = MeshBuilder.CreateBox(`npc_pt_${id}`, { width: 0.14, height: 0.24, depth: 0.1 }, this.scene);
@@ -1367,6 +1382,7 @@ export class NpcCity3D {
       profile,
       root: pedRoot,
       headPivot,
+      mouthMesh,
       armL,
       armR,
       legL,
@@ -2490,8 +2506,20 @@ export class NpcCity3D {
         ent.bubbleMesh.setEnabled(wantBubble);
       }
 
-      // Calm, NON-REPETITIVE greeting: speak at most ONCE per day period (and sometimes stay silently watchful!),
-      // with NO spamming raised-hand wave animation!
+      // 3D talking mouth animation synchronized with dialog speech OR ambient bubble speech!
+      if (ent.mouthMesh) {
+        const talkingInDialog = this.activeDialogNpcId === ent.id && isSpeechActive();
+        const ambientTalking = !this.activeDialogNpcId && wantBubble && ent.bubbleTimer > 1.2 && distPlayer < 9.5;
+        if (talkingInDialog || ambientTalking) {
+          ent.mouthMesh.setEnabled(true);
+          const openAmt = 0.45 + Math.abs(Math.sin(performance.now() * 0.018 + ent.x)) * 1.45;
+          ent.mouthMesh.scaling.set(0.85 + openAmt * 0.2, openAmt, 1);
+        } else {
+          ent.mouthMesh.setEnabled(false);
+        }
+      }
+
+      // Calm, NON-REPETITIVE greeting: speak at most ONCE per day period (with distinct pt-BR voice!)
       const periodKey = this.getDayPeriodKey();
       if (
         distPlayer < 4.2 &&
@@ -2510,10 +2538,27 @@ export class NpcCity3D {
         ent.greetCooldown = 90 + Math.random() * 60;
         const speakChance = ent.profile.ageGroup === 'police' ? 0.48 : 0.56;
         if (Math.random() < speakChance) {
-          const greet = getNpcGreeting(ent.profile, this.currentHour);
+          const greet = generateStreetChatter(ent.profile.ageGroup, this.isNight, this.recentCrimeMemoryTimer > 0);
           ent.lastSpokenText = greet;
-          this.showBubble(ent, greet, 3.6);
+          this.showBubble(ent, greet, 4.2);
           ent.yaw = lerpAngle(ent.yaw, Math.atan2(playerPos.x - ent.x, playerPos.z - ent.z), 0.5);
+          // Speak ambient street remark with a unique voice if no dialog/TV speech is blocking
+          if (!this.activeDialogNpcId && !isSpeechActive()) {
+            const vRole: VoiceRole =
+              ent.profile.ageGroup === 'police'
+                ? 'police'
+                : ent.profile.ageGroup === 'elder'
+                  ? 'elder'
+                  : ent.profile.ageGroup === 'child'
+                    ? 'child'
+                    : 'pedestrian';
+            speakText(greet, {
+              role: vRole,
+              gender: ent.profile.skinSpec.gender === 'f' ? 'f' : 'm',
+              seedKey: `${ent.profile.id}:${ent.profile.name}`,
+              volume: 0.65,
+            });
+          }
         }
       }
 

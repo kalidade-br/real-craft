@@ -3,7 +3,7 @@ import {
   MINECRAFT_PEOPLE_SKINS,
   MinecraftSkinSpec,
 } from './minecraftSkins';
-import { generateStreetChatter } from './realisticDialogue';
+import { generateStreetChatter, generateStreetContextualReply } from './realisticDialogue';
 
 export type NpcAgeGroup = 'adult' | 'elder' | 'child' | 'police';
 
@@ -705,60 +705,59 @@ export function runNpcAction(
   profile: NpcProfile,
   action: NpcActionId
 ): { text: string; moodDelta: number; reaction: NpcReactionType; replies: NpcReplyOption[] } {
-  const meta = NPC_PERSONALITIES[profile.personality];
   switch (action) {
     case 'greet':
       return {
-        text: generateStreetChatter(profile.ageGroup, false, Math.random() < 0.25),
+        text: generateStreetChatter(profile.ageGroup, false, Math.random() < 0.35),
         moodDelta: 6,
         reaction: 'wave',
         replies: buildRepliesForContext(profile, 'friendly'),
       };
     case 'chat':
       return {
-        text: generateStreetChatter(profile.ageGroup, false, Math.random() < 0.45),
+        text: generateStreetChatter(profile.ageGroup, false, Math.random() < 0.52),
         moodDelta: 5,
         reaction: 'think',
         replies: buildRepliesForContext(profile, 'chat'),
       };
     case 'compliment':
       return {
-        text: pick(meta.complimentReplies),
+        text: generateStreetContextualReply(profile.ageGroup, 'compliment'),
         moodDelta: 12,
         reaction: profile.ageGroup === 'child' ? 'happy_jump' : 'wave',
         replies: buildRepliesForContext(profile, 'friendly'),
       };
     case 'provoke':
       return {
-        text: pick(meta.provokeReplies),
+        text: generateStreetContextualReply(profile.ageGroup, 'provoke'),
         moodDelta: -22,
         reaction: profile.personality === 'timido' || profile.ageGroup === 'child' ? 'flee' : 'angry',
         replies: buildRepliesForContext(profile, 'tense'),
       };
     case 'task':
       return {
-        text: pick(meta.taskLines),
+        text: generateStreetContextualReply(profile.ageGroup, 'task'),
         moodDelta: 3,
         reaction: 'think',
         replies: buildRepliesForContext(profile, 'chat'),
       };
     case 'help':
       return {
-        text: pick(meta.helpReplies),
+        text: generateStreetContextualReply(profile.ageGroup, 'help'),
         moodDelta: 4,
         reaction: 'wave',
         replies: buildRepliesForContext(profile, 'friendly'),
       };
     case 'play':
       return {
-        text: pick(meta.playReplies),
+        text: generateStreetContextualReply(profile.ageGroup, 'play'),
         moodDelta: 14,
         reaction: 'happy_jump',
         replies: buildRepliesForContext(profile, 'funny'),
       };
     case 'selfie':
       return {
-        text: pick(meta.selfieReplies),
+        text: generateStreetContextualReply(profile.ageGroup, 'selfie'),
         moodDelta: profile.personality === 'malhumorado' ? -8 : 10,
         reaction: profile.personality === 'malhumorado' ? 'angry' : 'pose',
         replies: buildRepliesForContext(profile, 'funny'),
@@ -919,7 +918,7 @@ export function buildRepliesForContext(
       id: 'agree',
       label: 'Concordo demais!',
       tone: 'friendly',
-      npcAnswer: 'Sabia que você ia entender! Essa cidade é boa demais.',
+      npcAnswer: generateStreetContextualReply(profile.ageGroup, 'agree'),
       moodDelta: 9,
       reaction: 'wave',
     },
@@ -927,7 +926,7 @@ export function buildRepliesForContext(
       id: 'ask_more',
       label: 'Sério? Me conta mais!',
       tone: 'neutral',
-      npcAnswer: generateStreetChatter(profile.ageGroup, false, Math.random() < 0.5),
+      npcAnswer: generateStreetChatter(profile.ageGroup, false, Math.random() < 0.55),
       moodDelta: 6,
       reaction: 'think',
     },
@@ -935,7 +934,7 @@ export function buildRepliesForContext(
       id: 'walk_along',
       label: 'Bora andar ali um pouco!',
       tone: 'funny',
-      npcAnswer: 'Opa, tô dentro! Só não vai muito longe.',
+      npcAnswer: generateStreetContextualReply(profile.ageGroup, 'play'),
       moodDelta: 11,
       reaction: 'follow',
     },
@@ -943,7 +942,7 @@ export function buildRepliesForContext(
       id: 'cheeky',
       label: 'Ah, duvido muito!',
       tone: 'cheeky',
-      npcAnswer: 'Ah é? Então vai lá ver com seus próprios olhos!',
+      npcAnswer: generateStreetContextualReply(profile.ageGroup, 'cheeky'),
       moodDelta: -4,
       reaction: 'angry',
     },

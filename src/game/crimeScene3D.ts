@@ -17,6 +17,7 @@ import {
 import type { AABB } from './shapes';
 import { soundManager } from './sound';
 import {
+  generateExtraBroadcastCommentary,
   generateNewsScript,
   generatePhaseReporterLines,
   type FamilyRelationLabel,
@@ -41,15 +42,26 @@ export interface CrimeSceneReport {
   phase: CrimeScenePhase;
   streetName: string;
   victimName: string;
+  victimNames?: string[];
+  victimCount?: number;
   victimAlive?: boolean;
   victimWounded?: boolean;
   victimGender?: 'm' | 'f';
   victimInterviewLines?: string[];
+  hasFamilyOnScene?: boolean;
   familyRoleLabel?: FamilyRelationLabel;
   familyName?: string;
   familyGender?: 'm' | 'f';
   familyInterviewLines?: string[];
   victimBackground?: 'trabalhador' | 'envolvido' | 'ambiguo';
+  delegadoName?: string;
+  delegadoInterviewLines?: string[];
+  samuDoctorName?: string;
+  samuGender?: 'm' | 'f';
+  samuInterviewLines?: string[];
+  imlExpertName?: string;
+  imlGender?: 'm' | 'f';
+  imlInterviewLines?: string[];
   reporterName: string;
   headline: string;
   detail: string;
@@ -281,6 +293,20 @@ export class CrimeScene3D {
   private ambWheels: Mesh[] = [];
   private ambPhaseTimer = 0;
   private victimWounded = false;
+  private stretcherNode: TransformNode | null = null;
+  private medBagNode: TransformNode | null = null;
+  private forensicConesNode: TransformNode | null = null;
+  private imlStretcherNode: TransformNode | null = null;
+
+  // Multi-victim support so killing 2+ people NEVER wipes/bugs the scene!
+  private extraVictims: Array<{
+    name: string;
+    node: TransformNode;
+    bagNode: TransformNode;
+    x: number;
+    z: number;
+    wounded: boolean;
+  }> = [];
 
   private animTime = 0;
   private nextSpawnTimer = 28;
@@ -1045,6 +1071,125 @@ export class CrimeScene3D {
     return bag;
   }
 
+  private buildStretcher(parent: TransformNode, x: number, z: number, kind: 'samu' | 'iml'): TransformNode {
+    const st = new TransformNode(`stretcher-${kind}`, this.scene);
+    st.position.set(x, ROAD_Y, z);
+    st.parent = parent;
+
+    const metalMat = this.mkMat(`st-mt-${kind}`, '#cbd5e1', 0.65);
+    const darkMat = this.mkMat(`st-dk-${kind}`, '#111827', 0.25);
+    const mattressMat = this.mkMat(
+      `st-pad-${kind}`,
+      kind === 'samu' ? '#0284c7' : '#334155',
+      0.15
+    );
+    const sheetMat = this.mkMat(`st-sh-${kind}`, '#f8fafc', 0.08);
+    const orangeMat = this.mkMat(`st-or-${kind}`, '#ea580c', 0.2);
+
+    // Top padded frame + side rails
+    const deck = MeshBuilder.CreateBox(`st-deck-${kind}`, { width: 0.72, height: 0.1, depth: 2.02 }, this.scene);
+    deck.position.set(0, 0.78, 0);
+    deck.material = mattressMat;
+    deck.parent = st;
+
+    for (const sx of [-0.36, 0.36]) {
+      const rail = MeshBuilder.CreateBox(`st-rl-${kind}-${sx}`, { width: 0.05, height: 0.18, depth: 1.68 }, this.scene);
+      rail.position.set(sx, 0.89, 0);
+      rail.material = kind === 'samu' ? orangeMat : metalMat;
+      rail.parent = st;
+    }
+
+    // X-frame folding legs & 4 caster wheels
+    for (const [lx, lz] of [
+      [-0.28, -0.72],
+      [0.28, -0.72],
+      [-0.28, 0.72],
+      [0.28, 0.72],
+    ]) {
+      const leg = MeshBuilder.CreateCylinder(`st-lg-${kind}-${lx}-${lz}`, { height: 0.68, diameter: 0.06, tessellation: 6 }, this.scene);
+      leg.position.set(lx, 0.42, lz);
+      leg.material = metalMat;
+      leg.parent = st;
+      const wh = MeshBuilder.CreateCylinder(`st-wh-${kind}-${lx}-${lz}`, { diameter: 0.16, height: 0.07, tessellation: 8 }, this.scene);
+      wh.rotation.z = Math.PI / 2;
+      wh.position.set(lx, 0.08, lz);
+      wh.material = darkMat;
+      wh.parent = st;
+    }
+
+    if (kind === 'samu') {
+      // Pillow + rolled blanket + IV drip pole
+      const pillow = MeshBuilder.CreateBox('st-pil', { width: 0.5, height: 0.12, depth: 0.32 }, this.scene);
+      pillow.position.set(0, 0.88, 0.72);
+      pillow.material = sheetMat;
+      pillow.parent = st;
+      const ivPole = MeshBuilder.CreateCylinder('st-iv', { height: 0.95, diameter: 0.04, tessellation: 6 }, this.scene);
+      ivPole.position.set(0.32, 1.25, 0.65);
+      ivPole.material = metalMat;
+      ivPole.parent = st;
+      const ivBag = MeshBuilder.CreateBox('st-ivb', { width: 0.1, height: 0.18, depth: 0.06 }, this.scene);
+      ivBag.position.set(0.32, 1.62, 0.65);
+      ivBag.material = this.mkMat('st-ivbm', '#bae6fd', 0.3, '#38bdf8');
+      ivBag.parent = st;
+    }
+
+    return st;
+  }
+
+  private buildMedicalBag(parent: TransformNode, x: number, z: number): TransformNode {
+    const bag = new TransformNode('samu-med-bag', this.scene);
+    bag.position.set(x, ROAD_Y, z);
+    bag.parent = parent;
+    const orangeMat = this.mkMat('mb-or', '#ea580c', 0.25);
+    const whiteMat = this.mkMat('mb-wh', '#f8fafc', 0.15);
+    const darkMat = this.mkMat('mb-dk', '#111827', 0.2);
+    const box = MeshBuilder.CreateBox('mb-bx', { width: 0.56, height: 0.32, depth: 0.36 }, this.scene);
+    box.position.set(0, 0.16, 0);
+    box.material = orangeMat;
+    box.parent = bag;
+    const crossH = MeshBuilder.CreateBox('mb-ch', { width: 0.18, height: 0.06, depth: 0.38 }, this.scene);
+    crossH.position.set(0, 0.16, 0);
+    crossH.material = whiteMat;
+    crossH.parent = bag;
+    const crossV = MeshBuilder.CreateBox('mb-cv', { width: 0.06, height: 0.18, depth: 0.38 }, this.scene);
+    crossV.position.set(0, 0.16, 0);
+    crossV.material = whiteMat;
+    crossV.parent = bag;
+    const handle = MeshBuilder.CreateBox('mb-hd', { width: 0.22, height: 0.06, depth: 0.06 }, this.scene);
+    handle.position.set(0, 0.35, 0);
+    handle.material = darkMat;
+    handle.parent = bag;
+    return bag;
+  }
+
+  private buildForensicCones(parent: TransformNode, x: number, z: number): TransformNode {
+    const grp = new TransformNode('iml-forensic-cones', this.scene);
+    grp.parent = parent;
+    const coneMat = this.mkMat('fc-yl', '#facc15', 0.18);
+    const shellMat = this.mkMat('fc-br', '#d97706', 0.65);
+    const offsets: Array<[number, number]> = [
+      [-1.15, -0.95],
+      [1.2, -0.6],
+      [-0.75, 1.3],
+      [0.95, 1.15],
+    ];
+    offsets.forEach(([ox, oz], idx) => {
+      const marker = MeshBuilder.CreateBox(`fc-m-${idx}`, { width: 0.22, height: 0.26, depth: 0.18 }, this.scene);
+      marker.position.set(x + ox, ROAD_Y + 0.13, z + oz);
+      marker.rotation.y = idx * 0.8;
+      marker.material = coneMat;
+      marker.isPickable = false;
+      marker.parent = grp;
+      const casing = MeshBuilder.CreateCylinder(`fc-c-${idx}`, { height: 0.04, diameter: 0.05, tessellation: 6 }, this.scene);
+      casing.rotation.z = Math.PI / 2;
+      casing.position.set(x + ox + 0.16, ROAD_Y + 0.02, z + oz + 0.08);
+      casing.material = shellMat;
+      casing.isPickable = false;
+      casing.parent = grp;
+    });
+    return grp;
+  }
+
   private buildEvidenceTable(parent: TransformNode, x: number, z: number, kind: 'trafico' | 'armas' | 'assalto'): void {
     const table = new TransformNode('crime-ev-table', this.scene);
     table.position.set(x, ROAD_Y, z);
@@ -1392,21 +1537,32 @@ export class CrimeScene3D {
 
   public markCustomVictimFinishedOff(victimName?: string): void {
     if (!this.report || !this.report.active || !this.currentSpot) return;
-    if (!this.victimWounded && !this.report.victimWounded) return;
-    this.victimWounded = false;
+    let matchedExtra = false;
+    if (victimName) {
+      const ex = this.extraVictims.find((v) => v.name === victimName && v.wounded);
+      if (ex) {
+        ex.wounded = false;
+        ex.node.position.y = ROAD_Y + 0.14;
+        matchedExtra = true;
+      }
+    }
+    if (!matchedExtra && !this.victimWounded && !this.report.victimWounded) return;
+    if (!matchedExtra) this.victimWounded = false;
+    const anyStillWounded = this.victimWounded || this.extraVictims.some((v) => v.wounded);
     const vName = victimName || this.report.victimName;
-    const lines = generatePhaseReporterLines('finished_off', this.currentSpot.streetName, vName);
+    const count = this.report.victimCount ?? (1 + this.extraVictims.length);
+    const lines = generatePhaseReporterLines('finished_off', this.currentSpot.streetName, vName, count);
     this.report = {
       ...this.report,
-      victimWounded: false,
+      victimWounded: anyStillWounded,
       victimAlive: false,
-      headline: 'VÍTIMA EXECUTADA COM NOVOS DISPAROS',
+      headline: count >= 2 ? `VÍTIMAS EXECUTADAS • ${count} MORTES` : 'VÍTIMA EXECUTADA COM NOVOS DISPAROS',
       reporterLines: lines,
       reporterLine: lines[0],
     };
     this.reporterLineIdx = 0;
     this.reporterLineTimer = 5.5;
-    if (this.report.phase === 'ambulance_treating') {
+    if (this.report.phase === 'ambulance_treating' && !anyStillWounded) {
       this.report = { ...this.report, phase: 'pronounced_dead' };
       this.ambPhaseTimer = 0;
     }
@@ -1423,8 +1579,117 @@ export class CrimeScene3D {
     clothesDesc?: string;
     victimWounded?: boolean;
   }): void {
-    this.clearActiveScene(true);
     const { type, x, z, streetName, witnessed, clothesDesc, victimWounded } = opts;
+    const hasBody = type === 'homicidio' || type === 'tiroteio';
+
+    // MULTI-VICTIM SUPPORT: Killing/shooting 2+ people adds them to the existing scene instead of wiping Victim #1!
+    if (
+      hasBody &&
+      this.activeNode &&
+      this.currentSpot &&
+      this.report?.active &&
+      (this.report.type === 'homicidio' || this.report.type === 'tiroteio') &&
+      Math.hypot(x - this.currentSpot.x, z - this.currentSpot.z) < 55
+    ) {
+      const grp = this.activeNode;
+      const vIdx = this.extraVictims.length + 2;
+      const bloodTex = this.makeBloodTexture();
+      const bloodMat = new StandardMaterial(`crime-blood-ex-${vIdx}`, this.scene);
+      bloodMat.diffuseTexture = bloodTex;
+      bloodMat.useAlphaFromDiffuseTexture = true;
+      bloodMat.specularColor = new Color3(0.35, 0.08, 0.08);
+      bloodMat.zOffset = -3;
+      this.activeMats.push(bloodMat);
+
+      const bloodPlane = MeshBuilder.CreateDisc(`crime-blood-pool-ex-${vIdx}`, { radius: 1.9, tessellation: 16 }, this.scene);
+      bloodPlane.rotation.x = Math.PI / 2;
+      bloodPlane.position.set(x, ROAD_Y + 0.016, z);
+      bloodPlane.material = bloodMat;
+      bloodPlane.isPickable = false;
+      bloodPlane.parent = grp;
+
+      const vic = new TransformNode(`crime-victim-ex-${vIdx}`, this.scene);
+      vic.position.set(x, ROAD_Y + 0.14, z);
+      vic.rotation.set(Math.PI / 2, 0.4 + vIdx * 0.7, 0);
+      vic.parent = grp;
+
+      const vTorso = MeshBuilder.CreateBox(`vic-tex-${vIdx}`, { width: 0.46, height: 0.62, depth: 0.22 }, this.scene);
+      vTorso.material = this.mkMat(`vic-shex-${vIdx}`, '#cbd5e1');
+      vTorso.parent = vic;
+      const vStain = MeshBuilder.CreateBox(`vic-stex-${vIdx}`, { width: 0.34, height: 0.38, depth: 0.24 }, this.scene);
+      vStain.position.set(0.03, 0.05, 0);
+      vStain.material = this.mkMat(`vic-blex-${vIdx}`, '#7f1d1d', 0.28);
+      vStain.parent = vic;
+      const vHead = MeshBuilder.CreateBox(`vic-hex-${vIdx}`, { width: 0.36, height: 0.36, depth: 0.36 }, this.scene);
+      vHead.position.set(0.04, 0.5, 0);
+      vHead.material = this.mkMat(`vic-skex-${vIdx}`, '#d4a373');
+      vHead.parent = vic;
+
+      const bag = this.buildBodyBag(grp, x, z);
+      bag.setEnabled(false);
+
+      this.extraVictims.push({
+        name: opts.victimName,
+        node: vic,
+        bagNode: bag,
+        x,
+        z,
+        wounded: Boolean(victimWounded),
+      });
+
+      const prevNames = this.report.victimNames?.length ? this.report.victimNames : [this.report.victimName];
+      const nextNames = [...prevNames, opts.victimName];
+      const nextCount = nextNames.length;
+      const anyWounded = this.victimWounded || this.extraVictims.some((v) => v.wounded);
+
+      const script = generateNewsScript({
+        type: 'tiroteio',
+        streetName: this.currentSpot.streetName,
+        victimName: opts.victimName,
+        victimNames: nextNames,
+        victimCount: nextCount,
+        victimWounded: anyWounded,
+        witnessed,
+        wantedClothes: clothesDesc,
+      });
+
+      const headline =
+        nextCount === 2
+          ? 'DUPLO HOMICÍDIO NA CIDADE'
+          : nextCount === 3
+            ? 'TRIPLO HOMICÍDIO NA CIDADE'
+            : `CHACINA • ${nextCount} VÍTIMAS`;
+
+      this.report = {
+        ...this.report,
+        type: 'tiroteio',
+        victimNames: nextNames,
+        victimCount: nextCount,
+        victimWounded: anyWounded,
+        headline,
+        detail: script.reporterLines[0],
+        reporterLines: script.reporterLines,
+        reporterLine: script.reporterLines[0],
+        delegadoName: script.delegadoName,
+        delegadoInterviewLines: script.delegadoInterviewLines,
+        samuDoctorName: script.samuDoctorName,
+        samuGender: script.samuGender,
+        samuInterviewLines: script.samuInterviewLines,
+        imlExpertName: script.imlExpertName,
+        imlGender: script.imlGender,
+        imlInterviewLines: script.imlInterviewLines,
+        wantedClothes: witnessed && clothesDesc ? clothesDesc : this.report.wantedClothes,
+        suspectDesc: witnessed && clothesDesc ? clothesDesc : this.report.suspectDesc,
+        crimesList: [headline, 'TIROTEIO'],
+      };
+      this.reporterLineIdx = 0;
+      this.reporterLineTimer = 6.0;
+      this.onReportChange?.(this.report);
+      this.onToast?.(`📺 Canal 14 atualizou para ${headline}!`);
+      return;
+    }
+
+    this.clearActiveScene(true);
     const spot: CrimeSpot = {
       x,
       z,
@@ -1447,8 +1712,6 @@ export class CrimeScene3D {
     this.activeNode = grp;
     this.muzzleNodes = [];
     this.broadcastStageNode = this.buildBroadcastStage(grp, spot);
-
-    const hasBody = type === 'homicidio' || type === 'tiroteio';
     if (hasBody) {
       const bloodTex = this.makeBloodTexture();
       const bloodMat = new StandardMaterial('crime-blood-mat-p', this.scene);
@@ -1496,8 +1759,8 @@ export class CrimeScene3D {
       wantedClothes: clothesDesc,
     });
 
-    // Family member crying beside scene (gives emotional interview on TV!)
-    if (hasBody) {
+    // Family member crying beside scene (~86% of cases; rarely nobody arrived yet -> formal ID at IML!)
+    if (hasBody && script.hasFamilyOnScene) {
       const famNpc = this.buildSimplePerson('crime-fam-p', grp, x - 3.0, z + 1.4, Math.atan2(3.0, -1.4), {
         shirtHex: script.familyGender === 'f' ? '#db2777' : '#2563eb',
         pantsHex: '#1e293b',
@@ -1509,8 +1772,26 @@ export class CrimeScene3D {
         famNpc.root,
         'cfam-p',
         2.25,
-        [script.familyRoleLabel, 'Meu Deus, alguém ajuda!', 'Chama o SAMU!'],
+        [script.familyRoleLabel, 'Meu Deus, que barbaridade!', 'Chama o SAMU!'],
         '#38bdf8'
+      );
+    }
+
+    // Delegado / investigator arriving near scene
+    if (hasBody) {
+      const delNpc = this.buildSimplePerson('crime-del-p', grp, x + 2.9, z - 2.6, Math.atan2(-2.9, 2.6), {
+        shirtHex: '#0f172a',
+        pantsHex: '#1e293b',
+        skinHex: '#c68642',
+        hairHex: '#18181b',
+        reporter: false,
+      });
+      this.addBubble(
+        delNpc.root,
+        'cdel-p',
+        2.25,
+        ['Delegado no local', 'Vamos prender o autor!'],
+        '#f59e0b'
       );
     }
 
@@ -1549,15 +1830,26 @@ export class CrimeScene3D {
       phase: 'active',
       streetName,
       victimName: opts.victimName,
+      victimNames: [opts.victimName],
+      victimCount: 1,
       victimAlive: isAliveVictim,
       victimWounded: Boolean(victimWounded),
       victimGender,
       victimInterviewLines: script.victimInterviewLines,
-      familyRoleLabel: hasBody ? script.familyRoleLabel : undefined,
-      familyName: hasBody ? script.familyName : undefined,
-      familyGender: hasBody ? script.familyGender : undefined,
-      familyInterviewLines: hasBody ? script.familyInterviewLines : undefined,
+      hasFamilyOnScene: hasBody ? script.hasFamilyOnScene : false,
+      familyRoleLabel: hasBody && script.hasFamilyOnScene ? script.familyRoleLabel : undefined,
+      familyName: hasBody && script.hasFamilyOnScene ? script.familyName : undefined,
+      familyGender: hasBody && script.hasFamilyOnScene ? script.familyGender : undefined,
+      familyInterviewLines: hasBody && script.hasFamilyOnScene ? script.familyInterviewLines : undefined,
       victimBackground: script.victimBackground,
+      delegadoName: script.delegadoName,
+      delegadoInterviewLines: script.delegadoInterviewLines,
+      samuDoctorName: script.samuDoctorName,
+      samuGender: script.samuGender,
+      samuInterviewLines: script.samuInterviewLines,
+      imlExpertName: script.imlExpertName,
+      imlGender: script.imlGender,
+      imlInterviewLines: script.imlInterviewLines,
       reporterName,
       headline,
       detail,
@@ -1949,15 +2241,26 @@ export class CrimeScene3D {
       phase: 'active',
       streetName: spot.streetName,
       victimName: hasBody ? victimName : isAliveVictim ? victimName : suspectName,
+      victimNames: hasBody ? [victimName] : undefined,
+      victimCount: 1,
       victimAlive: isAliveVictim,
       victimWounded: this.victimWounded,
       victimGender,
       victimInterviewLines: dynamicScript.victimInterviewLines,
-      familyRoleLabel: hasBody ? dynamicScript.familyRoleLabel : undefined,
-      familyName: hasBody ? dynamicScript.familyName : undefined,
-      familyGender: hasBody ? dynamicScript.familyGender : undefined,
-      familyInterviewLines: hasBody ? dynamicScript.familyInterviewLines : undefined,
+      hasFamilyOnScene: hasBody ? dynamicScript.hasFamilyOnScene : false,
+      familyRoleLabel: hasBody && dynamicScript.hasFamilyOnScene ? dynamicScript.familyRoleLabel : undefined,
+      familyName: hasBody && dynamicScript.hasFamilyOnScene ? dynamicScript.familyName : undefined,
+      familyGender: hasBody && dynamicScript.hasFamilyOnScene ? dynamicScript.familyGender : undefined,
+      familyInterviewLines: hasBody && dynamicScript.hasFamilyOnScene ? dynamicScript.familyInterviewLines : undefined,
       victimBackground: dynamicScript.victimBackground,
+      delegadoName: dynamicScript.delegadoName,
+      delegadoInterviewLines: dynamicScript.delegadoInterviewLines,
+      samuDoctorName: dynamicScript.samuDoctorName,
+      samuGender: dynamicScript.samuGender,
+      samuInterviewLines: dynamicScript.samuInterviewLines,
+      imlExpertName: dynamicScript.imlExpertName,
+      imlGender: dynamicScript.imlGender,
+      imlInterviewLines: dynamicScript.imlInterviewLines,
       reporterName,
       headline: info.headline,
       detail: dynamicScript.reporterLines[0],
@@ -2036,6 +2339,8 @@ export class CrimeScene3D {
     );
     this.ambTechA = { ...ma, x: rearX - sideX, z: rearZ - sideZ, yaw: this.ambPos.yaw, walkPhase: 0 };
     this.ambTechB = { ...mb, x: rearX + sideX, z: rearZ + sideZ, yaw: this.ambPos.yaw, walkPhase: 0 };
+    this.stretcherNode = this.buildStretcher(this.activeNode, rearX, rearZ, 'samu');
+    this.medBagNode = this.buildMedicalBag(this.activeNode, rearX + sideX * 1.2, rearZ + sideZ * 1.2);
   }
 
   private startImlArrival(): void {
@@ -2043,7 +2348,8 @@ export class CrimeScene3D {
     const spot = this.currentSpot;
     this.imlPos = { x: spot.imlApproachX, z: spot.imlApproachZ, yaw: spot.imlYaw };
     this.imlVanNode = this.buildImlVan(this.activeNode, this.imlPos.x, this.imlPos.z, this.imlPos.yaw);
-    const lines = generatePhaseReporterLines('iml_arriving', spot.streetName, this.report.victimName);
+    this.forensicConesNode = this.buildForensicCones(this.activeNode, spot.x, spot.z);
+    const lines = generatePhaseReporterLines('iml_arriving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
     this.report = {
       ...this.report,
       phase: 'iml_arriving',
@@ -2053,7 +2359,7 @@ export class CrimeScene3D {
     this.reporterLineIdx = 0;
     this.reporterLineTimer = 5.5;
     this.onReportChange?.(this.report);
-    this.onToast?.(`🚐 O IML chegou à ${spot.streetName} para recolher o corpo.`);
+    this.onToast?.(`🚐 O IML chegou à ${spot.streetName} com peritos e maca.`);
   }
 
   private spawnImlTechs(): void {
@@ -2076,9 +2382,10 @@ export class CrimeScene3D {
       hairHex: '#27272a',
       imlTech: true,
     });
-    this.addBubble(ta.root, 'iml-ba', 2.25, ['IML! Traz a bolsa preta.', 'Colocando o corpo no rabecão.'], '#38bdf8');
+    this.addBubble(ta.root, 'iml-ba', 2.25, ['IML! Traz a maca e bolsa.', 'Numerando cápsulas no chão!'], '#38bdf8');
     this.imlTechA = { ...ta, x: rearX - sideX, z: rearZ - sideZ, yaw: this.imlPos.yaw, walkPhase: 0 };
     this.imlTechB = { ...tb, x: rearX + sideX, z: rearZ + sideZ, yaw: this.imlPos.yaw, walkPhase: 0 };
+    this.imlStretcherNode = this.buildStretcher(this.activeNode, rearX, rearZ, 'iml');
   }
 
   private moveTech(t: TechRef, tx: number, tz: number, speed: number, dt: number): boolean {
@@ -2125,6 +2432,11 @@ export class CrimeScene3D {
     this.ambTechA = null;
     this.ambTechB = null;
     this.ambWheels = [];
+    this.stretcherNode = null;
+    this.medBagNode = null;
+    this.forensicConesNode = null;
+    this.imlStretcherNode = null;
+    this.extraVictims = [];
     this.broadcastStageNode = null;
     this.victimWounded = false;
     this.currentSpot = null;
@@ -2443,13 +2755,22 @@ export class CrimeScene3D {
       return;
     }
 
-    // Rotate Canal 14 reporter live speech line
-    if (this.report?.active && this.report.reporterLines.length > 1) {
+    // Advance Canal 14 reporter live speech line — append FRESH opinion commentary instead of repeating!
+    if (this.report?.active && this.report.reporterLines.length > 0) {
       this.reporterLineTimer -= dt;
       if (this.reporterLineTimer <= 0) {
-        this.reporterLineTimer = 6.2;
-        this.reporterLineIdx = (this.reporterLineIdx + 1) % this.report.reporterLines.length;
-        this.report = { ...this.report, reporterLine: this.report.reporterLines[this.reporterLineIdx] };
+        this.reporterLineTimer = 7.2;
+        if (this.reporterLineIdx + 1 < this.report.reporterLines.length) {
+          this.reporterLineIdx += 1;
+          this.report = { ...this.report, reporterLine: this.report.reporterLines[this.reporterLineIdx] };
+        } else {
+          const fresh = generateExtraBroadcastCommentary(
+            this.report.streetName,
+            this.report.victimName,
+            this.report.victimCount ?? 1
+          );
+          this.report = { ...this.report, reporterLine: fresh };
+        }
         this.onReportChange?.(this.report);
       }
     }
@@ -2473,6 +2794,13 @@ export class CrimeScene3D {
     if (hasBody && this.victimNode && this.victimWounded && this.report?.phase !== 'ambulance_transporting') {
       // Gentle breathing animation on the wounded victim lying on the street
       this.victimNode.position.y = ROAD_Y + 0.14 + Math.sin(this.animTime * 4.5) * 0.025;
+    }
+    if (hasBody && this.extraVictims.length > 0) {
+      for (const ex of this.extraVictims) {
+        if (ex.wounded && ex.node.isEnabled()) {
+          ex.node.position.y = ROAD_Y + 0.14 + Math.sin(this.animTime * 4.7 + ex.x) * 0.025;
+        }
+      }
     }
 
     if (this.report?.phase === 'active') {
@@ -2515,30 +2843,43 @@ export class CrimeScene3D {
       if (this.ambPhaseTimer < 4.5) {
         this.moveTech(this.ambTechA, spot.x - 0.85, spot.z, 2.2, dt);
         this.moveTech(this.ambTechB, spot.x + 0.85, spot.z, 2.2, dt);
+        if (this.stretcherNode) {
+          this.stretcherNode.position.set(
+            (this.ambTechA.x + this.ambTechB.x) * 0.5,
+            ROAD_Y,
+            (this.ambTechA.z + this.ambTechB.z) * 0.5
+          );
+          this.stretcherNode.rotation.y = this.ambTechA.yaw;
+        }
       } else if (this.ambPhaseTimer < 10.5) {
         this.ambTechA.armL.rotation.x = -0.9;
         this.ambTechA.armR.rotation.x = -0.9;
         this.ambTechB.armL.rotation.x = -0.9;
         this.ambTechB.armR.rotation.x = -0.9;
-      } else if (this.victimWounded) {
-        // Still breathing! Rush victim inside ambulance to Hospital Municipal!
+        if (this.medBagNode) this.medBagNode.position.set(spot.x + 1.15, ROAD_Y, spot.z + 0.6);
+      } else if (this.victimWounded || this.extraVictims.some((v) => v.wounded)) {
+        // Still breathing! Roll stretcher to ambulance & rush victim to Hospital Municipal!
         const rearX = this.ambPos.x - Math.sin(this.ambPos.yaw) * 3.0;
         const rearZ = this.ambPos.z - Math.cos(this.ambPos.yaw) * 3.0;
         const okA = this.moveTech(this.ambTechA, rearX - 0.55, rearZ, 2.1, dt);
         const okB = this.moveTech(this.ambTechB, rearX + 0.55, rearZ, 2.1, dt);
+        const mx = (this.ambTechA.x + this.ambTechB.x) * 0.5;
+        const mz = (this.ambTechA.z + this.ambTechB.z) * 0.5;
+        if (this.stretcherNode) {
+          this.stretcherNode.position.set(mx, ROAD_Y, mz);
+          this.stretcherNode.rotation.y = this.ambPos.yaw;
+        }
         if (this.victimNode) {
-          this.victimNode.position.set(
-            (this.ambTechA.x + this.ambTechB.x) * 0.5,
-            ROAD_Y + 0.78,
-            (this.ambTechA.z + this.ambTechB.z) * 0.5
-          );
+          this.victimNode.position.set(mx, ROAD_Y + 0.9, mz);
         }
         if ((okA && okB) || this.ambPhaseTimer >= 16.5) {
           if (this.victimNode) this.victimNode.setEnabled(false);
+          if (this.stretcherNode) this.stretcherNode.setEnabled(false);
+          if (this.medBagNode) this.medBagNode.setEnabled(false);
           this.ambTechA.root.setEnabled(false);
           this.ambTechB.root.setEnabled(false);
           this.ambPhaseTimer = 0;
-          const lines = generatePhaseReporterLines('ambulance_transporting', spot.streetName, this.report.victimName);
+          const lines = generatePhaseReporterLines('ambulance_transporting', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
           this.report = { ...this.report, phase: 'ambulance_transporting', reporterLines: lines, reporterLine: lines[0] };
           this.reporterLineIdx = 0;
           this.reporterLineTimer = 5.5;
@@ -2547,7 +2888,7 @@ export class CrimeScene3D {
         }
       } else {
         // Already dead -> SAMU pronounces death & calls IML!
-        const lines = generatePhaseReporterLines('pronounced_dead', spot.streetName, this.report.victimName);
+        const lines = generatePhaseReporterLines('pronounced_dead', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
         this.report = { ...this.report, phase: 'pronounced_dead', reporterLines: lines, reporterLine: lines[0] };
         this.ambPhaseTimer = 0;
         this.reporterLineIdx = 0;
@@ -2559,6 +2900,8 @@ export class CrimeScene3D {
       this.ambPhaseTimer += dt;
       if (this.ambTechA) this.ambTechA.root.setEnabled(false);
       if (this.ambTechB) this.ambTechB.root.setEnabled(false);
+      if (this.stretcherNode) this.stretcherNode.setEnabled(false);
+      if (this.medBagNode) this.medBagNode.setEnabled(false);
       const dx = spot.imlApproachX - this.ambPos.x;
       const dz = spot.imlApproachZ - this.ambPos.z;
       const dist = Math.hypot(dx, dz);
@@ -2624,43 +2967,62 @@ export class CrimeScene3D {
       const spot = this.currentSpot;
       this.imlPhaseTimer += dt;
       if (this.imlPhaseTimer < 4.5) {
-        // Walk from rear of IML van to body
+        // Walk from rear of IML van with wheeled stretcher to body
         this.moveTech(this.imlTechA, spot.x - 0.8, spot.z, 2.1, dt);
         this.moveTech(this.imlTechB, spot.x + 0.8, spot.z, 2.1, dt);
+        if (this.imlStretcherNode) {
+          this.imlStretcherNode.position.set(
+            (this.imlTechA.x + this.imlTechB.x) * 0.5,
+            ROAD_Y,
+            (this.imlTechA.z + this.imlTechB.z) * 0.5
+          );
+          this.imlStretcherNode.rotation.y = this.imlTechA.yaw;
+        }
       } else if (this.imlPhaseTimer < 9.0) {
-        // Place exposed body inside black zippered body bag!
+        // Place exposed body (and any extra victims!) inside black zippered body bags!
         if (this.victimNode?.isEnabled()) {
           this.victimNode.setEnabled(false);
           if (this.bodyBagNode) this.bodyBagNode.setEnabled(true);
+        }
+        for (const ex of this.extraVictims) {
+          if (ex.node.isEnabled()) {
+            ex.node.setEnabled(false);
+            ex.bagNode.setEnabled(true);
+          }
         }
         this.imlTechA.armL.rotation.x = -1.0;
         this.imlTechA.armR.rotation.x = -1.0;
         this.imlTechB.armL.rotation.x = -1.0;
         this.imlTechB.armR.rotation.x = -1.0;
       } else if (this.imlPhaseTimer < 15.0) {
-        // Carry black body bag back to rear doors of IML van!
+        // Roll black body bag on IML stretcher back to rear doors of rabecão!
         const rearX = this.imlPos.x - Math.sin(this.imlPos.yaw) * 3.0;
         const rearZ = this.imlPos.z - Math.cos(this.imlPos.yaw) * 3.0;
         const okA = this.moveTech(this.imlTechA, rearX - 0.55, rearZ, 1.85, dt);
         const okB = this.moveTech(this.imlTechB, rearX + 0.55, rearZ, 1.85, dt);
+        const mx = (this.imlTechA.x + this.imlTechB.x) * 0.5;
+        const mz = (this.imlTechA.z + this.imlTechB.z) * 0.5;
+        if (this.imlStretcherNode) {
+          this.imlStretcherNode.position.set(mx, ROAD_Y, mz);
+          this.imlStretcherNode.rotation.y = this.imlPos.yaw;
+        }
         if (this.bodyBagNode) {
-          this.bodyBagNode.position.set(
-            (this.imlTechA.x + this.imlTechB.x) * 0.5,
-            ROAD_Y + 0.82,
-            (this.imlTechA.z + this.imlTechB.z) * 0.5
-          );
+          this.bodyBagNode.position.set(mx, ROAD_Y + 0.96, mz);
           this.bodyBagNode.rotation.y = this.imlPos.yaw;
         }
         if (okA && okB) {
           this.imlPhaseTimer = 15.0;
         }
       } else {
-        // Load black bag inside van, hide techs, drive away cleanly!
+        // Load black bag & stretcher inside van, hide extra bags/cones/techs, drive away cleanly!
         if (this.bodyBagNode) this.bodyBagNode.setEnabled(false);
+        if (this.imlStretcherNode) this.imlStretcherNode.setEnabled(false);
+        if (this.forensicConesNode) this.forensicConesNode.setEnabled(false);
+        for (const ex of this.extraVictims) ex.bagNode.setEnabled(false);
         this.imlTechA.root.setEnabled(false);
         this.imlTechB.root.setEnabled(false);
         this.imlPhaseTimer = 0;
-        const lines = generatePhaseReporterLines('iml_leaving', spot.streetName, this.report.victimName);
+        const lines = generatePhaseReporterLines('iml_leaving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
         this.report = { ...this.report, phase: 'iml_leaving', reporterLines: lines, reporterLine: lines[0] };
         this.reporterLineIdx = 0;
         this.reporterLineTimer = 5.5;

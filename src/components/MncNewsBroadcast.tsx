@@ -8,11 +8,16 @@ import {
 } from '../game/minecraftSkins';
 import { drawFaceTexture, drawShirtTexture, PlayerSkinConfig } from '../game/skins';
 
+import { generateExtraBroadcastCommentary } from '../game/realisticDialogue';
+import { isSpeechActive, speakText, stopAllSpeech, type VoiceRole } from '../game/voiceEngine';
+
 type MouthShape = 'closed' | 'small' | 'open' | 'wide' | 'round';
-type SpeakerRole = 'anchor' | 'victim' | 'family';
+type SpeakerRole = 'anchor' | 'victim' | 'family' | 'delegado' | 'samu' | 'iml';
 
 interface BroadcastTurn {
   speaker: SpeakerRole;
+  speakerName: string;
+  gender: 'm' | 'f';
   text: string;
 }
 
@@ -272,12 +277,13 @@ function drawVictimInterviewFrame(
   mouthShape: MouthShape,
   blinking: boolean,
   bobY: number,
-  t: number
+  t: number,
+  role: SpeakerRole = 'family'
 ): void {
   ctx.clearRect(0, 0, w, h);
   ctx.imageSmoothingEnabled = false;
 
-  // Dramatic night street bokeh backdrop behind interviewed survivor
+  // Dramatic night street bokeh backdrop behind interviewee
   const bg = ctx.createLinearGradient(0, 0, 0, h);
   bg.addColorStop(0, '#071124');
   bg.addColorStop(0.58, '#14233d');
@@ -285,9 +291,15 @@ function drawVictimInterviewFrame(
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle alternating red/blue police light wash on background
+  // Alternating red/blue police/ambulance/IML light wash
   const flash = Math.sin(t * 9.5) > 0;
-  ctx.fillStyle = flash ? 'rgba(220,38,38,0.28)' : 'rgba(37,99,235,0.24)';
+  if (role === 'samu') {
+    ctx.fillStyle = flash ? 'rgba(234,88,12,0.34)' : 'rgba(220,38,38,0.28)';
+  } else if (role === 'iml') {
+    ctx.fillStyle = flash ? 'rgba(56,189,248,0.32)' : 'rgba(37,99,235,0.25)';
+  } else {
+    ctx.fillStyle = flash ? 'rgba(220,38,38,0.28)' : 'rgba(37,99,235,0.24)';
+  }
   ctx.beginPath();
   ctx.arc(flash ? w * 0.16 : w * 0.84, h * 0.32, 74, 0, Math.PI * 2);
   ctx.fill();
@@ -299,24 +311,48 @@ function drawVictimInterviewFrame(
   ctx.fillRect(8, 52, 46, 130);
   ctx.fillRect(w - 58, 38, 50, 144);
 
-  // Victim palette derived deterministically from victim name
+  // Palette derived deterministically from speaker name & role uniform
   const skinTones = ['#f0c6a4', '#dfad86', '#c68a61', '#9c6340'];
   const hairColors = gender === 'f' ? ['#3b1f10', '#854d0e', '#1c1917', '#7c2d12'] : ['#1f1916', '#3f2718', '#09090b', '#57534e'];
   const shirtColors = gender === 'f' ? ['#db2777', '#0f766e', '#7c3aed', '#0284c7'] : ['#2563eb', '#16a34a', '#d97706', '#475569'];
 
   const skin = skinTones[seed % skinTones.length];
   const hair = hairColors[(seed >> 2) % hairColors.length];
-  const shirt = shirtColors[(seed >> 4) % shirtColors.length];
+  const shirt =
+    role === 'delegado'
+      ? '#0f172a'
+      : role === 'samu'
+        ? '#ea580c'
+        : role === 'iml'
+          ? '#f1f5f9'
+          : shirtColors[(seed >> 4) % shirtColors.length];
 
   const cx = Math.round(w * 0.5);
   const headY = Math.round(h * 0.2 + bobY);
 
-  // Victim torso
+  // Torso
   ctx.fillStyle = shirt;
   ctx.fillRect(cx - 56, headY + 96, 112, 120);
   ctx.fillStyle = 'rgba(0,0,0,0.22)';
   ctx.fillRect(cx - 56, headY + 96, 16, 120);
   ctx.fillRect(cx + 40, headY + 96, 16, 120);
+  // Role uniform accents (gold badge / SAMU stripe / IML stripe)
+  if (role === 'delegado') {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(cx - 14, headY + 96, 28, 36);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(cx + 18, headY + 114, 16, 18);
+  } else if (role === 'samu') {
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(cx - 56, headY + 122, 112, 10);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(cx + 18, headY + 106, 18, 12);
+  } else if (role === 'iml') {
+    ctx.fillStyle = '#1e3a8a';
+    ctx.fillRect(cx - 56, headY + 118, 112, 14);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(cx - 22, headY + 120, 44, 10);
+  }
   // Collar
   ctx.fillStyle = skin;
   ctx.fillRect(cx - 18, headY + 96, 36, 12);
@@ -479,12 +515,17 @@ export function MncNewsBroadcast({
   const mugshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [activeSpeaker, setActiveSpeaker] = useState<SpeakerRole>('anchor');
+  const [activeSpeakerName, setActiveSpeakerName] = useState<string>(crimeReport.reporterName || 'MNC');
+  const [activeSpeakerGender, setActiveSpeakerGender] = useState<'m' | 'f'>('m');
   const [currentSubtitle, setCurrentSubtitle] = useState<string>(crimeReport.reporterLine || crimeReport.headline);
   const [turnIdx, setTurnIdx] = useState(0);
+  const [extraTurnText, setExtraTurnText] = useState<string | null>(null);
 
   // Lip-sync animation refs (zero React re-renders per frame!)
   const speakingRef = useRef(false);
   const activeSpeakerRef = useRef<SpeakerRole>('anchor');
+  const activeSpeakerNameRef = useRef<string>(crimeReport.reporterName || 'MNC');
+  const activeSpeakerGenderRef = useRef<'m' | 'f'>('m');
   const mouthShapeRef = useRef<MouthShape>('closed');
   const lastBoundaryTsRef = useRef(0);
   const voiceActiveCbRef = useRef(onVoiceActiveChange);
@@ -500,32 +541,31 @@ export function MncNewsBroadcast({
   const hasFamilyInterview = Boolean(
     !isWanted &&
       !hasAliveInterview &&
-      (crimeReport.phase === 'active' || crimeReport.phase === 'pronounced_dead') &&
+      crimeReport.hasFamilyOnScene !== false &&
       (crimeReport.familyInterviewLines?.length ?? 0) > 0
   );
-  const hasAnyInterview = hasAliveInterview || hasFamilyInterview;
+  const hasDelegadoInterview = Boolean(!isWanted && (crimeReport.delegadoInterviewLines?.length ?? 0) > 0);
+  const hasSamuInterview = Boolean(!isWanted && (crimeReport.samuInterviewLines?.length ?? 0) > 0);
+  const hasImlInterview = Boolean(!isWanted && (crimeReport.imlInterviewLines?.length ?? 0) > 0);
+  const hasAnyInterview =
+    hasAliveInterview || hasFamilyInterview || hasDelegadoInterview || hasSamuInterview || hasImlInterview;
 
-  const intervieweeName = hasFamilyInterview
-    ? crimeReport.familyRoleLabel || crimeReport.familyName || 'FAMILIAR'
-    : crimeReport.victimName;
-  const intervieweeGender: 'm' | 'f' = hasFamilyInterview
-    ? crimeReport.familyGender ?? 'f'
-    : crimeReport.victimGender ?? 'm';
-
-  // Build ordered broadcast dialogue turns (anchor -> victim or family interview -> anchor opinion)
+  // Build ordered broadcast dialogue turns: Anchor -> Interview(s) -> Anchor strong opinion!
   const scriptTurns = useMemo<BroadcastTurn[]>(() => {
     const turns: BroadcastTurn[] = [];
+    const anchorName = crimeReport.reporterName || 'Repórter MNC';
+    const pushAnchor = (text: string) => {
+      if (text) turns.push({ speaker: 'anchor', speakerName: anchorName, gender: 'm', text });
+    };
+
     if (isWanted) {
-      for (const line of crimeReport.reporterLines ?? []) {
-        turns.push({ speaker: 'anchor', text: line });
-      }
+      for (const line of crimeReport.reporterLines ?? []) pushAnchor(line);
       if (turns.length === 0) {
-        turns.push({
-          speaker: 'anchor',
-          text: `Atenção, plantão urgente! Foragido é procurado pela polícia na região de ${crimeReport.streetName}. ${
+        pushAnchor(
+          `Atenção, plantão urgente! Foragido é procurado pela polícia na região de ${crimeReport.streetName}. ${
             crimeReport.wantedClothes ? `Suspeito veste ${crimeReport.wantedClothes}.` : ''
-          }`,
-        });
+          }`
+        );
       }
       return turns;
     }
@@ -533,14 +573,43 @@ export function MncNewsBroadcast({
     if (
       crimeReport.phase === 'ambulance_arriving' ||
       crimeReport.phase === 'ambulance_treating' ||
-      crimeReport.phase === 'ambulance_transporting' ||
-      crimeReport.phase === 'iml_arriving' ||
-      crimeReport.phase === 'iml_bagging' ||
-      crimeReport.phase === 'iml_leaving'
+      crimeReport.phase === 'ambulance_transporting'
     ) {
       const lines = crimeReport.reporterLines?.length ? crimeReport.reporterLines : [crimeReport.reporterLine || crimeReport.headline];
-      for (const l of lines) {
-        turns.push({ speaker: 'anchor', text: l });
+      for (const l of lines) pushAnchor(l);
+      if (hasSamuInterview && crimeReport.samuInterviewLines) {
+        for (const sl of crimeReport.samuInterviewLines) {
+          turns.push({
+            speaker: 'samu',
+            speakerName: crimeReport.samuDoctorName || 'Médico SAMU 192',
+            gender: crimeReport.samuGender ?? 'm',
+            text: sl,
+          });
+        }
+      }
+      return turns;
+    }
+
+    if (crimeReport.phase === 'iml_arriving' || crimeReport.phase === 'iml_bagging' || crimeReport.phase === 'iml_leaving') {
+      const lines = crimeReport.reporterLines?.length ? crimeReport.reporterLines : [crimeReport.reporterLine || crimeReport.headline];
+      for (const l of lines) pushAnchor(l);
+      if (hasImlInterview && crimeReport.imlInterviewLines) {
+        for (const il of crimeReport.imlInterviewLines) {
+          turns.push({
+            speaker: 'iml',
+            speakerName: crimeReport.imlExpertName || 'Perito IML',
+            gender: crimeReport.imlGender ?? 'm',
+            text: il,
+          });
+        }
+      }
+      if (hasDelegadoInterview && crimeReport.delegadoInterviewLines?.[0]) {
+        turns.push({
+          speaker: 'delegado',
+          speakerName: crimeReport.delegadoName || 'Delegado',
+          gender: 'm',
+          text: crimeReport.delegadoInterviewLines[0],
+        });
       }
       return turns;
     }
@@ -549,27 +618,43 @@ export function MncNewsBroadcast({
       ? crimeReport.reporterLines
       : [crimeReport.detail || crimeReport.headline];
 
-    turns.push({ speaker: 'anchor', text: rLines[0] });
-    if (rLines[1]) turns.push({ speaker: 'anchor', text: rLines[1] });
+    pushAnchor(rLines[0]);
+    if (rLines[1]) pushAnchor(rLines[1]);
 
     if (hasAliveInterview && crimeReport.victimInterviewLines) {
       for (const vLine of crimeReport.victimInterviewLines) {
-        turns.push({ speaker: 'victim', text: vLine });
+        turns.push({
+          speaker: 'victim',
+          speakerName: crimeReport.victimName,
+          gender: crimeReport.victimGender ?? 'm',
+          text: vLine,
+        });
       }
     } else if (hasFamilyInterview && crimeReport.familyInterviewLines) {
       for (const fLine of crimeReport.familyInterviewLines) {
-        turns.push({ speaker: 'family', text: fLine });
+        turns.push({
+          speaker: 'family',
+          speakerName: crimeReport.familyRoleLabel || crimeReport.familyName || 'FAMILIAR',
+          gender: crimeReport.familyGender ?? 'f',
+          text: fLine,
+        });
       }
     }
 
-    if (rLines[2]) {
-      turns.push({ speaker: 'anchor', text: rLines[2] });
-    } else {
-      turns.push({
-        speaker: 'anchor',
-        text: `A equipe segue acompanhando tudo na ${crimeReport.streetName}. Voltamos a qualquer momento no MNC Notícias.`,
-      });
+    if (rLines[2]) pushAnchor(rLines[2]);
+
+    if (hasDelegadoInterview && crimeReport.delegadoInterviewLines) {
+      for (const dl of crimeReport.delegadoInterviewLines) {
+        turns.push({
+          speaker: 'delegado',
+          speakerName: crimeReport.delegadoName || 'Delegado',
+          gender: 'm',
+          text: dl,
+        });
+      }
     }
+
+    if (rLines[3]) pushAnchor(rLines[3]);
     return turns;
   }, [
     crimeReport.id,
@@ -579,21 +664,42 @@ export function MncNewsBroadcast({
     crimeReport.headline,
     crimeReport.detail,
     crimeReport.reporterLine,
+    crimeReport.reporterName,
     crimeReport.wantedClothes,
     crimeReport.reporterLines,
     crimeReport.victimInterviewLines,
     crimeReport.familyInterviewLines,
+    crimeReport.delegadoInterviewLines,
+    crimeReport.samuInterviewLines,
+    crimeReport.imlInterviewLines,
+    crimeReport.delegadoName,
+    crimeReport.samuDoctorName,
+    crimeReport.samuGender,
+    crimeReport.imlExpertName,
+    crimeReport.imlGender,
+    crimeReport.familyRoleLabel,
+    crimeReport.familyName,
+    crimeReport.familyGender,
+    crimeReport.victimName,
+    crimeReport.victimGender,
     hasAliveInterview,
     hasFamilyInterview,
+    hasDelegadoInterview,
+    hasSamuInterview,
+    hasImlInterview,
     isWanted,
   ]);
 
   // Reset turn sequence when a new crime report or phase starts
   useEffect(() => {
     setTurnIdx(0);
-    setActiveSpeaker(scriptTurns[0]?.speaker ?? 'anchor');
-    setCurrentSubtitle(scriptTurns[0]?.text ?? crimeReport.headline);
-  }, [crimeReport.id, crimeReport.phase, scriptTurns, crimeReport.headline]);
+    setExtraTurnText(null);
+    const first = scriptTurns[0];
+    setActiveSpeaker(first?.speaker ?? 'anchor');
+    setActiveSpeakerName(first?.speakerName ?? (crimeReport.reporterName || 'MNC'));
+    setActiveSpeakerGender(first?.gender ?? 'm');
+    setCurrentSubtitle(first?.text ?? crimeReport.headline);
+  }, [crimeReport.id, crimeReport.phase, scriptTurns, crimeReport.headline, crimeReport.reporterName]);
 
   // Render the player's actual skin portrait on the parchment PROCURADO poster!
   useEffect(() => {
@@ -613,25 +719,23 @@ export function MncNewsBroadcast({
     drawPlayerMugshot(ctx, canvas.width, canvas.height, playerSkin, null);
   }, [isWanted, playerSkin, crimeReport.id]);
 
-  // Real Portuguese Voice Synthesis strictly lip-synced to active speaker's mouth!
+  // Real Portuguese DISTINCT Voice Synthesis strictly lip-synced to active speaker's mouth!
   useEffect(() => {
-    const turn = scriptTurns[turnIdx];
+    const turn: BroadcastTurn | null = extraTurnText
+      ? { speaker: 'anchor', speakerName: crimeReport.reporterName || 'Repórter MNC', gender: 'm', text: extraTurnText }
+      : scriptTurns[turnIdx] ?? null;
     if (!turn) return;
 
     activeSpeakerRef.current = turn.speaker;
+    activeSpeakerNameRef.current = turn.speakerName;
+    activeSpeakerGenderRef.current = turn.gender;
     setActiveSpeaker(turn.speaker);
+    setActiveSpeakerName(turn.speakerName);
     setCurrentSubtitle(turn.text);
 
     const vol = muted ? 0 : Math.max(0, Math.min(1, effectiveAudioVolume / 100));
-    const canSpeak =
-      typeof window !== 'undefined' &&
-      'speechSynthesis' in window &&
-      typeof SpeechSynthesisUtterance !== 'undefined' &&
-      vol > 0.02;
-
     let cancelled = false;
     let nextTimer: number | null = null;
-    let watchdogTimer: number | null = null;
 
     const advance = () => {
       if (cancelled) return;
@@ -639,95 +743,80 @@ export function MncNewsBroadcast({
       mouthShapeRef.current = 'closed';
       voiceActiveCbRef.current?.(false);
       nextTimer = window.setTimeout(() => {
-        if (!cancelled) {
-          setTurnIdx((i) => (i + 1) % Math.max(1, scriptTurns.length));
+        if (cancelled) return;
+        if (extraTurnText) {
+          // Keep generating BRAND NEW opinions instead of looping the exact same script!
+          setExtraTurnText(
+            generateExtraBroadcastCommentary(
+              crimeReport.streetName,
+              crimeReport.victimName,
+              crimeReport.victimCount ?? 1
+            )
+          );
+        } else if (turnIdx + 1 < scriptTurns.length) {
+          setTurnIdx(turnIdx + 1);
+        } else {
+          setExtraTurnText(
+            generateExtraBroadcastCommentary(
+              crimeReport.streetName,
+              crimeReport.victimName,
+              crimeReport.victimCount ?? 1
+            )
+          );
         }
-      }, 900);
+      }, 850);
     };
 
-    if (!canSpeak) {
-      // Silent mode: mouth stays closed, subtitles still advance smoothly
+    if (vol <= 0.02) {
       speakingRef.current = false;
       mouthShapeRef.current = 'closed';
       voiceActiveCbRef.current?.(false);
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
-      nextTimer = window.setTimeout(() => {
-        if (!cancelled) {
-          setTurnIdx((i) => (i + 1) % Math.max(1, scriptTurns.length));
-        }
-      }, 6500);
+      stopAllSpeech();
+      nextTimer = window.setTimeout(advance, 6500);
       return () => {
         cancelled = true;
         if (nextTimer) window.clearTimeout(nextTimer);
       };
     }
 
-    try {
-      window.speechSynthesis.cancel();
-      const utt = new SpeechSynthesisUtterance(turn.text);
-      utt.lang = 'pt-BR';
-      utt.volume = Math.min(1, Math.max(0.15, vol));
+    const voiceRole: VoiceRole =
+      turn.speaker === 'delegado'
+        ? 'delegado'
+        : turn.speaker === 'samu'
+          ? 'samu'
+          : turn.speaker === 'iml'
+            ? 'iml'
+            : turn.speaker === 'family'
+              ? 'family'
+              : turn.speaker === 'victim'
+                ? 'victim'
+                : 'anchor';
 
-      const voices = window.speechSynthesis.getVoices();
-      const ptVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('pt'));
-      const preferredAnchor =
-        ptVoices.find((v) => v.lang.toLowerCase() === 'pt-br' && /google|daniel|antonio|felipe|male|brasil/i.test(v.name)) ??
-        ptVoices.find((v) => v.lang.toLowerCase() === 'pt-br') ??
-        ptVoices[0];
-      const preferredVictim =
-        intervieweeGender === 'f'
-          ? ptVoices.find((v) => /maria|luciana|fernanda|francisca|female|mulher|google/i.test(v.name)) ?? preferredAnchor
-          : ptVoices.find((v) => v !== preferredAnchor) ?? preferredAnchor;
-
-      if (turn.speaker === 'anchor') {
-        if (preferredAnchor) utt.voice = preferredAnchor;
-        utt.pitch = 0.9;
-        utt.rate = 1.03;
-      } else {
-        if (preferredVictim) utt.voice = preferredVictim;
-        utt.pitch = intervieweeGender === 'f' ? 1.24 : 1.06;
-        utt.rate = turn.speaker === 'family' ? 0.94 : 0.97;
+    const cancelSpeech = speakText(
+      turn.text,
+      {
+        role: voiceRole,
+        gender: turn.gender,
+        seedKey: `${crimeReport.id}:${turn.speakerName}`,
+        volume: vol,
+      },
+      {
+        onStart: () => {
+          if (cancelled) return;
+          speakingRef.current = true;
+          lastBoundaryTsRef.current = 0;
+          mouthShapeRef.current = 'open';
+          voiceActiveCbRef.current?.(true);
+        },
+        onWord: (charIndex, fullText) => {
+          if (cancelled) return;
+          speakingRef.current = true;
+          lastBoundaryTsRef.current = performance.now();
+          mouthShapeRef.current = shapeFromWord(fullText.slice(charIndex, charIndex + 12));
+        },
+        onEnd: advance,
       }
-
-      utt.onstart = () => {
-        if (cancelled) return;
-        speakingRef.current = true;
-        lastBoundaryTsRef.current = 0;
-        mouthShapeRef.current = 'open';
-        voiceActiveCbRef.current?.(true);
-      };
-      utt.onboundary = (ev) => {
-        if (cancelled) return;
-        speakingRef.current = true;
-        lastBoundaryTsRef.current = performance.now();
-        const idx = typeof ev.charIndex === 'number' ? ev.charIndex : 0;
-        mouthShapeRef.current = shapeFromWord(turn.text.slice(idx, idx + 12));
-      };
-      utt.onend = () => {
-        advance();
-      };
-      utt.onerror = () => {
-        advance();
-      };
-
-      // Safety watchdog in case a mobile WebView drops onend
-      const estMs = Math.max(4500, Math.min(20000, turn.text.length * 95 + 3200));
-      watchdogTimer = window.setTimeout(advance, estMs);
-
-      window.speechSynthesis.speak(utt);
-    } catch {
-      speakingRef.current = false;
-      mouthShapeRef.current = 'closed';
-      nextTimer = window.setTimeout(() => {
-        if (!cancelled) setTurnIdx((i) => (i + 1) % Math.max(1, scriptTurns.length));
-      }, 6500);
-    }
+    );
 
     return () => {
       cancelled = true;
@@ -735,20 +824,25 @@ export function MncNewsBroadcast({
       mouthShapeRef.current = 'closed';
       voiceActiveCbRef.current?.(false);
       if (nextTimer) window.clearTimeout(nextTimer);
-      if (watchdogTimer) window.clearTimeout(watchdogTimer);
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore
-      }
+      cancelSpeech();
     };
-  }, [turnIdx, scriptTurns, effectiveAudioVolume, muted, intervieweeGender]);
+  }, [
+    turnIdx,
+    extraTurnText,
+    scriptTurns,
+    effectiveAudioVolume,
+    muted,
+    crimeReport.id,
+    crimeReport.streetName,
+    crimeReport.victimName,
+    crimeReport.victimCount,
+    crimeReport.reporterName,
+  ]);
 
-  // Smooth 60fps animation loop for journalist anchor AND interviewed victim/family member!
+  // Smooth 60fps animation loop for journalist anchor AND interviewed speakers!
   useEffect(() => {
     let raf = 0;
     const startTs = performance.now();
-    const victimSeed = hashString(intervieweeName || 'vitima');
     const shapesCycle: MouthShape[] = ['open', 'small', 'wide', 'round', 'open', 'closed'];
 
     const loop = (now: number) => {
@@ -756,9 +850,7 @@ export function MncNewsBroadcast({
       const anchorBlink = (t % 4.1) > 3.94;
       const victimBlink = ((t + 1.4) % 3.7) > 3.55;
 
-      const isActuallySpeaking =
-        speakingRef.current &&
-        (typeof window === 'undefined' || !('speechSynthesis' in window) || window.speechSynthesis.speaking);
+      const isActuallySpeaking = speakingRef.current && isSpeechActive();
 
       let liveShape: MouthShape = 'closed';
       if (isActuallySpeaking) {
@@ -766,15 +858,13 @@ export function MncNewsBroadcast({
         if (lastBoundaryTsRef.current > 0 && sinceBoundary < 230) {
           liveShape = mouthShapeRef.current;
         } else {
-          // Smooth natural syllable pulse synchronized strictly while speechSynthesis.speaking is true
           liveShape = shapesCycle[Math.floor(t * 9.5) % shapesCycle.length];
         }
       }
 
-      const anchorSpeaking = isActuallySpeaking && activeSpeakerRef.current === 'anchor';
-      const victimSpeaking =
-        isActuallySpeaking &&
-        (activeSpeakerRef.current === 'victim' || activeSpeakerRef.current === 'family');
+      const curSpeaker = activeSpeakerRef.current;
+      const anchorSpeaking = isActuallySpeaking && curSpeaker === 'anchor';
+      const intervieweeSpeaking = isActuallySpeaking && curSpeaker !== 'anchor';
 
       const anchorCanvas = anchorCanvasRef.current;
       if (anchorCanvas) {
@@ -799,17 +889,19 @@ export function MncNewsBroadcast({
       if (victimCanvas) {
         const vctx = victimCanvas.getContext('2d');
         if (vctx) {
-          const vBob = victimSpeaking ? Math.sin(t * 8.1) * 2.5 : Math.sin(t * 2.2) * 1.1;
+          const vSeed = hashString(activeSpeakerNameRef.current || 'entrevistado');
+          const vBob = intervieweeSpeaking ? Math.sin(t * 8.1) * 2.5 : Math.sin(t * 2.2) * 1.1;
           drawVictimInterviewFrame(
             vctx,
             victimCanvas.width,
             victimCanvas.height,
-            victimSeed,
-            intervieweeGender,
-            victimSpeaking ? liveShape : 'closed',
+            vSeed,
+            activeSpeakerGenderRef.current,
+            intervieweeSpeaking ? liveShape : 'closed',
             victimBlink,
             vBob,
-            t
+            t,
+            curSpeaker
           );
         }
       }
@@ -819,7 +911,7 @@ export function MncNewsBroadcast({
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [intervieweeName, intervieweeGender]);
+  }, []);
 
   const titleMap: Record<CrimeSceneReport['type'], string> = {
     homicidio: 'HOMICÍDIO NA CIDADE',
@@ -830,28 +922,37 @@ export function MncNewsBroadcast({
     procurado: 'FORAGIDO É PROCURADO PELA POLÍCIA',
   };
 
+  const count = crimeReport.victimCount ?? 1;
   const headlineText =
     activeSpeaker === 'family' && hasFamilyInterview
       ? `${(crimeReport.familyRoleLabel || 'FAMILIAR').toUpperCase()} DESABAFA AO VIVO`
-      : activeSpeaker === 'victim' && hasAliveInterview
-        ? 'VÍTIMA RELATA O OCORRIDO AO VIVO'
-        : crimeReport.phase === 'ambulance_arriving'
-          ? 'AMBULÂNCIA DO SAMU A CAMINHO'
-          : crimeReport.phase === 'ambulance_treating'
-            ? 'SAMU SOCORRE VÍTIMA NO LOCAL'
-            : crimeReport.phase === 'ambulance_transporting'
-              ? 'LEVADA ÀS PRESSAS AO HOSPITAL'
-              : crimeReport.phase === 'pronounced_dead'
-                ? 'ÓBITO CONSTATADO NO LOCAL'
-                : crimeReport.phase === 'iml_arriving'
-                  ? 'IML CHEGA AO LOCAL'
-                  : crimeReport.phase === 'iml_bagging'
-                    ? 'IML RECOLHE O CORPO'
-                    : crimeReport.phase === 'iml_leaving'
-                      ? 'IML DEIXA O LOCAL'
-                      : crimeReport.victimWounded
-                        ? 'TENTATIVA DE HOMICÍDIO • VÍTIMA RESPIRA'
-                        : titleMap[crimeReport.type] ?? 'PLANTÃO MNC NOTÍCIAS';
+      : activeSpeaker === 'delegado'
+        ? 'DELEGADO FALA AO VIVO SOBRE O CRIME'
+        : activeSpeaker === 'samu'
+          ? 'MÉDICO DO SAMU 192 ATUALIZA O ESTADO'
+          : activeSpeaker === 'iml'
+            ? 'PERITO DO IML EXPLICA A REMOÇÃO'
+            : activeSpeaker === 'victim' && hasAliveInterview
+              ? 'VÍTIMA RELATA O OCORRIDO AO VIVO'
+              : crimeReport.phase === 'ambulance_arriving'
+                ? 'AMBULÂNCIA DO SAMU A CAMINHO'
+                : crimeReport.phase === 'ambulance_treating'
+                  ? 'SAMU SOCORRE VÍTIMA NO LOCAL'
+                  : crimeReport.phase === 'ambulance_transporting'
+                    ? 'LEVADA ÀS PRESSAS AO HOSPITAL'
+                    : crimeReport.phase === 'pronounced_dead'
+                      ? 'ÓBITO CONSTATADO NO LOCAL'
+                      : crimeReport.phase === 'iml_arriving'
+                        ? 'IML E PERÍCIA CHEGAM AO LOCAL'
+                        : crimeReport.phase === 'iml_bagging'
+                          ? 'IML RECOLHE O CORPO NA MACA'
+                          : crimeReport.phase === 'iml_leaving'
+                            ? 'IML DEIXA O LOCAL'
+                            : count >= 2
+                              ? crimeReport.headline
+                              : crimeReport.victimWounded
+                                ? 'TENTATIVA DE HOMICÍDIO • VÍTIMA RESPIRA'
+                                : titleMap[crimeReport.type] ?? 'PLANTÃO MNC NOTÍCIAS';
 
   const crimesList = crimeReport.crimesList?.length
     ? crimeReport.crimesList
@@ -865,7 +966,9 @@ export function MncNewsBroadcast({
       ? 'DESCONHECIDO'
       : (playerName || 'DESCONHECIDO').toUpperCase().slice(0, 14);
 
-  const showVictimPanel = hasAnyInterview && (activeSpeaker === 'victim' || activeSpeaker === 'family');
+  const showVictimPanel = hasAnyInterview && activeSpeaker !== 'anchor';
+  const intervieweeName = activeSpeakerName;
+  void activeSpeakerGender;
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#061229] select-none font-sans">
