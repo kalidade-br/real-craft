@@ -477,6 +477,24 @@ export default function App() {
   });
   const [crimeReport, setCrimeReport] = useState<CrimeSceneReport | null>(null);
   const [weaponHud, setWeaponHud] = useState<WeaponHudState | null>(null);
+  const mobileFireTimerRef = useRef<number | null>(null);
+  const stopMobileFire = useCallback(() => {
+    if (mobileFireTimerRef.current !== null) {
+      window.clearInterval(mobileFireTimerRef.current);
+      mobileFireTimerRef.current = null;
+    }
+  }, []);
+  const startMobileFire = useCallback(() => {
+    stopMobileFire();
+    engineRef.current?.fireWeapon();
+    mobileFireTimerRef.current = window.setInterval(() => {
+      engineRef.current?.fireWeapon();
+    }, 105);
+  }, [stopMobileFire]);
+  useEffect(() => {
+    if (!weaponHud) stopMobileFire();
+    return stopMobileFire;
+  }, [weaponHud, stopMobileFire]);
   const [nearbyCitizens, setNearbyCitizens] = useState<NearbyCitizenOption[]>([]);
   const [npcDialog, setNpcDialog] = useState<NpcDialogSnapshot | null>(null);
   const [tvRemote, setTvRemote] = useState<TvRemoteInfo | null>(null);
@@ -3401,11 +3419,15 @@ export default function App() {
 
           {/* Contextual Robbery Prompt when aiming at a scared civilian */}
           {isActivelyPlaying && weaponHud?.robTarget && (
-            <div className="pointer-events-auto fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-30">
+            <div className="pointer-events-auto touch-none fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-40">
               <button
                 type="button"
-                onClick={() => engineRef.current?.robAimedNpc()}
-                className="cursor-pointer flex items-center gap-2 rounded-xl bg-red-600/95 hover:bg-red-500 border border-yellow-300/80 px-3.5 py-2 text-xs font-black uppercase tracking-wide text-white shadow-2xl active:scale-95"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  engineRef.current?.robAimedNpc();
+                }}
+                className="pointer-events-auto touch-none select-none cursor-pointer flex items-center gap-2 rounded-xl bg-red-600/95 hover:bg-red-500 border border-yellow-300/80 px-3.5 py-2 text-xs font-black uppercase tracking-wide text-white shadow-2xl active:scale-95"
               >
                 <span>💰</span>
                 <span>
@@ -3418,7 +3440,13 @@ export default function App() {
 
           {/* Compact Weapon Ammo & ADS Controls */}
           {isActivelyPlaying && weaponHud && (
-            <div className="fixed bottom-20 sm:bottom-6 right-3 sm:right-5 z-30 flex flex-col items-end gap-2">
+            <div
+              className={`pointer-events-none fixed z-40 flex flex-col items-end gap-2 ${
+                controlMode === 'mobile'
+                  ? 'bottom-[68px] right-2 sm:right-3 md:bottom-[82px] md:right-4 mb-[env(safe-area-inset-bottom)] mr-[env(safe-area-inset-right)]'
+                  : 'bottom-6 right-5'
+              }`}
+            >
               <div className="pointer-events-none rounded-xl bg-slate-950/85 border border-white/15 px-3 py-1.5 text-right shadow-xl">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
                   {weaponHud.name}
@@ -3442,32 +3470,52 @@ export default function App() {
               </div>
 
               {controlMode === 'mobile' && (
-                <div className="flex items-center gap-2">
+                <div className="pointer-events-auto touch-none select-none flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => engineRef.current?.reloadWeapon()}
-                    className="cursor-pointer rounded-xl bg-slate-900/90 border border-white/25 px-2.5 py-2 text-[10px] font-black uppercase text-white active:scale-95"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      engineRef.current?.reloadWeapon();
+                    }}
+                    className="pointer-events-auto touch-none select-none cursor-pointer rounded-xl bg-slate-900/95 border border-white/30 px-3 py-2.5 text-[11px] font-black uppercase text-white shadow-lg active:scale-95"
+                    aria-label="Recarregar arma"
                   >
                     R
                   </button>
                   <button
                     type="button"
-                    onClick={() => engineRef.current?.toggleWeaponAds()}
-                    className={`cursor-pointer rounded-xl border px-3 py-2 text-[11px] font-black uppercase active:scale-95 ${
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      engineRef.current?.toggleWeaponAds();
+                    }}
+                    className={`pointer-events-auto touch-none select-none cursor-pointer rounded-xl border px-3.5 py-2.5 text-[11px] font-black uppercase shadow-lg active:scale-95 ${
                       weaponHud.ads
                         ? 'bg-amber-400 border-amber-200 text-slate-950'
-                        : 'bg-slate-900/90 border-white/25 text-white'
+                        : 'bg-slate-900/95 border-white/30 text-white'
                     }`}
+                    aria-label="Mirar com arma"
                   >
                     Mirar
                   </button>
                   <button
                     type="button"
                     onPointerDown={(e) => {
+                      e.preventDefault();
                       e.stopPropagation();
-                      engineRef.current?.fireWeapon();
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
+                      startMobileFire();
                     }}
-                    className="cursor-pointer rounded-xl bg-red-600/95 border border-red-300/70 px-4 py-2.5 text-xs font-black uppercase text-white shadow-xl active:scale-95"
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      stopMobileFire();
+                    }}
+                    onPointerCancel={stopMobileFire}
+                    onPointerLeave={stopMobileFire}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="pointer-events-auto touch-none select-none cursor-pointer rounded-xl bg-red-600/95 border border-red-300/80 px-4 py-3 text-xs font-black uppercase text-white shadow-xl active:scale-95"
+                    aria-label="Atirar"
                   >
                     Atirar
                   </button>
