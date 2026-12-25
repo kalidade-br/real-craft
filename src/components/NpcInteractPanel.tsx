@@ -17,7 +17,7 @@ import type {
   NpcDialogSnapshot,
   NpcReplyOption,
 } from '../game/npcCatalog';
-import { isSpeechActive, speakText, stopAllSpeech, type VoiceRole } from '../game/voiceEngine';
+import { isSpeechActive, speakText, type VoiceRole } from '../game/voiceEngine';
 
 type MouthShape = 'closed' | 'small' | 'open' | 'wide' | 'round';
 
@@ -201,10 +201,6 @@ export const NpcInteractPanel: React.FC<NpcInteractPanelProps> = ({
       cancel();
     };
   }, [dialog.npcId, dialog.spokenText, profile.id, profile.name, profile.ageGroup, profile.skinSpec.gender]);
-
-  useEffect(() => {
-    return () => stopAllSpeech();
-  }, []);
 
   // 60fps lip-synced portrait canvas animation matching the NPC's speaking voice!
   useEffect(() => {

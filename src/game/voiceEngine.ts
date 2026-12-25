@@ -85,67 +85,71 @@ export function resolveVoiceSettings(profile: VoiceProfile): {
 
   switch (profile.role) {
     case 'anchor':
-      return { voice: pickFrom(maleVoices, 0), pitch: 0.86, rate: 1.04 };
+      return { voice: pickFrom(maleVoices, 0), pitch: 0.94, rate: 1.03 };
     case 'reporter':
       return {
         voice: pickFrom(profile.gender === 'f' ? femaleVoices : maleVoices, 1),
-        pitch: profile.gender === 'f' ? 1.12 : 0.98,
-        rate: 1.09,
+        pitch: profile.gender === 'f' ? 1.06 : 0.98,
+        rate: 1.05,
       };
     case 'delegado':
-      // Deeper, authoritative voice
-      return { voice: pickFrom(maleVoices, 2), pitch: 0.72 + jitter * 0.4, rate: 0.95 };
+      // Calm, grounded, authoritative Polícia Civil delegado/delegada (natural pitch, never robotic)
+      return {
+        voice: pickFrom(profile.gender === 'f' ? femaleVoices : maleVoices, 2),
+        pitch: profile.gender === 'f' ? 1.0 + jitter * 0.3 : 0.88 + jitter * 0.3,
+        rate: 0.96,
+      };
     case 'samu':
-      // Urgent, tense medical voice
+      // Focused, clear emergency physician voice
       return {
         voice: pickFrom(profile.gender === 'f' ? femaleVoices : maleVoices, 3),
-        pitch: profile.gender === 'f' ? 1.18 + jitter * 0.5 : 1.02 + jitter * 0.5,
-        rate: 1.12,
+        pitch: profile.gender === 'f' ? 1.08 + jitter * 0.3 : 0.98 + jitter * 0.3,
+        rate: 1.06,
       };
     case 'iml':
-      // Calm, cold, technical forensic expert voice
+      // Measured, objective forensic expert voice
       return {
         voice: pickFrom(profile.gender === 'f' ? femaleVoices : maleVoices, 4),
-        pitch: profile.gender === 'f' ? 1.0 + jitter * 0.4 : 0.8 + jitter * 0.4,
-        rate: 0.91,
+        pitch: profile.gender === 'f' ? 1.02 + jitter * 0.25 : 0.91 + jitter * 0.25,
+        rate: 0.94,
       };
     case 'family':
-      // Emotional, slower, distinct per family member
+      // Emotional, slightly slower, distinct per family member
       return {
         voice: pickFrom(profile.gender === 'f' ? femaleVoices : maleVoices, 5),
-        pitch: Math.max(0.65, Math.min(1.55, (profile.gender === 'f' ? 1.3 : 0.95) + jitter)),
-        rate: Math.max(0.82, Math.min(1.06, 0.91 + rateJit * 0.6)),
+        pitch: Math.max(0.82, Math.min(1.32, (profile.gender === 'f' ? 1.16 : 0.95) + jitter * 0.65)),
+        rate: Math.max(0.86, Math.min(1.02, 0.93 + rateJit * 0.5)),
       };
     case 'victim':
       return {
         voice: pickFrom(profile.gender === 'f' ? femaleVoices : maleVoices, 6),
-        pitch: Math.max(0.68, Math.min(1.55, (profile.gender === 'f' ? 1.24 : 1.04) + jitter)),
-        rate: Math.max(0.85, Math.min(1.12, 0.98 + rateJit)),
+        pitch: Math.max(0.82, Math.min(1.32, (profile.gender === 'f' ? 1.14 : 1.0) + jitter * 0.65)),
+        rate: Math.max(0.88, Math.min(1.08, 0.98 + rateJit * 0.6)),
       };
     case 'police':
       return {
         voice: pickFrom(profile.gender === 'f' ? femaleVoices : maleVoices, 2),
-        pitch: Math.max(0.65, Math.min(1.35, (profile.gender === 'f' ? 1.08 : 0.78) + jitter * 0.6)),
-        rate: 0.98 + rateJit * 0.6,
+        pitch: Math.max(0.8, Math.min(1.22, (profile.gender === 'f' ? 1.04 : 0.89) + jitter * 0.4)),
+        rate: 0.99 + rateJit * 0.5,
       };
     case 'elder':
       return {
         voice: pickFrom(profile.gender === 'f' ? femaleVoices : maleVoices, 3),
-        pitch: Math.max(0.65, Math.min(1.42, (profile.gender === 'f' ? 1.12 : 0.74) + jitter)),
-        rate: Math.max(0.76, Math.min(0.95, 0.84 + rateJit * 0.5)),
+        pitch: Math.max(0.78, Math.min(1.26, (profile.gender === 'f' ? 1.08 : 0.84) + jitter * 0.5)),
+        rate: Math.max(0.8, Math.min(0.95, 0.87 + rateJit * 0.4)),
       };
     case 'child':
       return {
         voice: pickFrom(femaleVoices.length > 0 ? femaleVoices : voices, 0),
-        pitch: Math.max(1.32, Math.min(1.85, 1.56 + jitter)),
-        rate: Math.max(0.96, Math.min(1.18, 1.08 + rateJit * 0.6)),
+        pitch: Math.max(1.24, Math.min(1.55, 1.38 + jitter * 0.6)),
+        rate: Math.max(0.96, Math.min(1.14, 1.05 + rateJit * 0.5)),
       };
     case 'pedestrian':
     default:
       return {
         voice: pickFrom(profile.gender === 'f' ? femaleVoices : maleVoices, h % 5),
-        pitch: Math.max(0.68, Math.min(1.55, (profile.gender === 'f' ? 1.25 : 0.92) + jitter * 1.15)),
-        rate: Math.max(0.86, Math.min(1.16, 1.0 + rateJit * 1.1)),
+        pitch: Math.max(0.82, Math.min(1.32, (profile.gender === 'f' ? 1.14 : 0.94) + jitter * 0.8)),
+        rate: Math.max(0.88, Math.min(1.12, 1.0 + rateJit * 0.8)),
       };
   }
 }
@@ -154,7 +158,9 @@ export function stopAllSpeech(): void {
   activeStopToken += 1;
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
-    window.speechSynthesis.cancel();
+    if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+      window.speechSynthesis.cancel();
+    }
   } catch {
     // ignore
   }
@@ -163,24 +169,26 @@ export function stopAllSpeech(): void {
 export function isSpeechActive(): boolean {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
   try {
-    return Boolean(window.speechSynthesis.speaking);
+    return Boolean(window.speechSynthesis.speaking || window.speechSynthesis.pending);
   } catch {
     return false;
   }
 }
 
 /**
- * Speaks Brazilian Portuguese text with a distinct voice profile.
- * Returns a cancel function.
+ * Speaks Brazilian Portuguese text with a distinct, natural voice profile.
+ * Never truncates slow utterances prematurely and avoids Chrome/Android cancel-then-speak glitches.
+ * Returns a cancel function scoped strictly to this utterance token.
  */
 export function speakText(
   text: string,
   profile: VoiceProfile,
   callbacks?: SpeechCallbacks
 ): () => void {
+  const cleanText = text.replace(/\s+/g, ' ').trim();
   const vol = Math.max(0, Math.min(1, profile.volume ?? 0.9));
   if (
-    !text.trim() ||
+    !cleanText ||
     vol <= 0.02 ||
     typeof window === 'undefined' ||
     !('speechSynthesis' in window) ||
@@ -191,42 +199,87 @@ export function speakText(
 
   const token = ++activeStopToken;
   let cancelled = false;
+  let started = false;
   let watchdog: number | null = null;
+  let kickTimer: number | null = null;
 
   const finish = () => {
     if (cancelled) return;
     cancelled = true;
     if (watchdog) window.clearTimeout(watchdog);
-    callbacks?.onEnd?.();
+    if (kickTimer) window.clearTimeout(kickTimer);
+    if (token === activeStopToken) {
+      callbacks?.onEnd?.();
+    }
+  };
+
+  const startUtterance = () => {
+    if (cancelled || token !== activeStopToken) return;
+    try {
+      const utt = new SpeechSynthesisUtterance(cleanText);
+      utt.lang = 'pt-BR';
+      utt.volume = Math.min(1, Math.max(0.18, vol));
+
+      const settings = resolveVoiceSettings(profile);
+      if (settings.voice) utt.voice = settings.voice;
+      utt.pitch = settings.pitch;
+      utt.rate = settings.rate;
+
+      utt.onstart = () => {
+        if (cancelled || token !== activeStopToken) return;
+        started = true;
+        callbacks?.onStart?.();
+      };
+      utt.onboundary = (ev) => {
+        if (cancelled || token !== activeStopToken) return;
+        started = true;
+        const idx = typeof ev.charIndex === 'number' ? ev.charIndex : 0;
+        callbacks?.onWord?.(idx, cleanText);
+      };
+      utt.onend = () => {
+        if (token !== activeStopToken) return;
+        finish();
+      };
+      utt.onerror = (ev) => {
+        if (token !== activeStopToken) return;
+        // Ignore expected abort errors triggered by switching speakers
+        const err = (ev as SpeechSynthesisErrorEvent | undefined)?.error;
+        if (err === 'canceled' || err === 'interrupted') {
+          cancelled = true;
+          if (watchdog) window.clearTimeout(watchdog);
+          return;
+        }
+        finish();
+      };
+
+      // Generous watchdog scaled by speech rate so slow voices NEVER get chopped mid-sentence!
+      const effectiveRate = Math.max(0.75, settings.rate);
+      const estMs = Math.max(5500, Math.min(48000, Math.round((cleanText.length * 140) / effectiveRate) + 6500));
+      watchdog = window.setTimeout(() => {
+        // Only force-finish if utterance never started OR exceeded generous duration
+        if (!started || !isSpeechActive()) {
+          finish();
+        } else {
+          // One extra safety grace period if still genuinely speaking
+          watchdog = window.setTimeout(finish, 8000);
+        }
+      }, estMs);
+
+      window.speechSynthesis.speak(utt);
+    } catch {
+      finish();
+    }
   };
 
   try {
-    window.speechSynthesis.cancel();
-    const utt = new SpeechSynthesisUtterance(text);
-    utt.lang = 'pt-BR';
-    utt.volume = Math.min(1, Math.max(0.18, vol));
-
-    const settings = resolveVoiceSettings(profile);
-    if (settings.voice) utt.voice = settings.voice;
-    utt.pitch = settings.pitch;
-    utt.rate = settings.rate;
-
-    utt.onstart = () => {
-      if (cancelled || token !== activeStopToken) return;
-      callbacks?.onStart?.();
-    };
-    utt.onboundary = (ev) => {
-      if (cancelled || token !== activeStopToken) return;
-      const idx = typeof ev.charIndex === 'number' ? ev.charIndex : 0;
-      callbacks?.onWord?.(idx, text);
-    };
-    utt.onend = finish;
-    utt.onerror = finish;
-
-    const estMs = Math.max(3800, Math.min(22000, text.length * 95 + 3200));
-    watchdog = window.setTimeout(finish, estMs);
-
-    window.speechSynthesis.speak(utt);
+    const busy = window.speechSynthesis.speaking || window.speechSynthesis.pending;
+    if (busy) {
+      window.speechSynthesis.cancel();
+      // Tiny delay prevents Chrome/Android from silently dropping the next utterance
+      kickTimer = window.setTimeout(startUtterance, 55);
+    } else {
+      startUtterance();
+    }
   } catch {
     finish();
   }
@@ -235,9 +288,12 @@ export function speakText(
     if (cancelled) return;
     cancelled = true;
     if (watchdog) window.clearTimeout(watchdog);
+    if (kickTimer) window.clearTimeout(kickTimer);
     if (token === activeStopToken) {
       try {
-        window.speechSynthesis.cancel();
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          window.speechSynthesis.cancel();
+        }
       } catch {
         // ignore
       }

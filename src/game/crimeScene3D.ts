@@ -17,7 +17,6 @@ import {
 import type { AABB } from './shapes';
 import { soundManager } from './sound';
 import {
-  generateExtraBroadcastCommentary,
   generateNewsScript,
   generatePhaseReporterLines,
   type FamilyRelationLabel,
@@ -58,6 +57,7 @@ export interface CrimeSceneReport {
   familyInterviewLines?: string[];
   victimBackground?: 'trabalhador' | 'envolvido' | 'ambiguo';
   delegadoName?: string;
+  delegadoGender?: 'm' | 'f';
   delegadoInterviewLines?: string[];
   samuDoctorName?: string;
   samuGender?: 'm' | 'f';
@@ -1697,6 +1697,7 @@ export class CrimeScene3D {
         reporterLines: script.reporterLines,
         reporterLine: script.reporterLines[0],
         delegadoName: script.delegadoName,
+        delegadoGender: script.delegadoGender,
         delegadoInterviewLines: script.delegadoInterviewLines,
         samuDoctorName: script.samuDoctorName,
         samuGender: script.samuGender,
@@ -1871,6 +1872,7 @@ export class CrimeScene3D {
       familyInterviewLines: hasBody && script.hasFamilyOnScene ? script.familyInterviewLines : undefined,
       victimBackground: script.victimBackground,
       delegadoName: script.delegadoName,
+      delegadoGender: script.delegadoGender,
       delegadoInterviewLines: script.delegadoInterviewLines,
       samuDoctorName: script.samuDoctorName,
       samuGender: script.samuGender,
@@ -2257,7 +2259,7 @@ export class CrimeScene3D {
     );
 
     const timeLabel = this.getTimeLabel?.() ?? 'Agora';
-    this.activeTimeLeft = hasBody ? 28 : 80; // Ambulance arrives after 28s for shootings/homicides!
+    this.activeTimeLeft = hasBody ? 42 : 85; // Allow full news opening + interview before SAMU arrives!
     this.reporterLineIdx = 0;
     this.reporterLineTimer = 6.5;
 
@@ -2288,6 +2290,7 @@ export class CrimeScene3D {
       familyInterviewLines: hasBody && dynamicScript.hasFamilyOnScene ? dynamicScript.familyInterviewLines : undefined,
       victimBackground: dynamicScript.victimBackground,
       delegadoName: dynamicScript.delegadoName,
+      delegadoGender: dynamicScript.delegadoGender,
       delegadoInterviewLines: dynamicScript.delegadoInterviewLines,
       samuDoctorName: dynamicScript.samuDoctorName,
       samuGender: dynamicScript.samuGender,
@@ -2889,16 +2892,10 @@ export class CrimeScene3D {
     this.lastPlayerPos.copyFrom(playerPos);
     this.animTime += dt;
 
-    // Wanted fugitive broadcast ticker (no physical 3D scene)
+    // Wanted fugitive broadcast ticker (no physical 3D scene) — closes cleanly when timer expires
+    // (MncNewsBroadcast owns the speech queue so lines are NEVER cut off or looped by periodic emits!)
     if (this.report?.type === 'procurado' && this.report.active && !this.activeNode) {
       this.wantedBroadcastTimer -= dt;
-      this.reporterLineTimer -= dt;
-      if (this.reporterLineTimer <= 0 && this.report.reporterLines.length > 1) {
-        this.reporterLineTimer = 6.5;
-        this.reporterLineIdx = (this.reporterLineIdx + 1) % this.report.reporterLines.length;
-        this.report = { ...this.report, reporterLine: this.report.reporterLines[this.reporterLineIdx] };
-        this.onReportChange?.(this.report);
-      }
       if (this.wantedBroadcastTimer <= 0) {
         this.report = { ...this.report, active: false };
         this.onReportChange?.(this.report);
@@ -2912,26 +2909,6 @@ export class CrimeScene3D {
         this.triggerCrimeSceneNow();
       }
       return;
-    }
-
-    // Advance Canal 14 reporter live speech line — append FRESH opinion commentary instead of repeating!
-    if (this.report?.active && this.report.reporterLines.length > 0) {
-      this.reporterLineTimer -= dt;
-      if (this.reporterLineTimer <= 0) {
-        this.reporterLineTimer = 7.2;
-        if (this.reporterLineIdx + 1 < this.report.reporterLines.length) {
-          this.reporterLineIdx += 1;
-          this.report = { ...this.report, reporterLine: this.report.reporterLines[this.reporterLineIdx] };
-        } else {
-          const fresh = generateExtraBroadcastCommentary(
-            this.report.streetName,
-            this.report.victimName,
-            this.report.victimCount ?? 1
-          );
-          this.report = { ...this.report, reporterLine: fresh };
-        }
-        this.onReportChange?.(this.report);
-      }
     }
 
     // Shootout muzzle flashes + periodic bursts

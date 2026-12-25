@@ -1,4 +1,4 @@
-import { MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { MutableRefObject, useEffect, useRef, useState } from 'react';
 import type { CrimeSceneReport } from '../game/crimeScene3D';
 import {
   drawMinecraftFacePixels,
@@ -16,10 +16,15 @@ type MouthShape = 'closed' | 'small' | 'open' | 'wide' | 'round';
 type SpeakerRole = 'anchor' | 'victim' | 'family' | 'delegado' | 'samu' | 'iml' | 'witness';
 
 interface BroadcastTurn {
+  key: string;
   speaker: SpeakerRole;
   speakerName: string;
   gender: 'm' | 'f';
   text: string;
+}
+
+function normalizeTurnText(t: string): string {
+  return t.toLowerCase().replace(/\s+/g, ' ').replace(/[^\p{L}\p{N}\s]/gu, '').trim();
 }
 
 interface MncNewsBroadcastProps {
@@ -516,27 +521,41 @@ export function MncNewsBroadcast({
   const mugshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [activeSpeaker, setActiveSpeaker] = useState<SpeakerRole>('anchor');
-  const [activeSpeakerName, setActiveSpeakerName] = useState<string>(crimeReport.reporterName || 'MNC');
+  const [activeSpeakerName, setActiveSpeakerName] = useState<string>(crimeReport.reporterName || 'Repórter MNC');
   const [activeSpeakerGender, setActiveSpeakerGender] = useState<'m' | 'f'>('m');
   const [currentSubtitle, setCurrentSubtitle] = useState<string>(crimeReport.reporterLine || crimeReport.headline);
-  const [turnIdx, setTurnIdx] = useState(0);
-  const [extraTurnText, setExtraTurnText] = useState<string | null>(null);
 
   // Lip-sync animation refs (zero React re-renders per frame!)
   const speakingRef = useRef(false);
   const activeSpeakerRef = useRef<SpeakerRole>('anchor');
-  const activeSpeakerNameRef = useRef<string>(crimeReport.reporterName || 'MNC');
+  const activeSpeakerNameRef = useRef<string>(crimeReport.reporterName || 'Repórter MNC');
   const activeSpeakerGenderRef = useRef<'m' | 'f'>('m');
   const mouthShapeRef = useRef<MouthShape>('closed');
   const lastBoundaryTsRef = useRef(0);
   const voiceActiveCbRef = useRef(onVoiceActiveChange);
   voiceActiveCbRef.current = onVoiceActiveChange;
 
+  // Live audio volume refs so toggling mute/volume NEVER resets or restarts the broadcast queue!
+  const effectiveVolRef = useRef(effectiveAudioVolume);
+  effectiveVolRef.current = effectiveAudioVolume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+
+  // Organized FIFO Broadcast Queue (NEVER interrupts mid-sentence, NEVER repeats a line!)
+  const incidentIdRef = useRef<number>(-1);
+  const queueRef = useRef<BroadcastTurn[]>([]);
+  const enqueuedKeysRef = useRef<Set<string>>(new Set());
+  const spokenTextsRef = useRef<Set<string>>(new Set());
+  const isPlayingRef = useRef(false);
+  const cancelActiveRef = useRef<(() => void) | null>(null);
+  const pauseTimerRef = useRef<number | null>(null);
+  const pumpRef = useRef<() => void>(() => {});
+  const mountedRef = useRef(true);
+
   const isWanted = crimeReport.type === 'procurado';
   const hasAliveInterview = Boolean(
     !isWanted &&
       crimeReport.victimAlive &&
-      crimeReport.phase === 'active' &&
       (crimeReport.victimInterviewLines?.length ?? 0) > 0
   );
   const hasFamilyInterview = Boolean(
@@ -547,7 +566,6 @@ export function MncNewsBroadcast({
   );
   const hasDelegadoInterview = Boolean(!isWanted && (crimeReport.delegadoInterviewLines?.length ?? 0) > 0);
   const hasSamuInterview = Boolean(!isWanted && (crimeReport.samuInterviewLines?.length ?? 0) > 0);
-  const [broadcastDone, setBroadcastDone] = useState(false);
   const hasImlInterview = Boolean(!isWanted && (crimeReport.imlInterviewLines?.length ?? 0) > 0);
   const hasRealWitnessInterview = Boolean(
     !isWanted && crimeReport.realWitnessName && (crimeReport.realWitnessLines?.length ?? 0) > 0
@@ -560,180 +578,366 @@ export function MncNewsBroadcast({
     hasImlInterview ||
     hasRealWitnessInterview;
 
-  // Build ordered broadcast dialogue turns: Anchor -> Interview(s) -> Anchor strong opinion!
-  const scriptTurns = useMemo<BroadcastTurn[]>(() => {
-    const turns: BroadcastTurn[] = [];
-    const anchorName = crimeReport.reporterName || 'Repórter MNC';
-    const pushAnchor = (text: string) => {
-      if (text) turns.push({ speaker: 'anchor', speakerName: anchorName, gender: 'm', text });
+  // Keep latest report ref for waiting status text
+  const latestReportRef = useRef(crimeReport);
+  latestReportRef.current = crimeReport;
+
+  // Core queue pump: plays strictly ONE complete turn at a time, with natural pause between speakers
+  const stopQueuePlayback = () => {
+    if (pauseTimerRef.current !== null) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
+    if (cancelActiveRef.current) {
+      cancelActiveRef.current();
+      cancelActiveRef.current = null;
+    }
+    isPlayingRef.current = false;
+    speakingRef.current = false;
+    mouthShapeRef.current = 'closed';
+    voiceActiveCbRef.current?.(false);
+  };
+
+  pumpRef.current = () => {
+    if (!mountedRef.current || isPlayingRef.current) return;
+    const next = queueRef.current.shift();
+    if (!next) {
+      // Broadcast finished cleanly — stop speaking, close mouth, stay quiet until real new update!
+      speakingRef.current = false;
+      mouthShapeRef.current = 'closed';
+      activeSpeakerRef.current = 'anchor';
+      setActiveSpeaker('anchor');
+      setActiveSpeakerName(latestReportRef.current.reporterName || 'Repórter MNC');
+      setCurrentSubtitle(`Aguardando atualização oficial • ${latestReportRef.current.streetName}`);
+      voiceActiveCbRef.current?.(false);
+      return;
+    }
+
+    isPlayingRef.current = true;
+    activeSpeakerRef.current = next.speaker;
+    activeSpeakerNameRef.current = next.speakerName;
+    activeSpeakerGenderRef.current = next.gender;
+    setActiveSpeaker(next.speaker);
+    setActiveSpeakerName(next.speakerName);
+    setActiveSpeakerGender(next.gender);
+    setCurrentSubtitle(next.text);
+
+    const finishTurn = () => {
+      cancelActiveRef.current = null;
+      speakingRef.current = false;
+      mouthShapeRef.current = 'closed';
+      voiceActiveCbRef.current?.(false);
+      if (!mountedRef.current) return;
+      pauseTimerRef.current = window.setTimeout(() => {
+        pauseTimerRef.current = null;
+        isPlayingRef.current = false;
+        pumpRef.current();
+      }, 850);
     };
 
+    const vol = mutedRef.current ? 0 : Math.max(0, Math.min(1, effectiveVolRef.current / 100));
+    if (vol <= 0.02) {
+      // Silent subtitle reading time scaled naturally by text length
+      const readMs = Math.max(3800, Math.min(9500, next.text.length * 55));
+      pauseTimerRef.current = window.setTimeout(() => {
+        pauseTimerRef.current = null;
+        finishTurn();
+      }, readMs);
+      return;
+    }
+
+    const voiceRole: VoiceRole =
+      next.speaker === 'delegado'
+        ? 'delegado'
+        : next.speaker === 'samu'
+          ? 'samu'
+          : next.speaker === 'iml'
+            ? 'iml'
+            : next.speaker === 'family'
+              ? 'family'
+              : next.speaker === 'victim'
+                ? 'victim'
+                : next.speaker === 'witness'
+                  ? 'pedestrian'
+                  : 'anchor';
+
+    cancelActiveRef.current = speakText(
+      next.text,
+      {
+        role: voiceRole,
+        gender: next.gender,
+        seedKey: `${latestReportRef.current.id}:${next.speakerName}`,
+        volume: vol,
+      },
+      {
+        onStart: () => {
+          if (!mountedRef.current) return;
+          speakingRef.current = true;
+          lastBoundaryTsRef.current = 0;
+          mouthShapeRef.current = 'open';
+          voiceActiveCbRef.current?.(true);
+        },
+        onWord: (charIndex, fullText) => {
+          if (!mountedRef.current) return;
+          speakingRef.current = true;
+          lastBoundaryTsRef.current = performance.now();
+          mouthShapeRef.current = shapeFromWord(fullText.slice(charIndex, charIndex + 12));
+        },
+        onEnd: finishTurn,
+      }
+    );
+  };
+
+  // Cleanup on unmount only
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopQueuePlayback();
+      stopAllSpeech();
+    };
+  }, []);
+
+  // Mute immediately silences current speaker without wiping or stalling the queue
+  useEffect(() => {
+    if (muted || effectiveAudioVolume <= 2) {
+      if (speakingRef.current && cancelActiveRef.current) {
+        cancelActiveRef.current();
+        cancelActiveRef.current = null;
+        speakingRef.current = false;
+        mouthShapeRef.current = 'closed';
+        voiceActiveCbRef.current?.(false);
+        if (pauseTimerRef.current !== null) window.clearTimeout(pauseTimerRef.current);
+        pauseTimerRef.current = window.setTimeout(() => {
+          pauseTimerRef.current = null;
+          isPlayingRef.current = false;
+          pumpRef.current();
+        }, 4200);
+      }
+    }
+  }, [muted, effectiveAudioVolume]);
+
+  // Enqueue helper with strict key + normalized-text deduplication
+  const enqueueTurn = (turn: BroadcastTurn, front = false) => {
+    const clean = turn.text.trim();
+    if (!clean) return;
+    if (enqueuedKeysRef.current.has(turn.key)) return;
+    const norm = normalizeTurnText(clean);
+    if (!norm || spokenTextsRef.current.has(norm)) return;
+    enqueuedKeysRef.current.add(turn.key);
+    spokenTextsRef.current.add(norm);
+    if (front) {
+      queueRef.current.unshift({ ...turn, text: clean });
+    } else {
+      queueRef.current.push({ ...turn, text: clean });
+    }
+  };
+
+  // Organized Journalism Ingestion — NEVER cuts off the speaker mid-sentence on phase changes!
+  useEffect(() => {
+    const anchorName = crimeReport.reporterName || 'Repórter MNC';
+    const isNewIncident = incidentIdRef.current !== crimeReport.id;
+
+    if (isNewIncident) {
+      incidentIdRef.current = crimeReport.id;
+      queueRef.current = [];
+      enqueuedKeysRef.current.clear();
+      spokenTextsRef.current.clear();
+      stopQueuePlayback();
+    }
+
+    // 1. Urgent PROCURADO broadcast
     if (isWanted) {
-      for (const line of crimeReport.reporterLines ?? []) pushAnchor(line);
-      if (turns.length === 0) {
-        pushAnchor(
-          `Atenção, plantão urgente! Foragido é procurado pela polícia na região de ${crimeReport.streetName}. ${
-            crimeReport.wantedClothes ? `Suspeito veste ${crimeReport.wantedClothes}.` : ''
-          }`
-        );
-      }
-      return turns;
+      const lines = crimeReport.reporterLines?.length
+        ? crimeReport.reporterLines
+        : [
+            `Atenção, plantão urgente! Foragido é procurado pela polícia na região de ${crimeReport.streetName}. ${
+              crimeReport.wantedClothes ? `Suspeito veste ${crimeReport.wantedClothes}.` : ''
+            }`,
+          ];
+      lines.forEach((txt, i) => {
+        enqueueTurn({ key: `wanted:${i}`, speaker: 'anchor', speakerName: anchorName, gender: 'm', text: txt });
+      });
+      pumpRef.current();
+      return;
     }
 
-    if (
-      crimeReport.phase === 'ambulance_arriving' ||
-      crimeReport.phase === 'ambulance_treating' ||
-      crimeReport.phase === 'ambulance_transporting'
-    ) {
+    // 2. Urgent breaking news: wounded victim executed with new shots (allowed once to interrupt!)
+    const isExecutionUpdate = /EXECUTAD/i.test(crimeReport.headline || '');
+    if (!isNewIncident && isExecutionUpdate && !enqueuedKeysRef.current.has('breaking:executed')) {
+      stopQueuePlayback();
       const lines = crimeReport.reporterLines?.length ? crimeReport.reporterLines : [crimeReport.reporterLine || crimeReport.headline];
-      for (const l of lines) pushAnchor(l);
-      if (hasSamuInterview && crimeReport.samuInterviewLines) {
-        for (const sl of crimeReport.samuInterviewLines) {
-          turns.push({
-            speaker: 'samu',
-            speakerName: crimeReport.samuDoctorName || 'Médico SAMU 192',
-            gender: crimeReport.samuGender ?? 'm',
-            text: sl,
+      lines.slice(0, 2).forEach((txt, i) => {
+        enqueueTurn({ key: i === 0 ? 'breaking:executed' : `breaking:executed:${i}`, speaker: 'anchor', speakerName: anchorName, gender: 'm', text: txt });
+      });
+      pumpRef.current();
+      return;
+    }
+
+    // 3. Extra victim escalated same incident to double/triple homicídio — queue behind current line
+    const vCount = crimeReport.victimCount ?? 1;
+    if (!isNewIncident && vCount >= 2 && !enqueuedKeysRef.current.has(`multi:${vCount}`)) {
+      enqueueTurn({
+        key: `multi:${vCount}`,
+        speaker: 'anchor',
+        speakerName: anchorName,
+        gender: 'm',
+        text: `Atualização grave na ${crimeReport.streetName}: já são ${vCount} vítimas confirmadas nesta mesma ocorrência.`,
+      });
+    }
+
+    // 4. Organized opening package (queued ONLY once at the start of the incident!)
+    if (isNewIncident) {
+      const rLines = crimeReport.reporterLines?.length
+        ? crimeReport.reporterLines
+        : [crimeReport.detail || crimeReport.headline];
+
+      // Abertura factual
+      if (rLines[0]) enqueueTurn({ key: 'open:0', speaker: 'anchor', speakerName: anchorName, gender: 'm', text: rLines[0] });
+      if (rLines[1]) enqueueTurn({ key: 'open:1', speaker: 'anchor', speakerName: anchorName, gender: 'm', text: rLines[1] });
+
+      // Entrevista real: vítima viva (assalto) OU familiar presente na cena
+      if (hasAliveInterview && crimeReport.victimInterviewLines) {
+        crimeReport.victimInterviewLines.forEach((vLine, i) => {
+          enqueueTurn({
+            key: `victim:${i}`,
+            speaker: 'victim',
+            speakerName: crimeReport.victimName,
+            gender: crimeReport.victimGender ?? 'm',
+            text: vLine,
           });
-        }
-      }
-      return turns;
-    }
-
-    if (crimeReport.phase === 'iml_arriving' || crimeReport.phase === 'iml_bagging' || crimeReport.phase === 'iml_leaving') {
-      const lines = crimeReport.reporterLines?.length ? crimeReport.reporterLines : [crimeReport.reporterLine || crimeReport.headline];
-      for (const l of lines) pushAnchor(l);
-      if (hasImlInterview && crimeReport.imlInterviewLines) {
-        for (const il of crimeReport.imlInterviewLines) {
-          turns.push({
-            speaker: 'iml',
-            speakerName: crimeReport.imlExpertName || 'Perito IML',
-            gender: crimeReport.imlGender ?? 'm',
-            text: il,
+        });
+      } else if (hasFamilyInterview && crimeReport.familyInterviewLines) {
+        crimeReport.familyInterviewLines.forEach((fLine, i) => {
+          enqueueTurn({
+            key: `family:${i}`,
+            speaker: 'family',
+            speakerName: crimeReport.familyRoleLabel || crimeReport.familyName || 'FAMILIAR',
+            gender: crimeReport.familyGender ?? 'f',
+            text: fLine,
           });
-        }
-      }
-      if (hasDelegadoInterview && crimeReport.delegadoInterviewLines?.[0]) {
-        turns.push({
-          speaker: 'delegado',
-          speakerName: crimeReport.delegadoName || 'Delegado',
-          gender: 'm',
-          text: crimeReport.delegadoInterviewLines[0],
         });
       }
-      return turns;
+
+      // Comentário / transição do âncora
+      if (rLines[2]) enqueueTurn({ key: 'open:2', speaker: 'anchor', speakerName: anchorName, gender: 'm', text: rLines[2] });
+
+      // Testemunha real presente
+      if (hasRealWitnessInterview && crimeReport.realWitnessLines && crimeReport.realWitnessName) {
+        crimeReport.realWitnessLines.forEach((wl, i) => {
+          enqueueTurn({
+            key: `witness:${i}`,
+            speaker: 'witness',
+            speakerName: `TESTEMUNHA • ${crimeReport.realWitnessName}`,
+            gender: crimeReport.realWitnessGender ?? 'm',
+            text: wl,
+          });
+        });
+      }
+
+      // Posição oficial da Polícia Civil (Delegado / Delegada) — SOMENTE UMA VEZ!
+      if (hasDelegadoInterview && crimeReport.delegadoInterviewLines) {
+        crimeReport.delegadoInterviewLines.forEach((dl, i) => {
+          enqueueTurn({
+            key: `delegado:${i}`,
+            speaker: 'delegado',
+            speakerName: crimeReport.delegadoName || 'Delegado',
+            gender: crimeReport.delegadoGender ?? 'm',
+            text: dl,
+          });
+        });
+      }
+
+      // Histórico real da cidade (fatos confirmados vs desconhecidos)
+      const histStats = worldSim.getStreetCrimeStats(crimeReport.streetName);
+      const histLine = generateHistoricalContextLine(
+        histStats,
+        vCount,
+        Boolean(crimeReport.wantedClothes || crimeReport.realWitnessName)
+      );
+      enqueueTurn({ key: 'history:closing', speaker: 'anchor', speakerName: anchorName, gender: 'm', text: histLine });
     }
 
-    const rLines = crimeReport.reporterLines?.length
-      ? crimeReport.reporterLines
-      : [crimeReport.detail || crimeReport.headline];
-
-    pushAnchor(rLines[0]);
-    if (rLines[1]) pushAnchor(rLines[1]);
-
-    if (hasAliveInterview && crimeReport.victimInterviewLines) {
-      for (const vLine of crimeReport.victimInterviewLines) {
-        turns.push({
-          speaker: 'victim',
-          speakerName: crimeReport.victimName,
-          gender: crimeReport.victimGender ?? 'm',
-          text: vLine,
-        });
-      }
-    } else if (hasFamilyInterview && crimeReport.familyInterviewLines) {
-      for (const fLine of crimeReport.familyInterviewLines) {
-        turns.push({
-          speaker: 'family',
-          speakerName: crimeReport.familyRoleLabel || crimeReport.familyName || 'FAMILIAR',
-          gender: crimeReport.familyGender ?? 'f',
-          text: fLine,
-        });
-      }
-    }
-
-    if (rLines[2]) pushAnchor(rLines[2]);
-
-    if (hasRealWitnessInterview && crimeReport.realWitnessLines && crimeReport.realWitnessName) {
-      for (const wl of crimeReport.realWitnessLines) {
-        turns.push({
+    // 5. Real witness attached later during active scene -> queue cleanly behind current speaker
+    if (!isNewIncident && hasRealWitnessInterview && crimeReport.realWitnessLines && crimeReport.realWitnessName) {
+      crimeReport.realWitnessLines.forEach((wl, i) => {
+        enqueueTurn({
+          key: `witness:${i}`,
           speaker: 'witness',
           speakerName: `TESTEMUNHA • ${crimeReport.realWitnessName}`,
           gender: crimeReport.realWitnessGender ?? 'm',
           text: wl,
         });
+      });
+    }
+
+    // 6. Phase-specific updates (strictly queued ONCE per phase, NEVER cutting off mid-sentence, ZERO fallthrough!)
+    const phase = crimeReport.phase;
+    const phaseKey = `phase:${phase}`;
+    if (
+      phase === 'ambulance_arriving' ||
+      phase === 'ambulance_treating' ||
+      phase === 'ambulance_transporting' ||
+      phase === 'pronounced_dead' ||
+      phase === 'iml_arriving' ||
+      phase === 'iml_bagging' ||
+      phase === 'iml_leaving' ||
+      phase === 'cleanup_arriving' ||
+      phase === 'cleanup_washing'
+    ) {
+      if (!enqueuedKeysRef.current.has(phaseKey)) {
+        enqueuedKeysRef.current.add(phaseKey);
+        const leadLine = crimeReport.reporterLines?.[0] || crimeReport.reporterLine;
+        if (leadLine) {
+          enqueueTurn({
+            key: `${phaseKey}:lead`,
+            speaker: 'anchor',
+            speakerName: anchorName,
+            gender: 'm',
+            text: leadLine,
+          });
+        }
+
+        // SAMU physician speaks ONCE when treating/transporting/pronouncing death
+        if (
+          (phase === 'ambulance_treating' || phase === 'ambulance_transporting' || phase === 'pronounced_dead') &&
+          hasSamuInterview &&
+          crimeReport.samuInterviewLines
+        ) {
+          crimeReport.samuInterviewLines.forEach((sl, i) => {
+            enqueueTurn({
+              key: `samu:${i}`,
+              speaker: 'samu',
+              speakerName: crimeReport.samuDoctorName || 'Médico SAMU 192',
+              gender: crimeReport.samuGender ?? 'm',
+              text: sl,
+            });
+          });
+        }
+
+        // IML forensic expert speaks ONCE during bagging/arrival
+        if ((phase === 'iml_arriving' || phase === 'iml_bagging') && hasImlInterview && crimeReport.imlInterviewLines) {
+          crimeReport.imlInterviewLines.forEach((il, i) => {
+            enqueueTurn({
+              key: `iml:${i}`,
+              speaker: 'iml',
+              speakerName: crimeReport.imlExpertName || 'Perito IML',
+              gender: crimeReport.imlGender ?? 'm',
+              text: il,
+            });
+          });
+        }
       }
     }
 
-    if (hasDelegadoInterview && crimeReport.delegadoInterviewLines) {
-      for (const dl of crimeReport.delegadoInterviewLines) {
-        turns.push({
-          speaker: 'delegado',
-          speakerName: crimeReport.delegadoName || 'Delegado',
-          gender: 'm',
-          text: dl,
-        });
-      }
-    }
-
-    if (rLines[3]) pushAnchor(rLines[3]);
-
-    // Real City History context (confirmed facts vs unknown suspect, never invented!)
-    const histStats = worldSim.getStreetCrimeStats(crimeReport.streetName);
-    const histLine = generateHistoricalContextLine(
-      histStats,
-      crimeReport.victimCount ?? 1,
-      Boolean(crimeReport.wantedClothes || crimeReport.realWitnessName)
-    );
-    pushAnchor(histLine);
-    return turns;
+    pumpRef.current();
   }, [
     crimeReport.id,
     crimeReport.phase,
-    crimeReport.type,
-    crimeReport.streetName,
-    crimeReport.headline,
-    crimeReport.detail,
-    crimeReport.reporterLine,
-    crimeReport.reporterName,
-    crimeReport.wantedClothes,
-    crimeReport.reporterLines,
-    crimeReport.victimInterviewLines,
-    crimeReport.familyInterviewLines,
-    crimeReport.delegadoInterviewLines,
-    crimeReport.samuInterviewLines,
-    crimeReport.imlInterviewLines,
+    crimeReport.victimCount,
     crimeReport.realWitnessName,
-    crimeReport.realWitnessGender,
-    crimeReport.realWitnessLines,
-    crimeReport.delegadoName,
-    crimeReport.samuDoctorName,
-    crimeReport.samuGender,
-    crimeReport.imlExpertName,
-    crimeReport.imlGender,
-    crimeReport.familyRoleLabel,
-    crimeReport.familyName,
-    crimeReport.familyGender,
-    crimeReport.victimName,
-    crimeReport.victimGender,
-    hasAliveInterview,
-    hasFamilyInterview,
-    hasDelegadoInterview,
-    hasSamuInterview,
-    hasImlInterview,
-    isWanted,
+    crimeReport.headline,
   ]);
-
-  // Reset turn sequence when a new crime report or phase starts
-  useEffect(() => {
-    setTurnIdx(0);
-    setExtraTurnText(null);
-    setBroadcastDone(false);
-    const first = scriptTurns[0];
-    setActiveSpeaker(first?.speaker ?? 'anchor');
-    setActiveSpeakerName(first?.speakerName ?? (crimeReport.reporterName || 'MNC'));
-    setActiveSpeakerGender(first?.gender ?? 'm');
-    setCurrentSubtitle(first?.text ?? crimeReport.headline);
-  }, [crimeReport.id, crimeReport.phase, scriptTurns, crimeReport.headline, crimeReport.reporterName]);
 
   // Render the player's actual skin portrait on the parchment PROCURADO poster!
   useEffect(() => {
@@ -752,120 +956,6 @@ export function MncNewsBroadcast({
     }
     drawPlayerMugshot(ctx, canvas.width, canvas.height, playerSkin, null);
   }, [isWanted, playerSkin, crimeReport.id]);
-
-  // Real Portuguese DISTINCT Voice Synthesis strictly lip-synced — stops cleanly after closing line!
-  useEffect(() => {
-    if (broadcastDone) {
-      speakingRef.current = false;
-      mouthShapeRef.current = 'closed';
-      voiceActiveCbRef.current?.(false);
-      return;
-    }
-    const turn: BroadcastTurn | null = extraTurnText
-      ? { speaker: 'anchor', speakerName: crimeReport.reporterName || 'Repórter MNC', gender: 'm', text: extraTurnText }
-      : scriptTurns[turnIdx] ?? null;
-    if (!turn) return;
-
-    activeSpeakerRef.current = turn.speaker;
-    activeSpeakerNameRef.current = turn.speakerName;
-    activeSpeakerGenderRef.current = turn.gender;
-    setActiveSpeaker(turn.speaker);
-    setActiveSpeakerName(turn.speakerName);
-    setCurrentSubtitle(turn.text);
-
-    const vol = muted ? 0 : Math.max(0, Math.min(1, effectiveAudioVolume / 100));
-    let cancelled = false;
-    let nextTimer: number | null = null;
-
-    const advance = () => {
-      if (cancelled) return;
-      speakingRef.current = false;
-      mouthShapeRef.current = 'closed';
-      voiceActiveCbRef.current?.(false);
-      nextTimer = window.setTimeout(() => {
-        if (cancelled) return;
-        if (turnIdx + 1 < scriptTurns.length) {
-          setTurnIdx(turnIdx + 1);
-        } else {
-          // FINISHED cleanly — DO NOT repeat or loop indefinitely!
-          setBroadcastDone(true);
-        }
-      }, 650);
-    };
-
-    if (vol <= 0.02) {
-      speakingRef.current = false;
-      mouthShapeRef.current = 'closed';
-      voiceActiveCbRef.current?.(false);
-      stopAllSpeech();
-      nextTimer = window.setTimeout(advance, 6500);
-      return () => {
-        cancelled = true;
-        if (nextTimer) window.clearTimeout(nextTimer);
-      };
-    }
-
-    const voiceRole: VoiceRole =
-      turn.speaker === 'delegado'
-        ? 'delegado'
-        : turn.speaker === 'samu'
-          ? 'samu'
-          : turn.speaker === 'iml'
-            ? 'iml'
-            : turn.speaker === 'family'
-              ? 'family'
-              : turn.speaker === 'victim'
-                ? 'victim'
-                : turn.speaker === 'witness'
-                  ? 'pedestrian'
-                  : 'anchor';
-
-    const cancelSpeech = speakText(
-      turn.text,
-      {
-        role: voiceRole,
-        gender: turn.gender,
-        seedKey: `${crimeReport.id}:${turn.speakerName}`,
-        volume: vol,
-      },
-      {
-        onStart: () => {
-          if (cancelled) return;
-          speakingRef.current = true;
-          lastBoundaryTsRef.current = 0;
-          mouthShapeRef.current = 'open';
-          voiceActiveCbRef.current?.(true);
-        },
-        onWord: (charIndex, fullText) => {
-          if (cancelled) return;
-          speakingRef.current = true;
-          lastBoundaryTsRef.current = performance.now();
-          mouthShapeRef.current = shapeFromWord(fullText.slice(charIndex, charIndex + 12));
-        },
-        onEnd: advance,
-      }
-    );
-
-    return () => {
-      cancelled = true;
-      speakingRef.current = false;
-      mouthShapeRef.current = 'closed';
-      voiceActiveCbRef.current?.(false);
-      if (nextTimer) window.clearTimeout(nextTimer);
-      cancelSpeech();
-    };
-  }, [
-    turnIdx,
-    extraTurnText,
-    scriptTurns,
-    effectiveAudioVolume,
-    muted,
-    crimeReport.id,
-    crimeReport.streetName,
-    crimeReport.victimName,
-    crimeReport.victimCount,
-    crimeReport.reporterName,
-  ]);
 
   // Smooth 60fps animation loop for journalist anchor AND interviewed speakers!
   useEffect(() => {
@@ -955,32 +1045,44 @@ export function MncNewsBroadcast({
     activeSpeaker === 'family' && hasFamilyInterview
       ? `${(crimeReport.familyRoleLabel || 'FAMILIAR').toUpperCase()} DESABAFA AO VIVO`
       : activeSpeaker === 'delegado'
-        ? 'DELEGADO FALA AO VIVO SOBRE O CRIME'
+        ? activeSpeakerGender === 'f'
+          ? 'DELEGADA FALA AO VIVO SOBRE O CASO'
+          : 'DELEGADO FALA AO VIVO SOBRE O CASO'
         : activeSpeaker === 'samu'
-          ? 'MÉDICO DO SAMU 192 ATUALIZA O ESTADO'
+          ? activeSpeakerGender === 'f'
+            ? 'MÉDICA DO SAMU 192 ATUALIZA O ESTADO'
+            : 'MÉDICO DO SAMU 192 ATUALIZA O ESTADO'
           : activeSpeaker === 'iml'
-            ? 'PERITO DO IML EXPLICA A REMOÇÃO'
-            : activeSpeaker === 'victim' && hasAliveInterview
-              ? 'VÍTIMA RELATA O OCORRIDO AO VIVO'
-              : crimeReport.phase === 'ambulance_arriving'
-                ? 'AMBULÂNCIA DO SAMU A CAMINHO'
-                : crimeReport.phase === 'ambulance_treating'
-                  ? 'SAMU SOCORRE VÍTIMA NO LOCAL'
-                  : crimeReport.phase === 'ambulance_transporting'
-                    ? 'LEVADA ÀS PRESSAS AO HOSPITAL'
-                    : crimeReport.phase === 'pronounced_dead'
-                      ? 'ÓBITO CONSTATADO NO LOCAL'
-                      : crimeReport.phase === 'iml_arriving'
-                        ? 'IML E PERÍCIA CHEGAM AO LOCAL'
-                        : crimeReport.phase === 'iml_bagging'
-                          ? 'IML RECOLHE O CORPO NA MACA'
-                          : crimeReport.phase === 'iml_leaving'
-                            ? 'IML DEIXA O LOCAL'
-                            : count >= 2
-                              ? crimeReport.headline
-                              : crimeReport.victimWounded
-                                ? 'TENTATIVA DE HOMICÍDIO • VÍTIMA RESPIRA'
-                                : titleMap[crimeReport.type] ?? 'PLANTÃO MNC NOTÍCIAS';
+            ? activeSpeakerGender === 'f'
+              ? 'PERITA DO IML EXPLICA A REMOÇÃO'
+              : 'PERITO DO IML EXPLICA A REMOÇÃO'
+            : activeSpeaker === 'witness'
+              ? 'TESTEMUNHA RELATA O QUE VIU'
+              : activeSpeaker === 'victim' && hasAliveInterview
+                ? 'VÍTIMA RELATA O OCORRIDO AO VIVO'
+                : crimeReport.phase === 'ambulance_arriving'
+                  ? 'AMBULÂNCIA DO SAMU A CAMINHO'
+                  : crimeReport.phase === 'ambulance_treating'
+                    ? 'SAMU SOCORRE VÍTIMA NO LOCAL'
+                    : crimeReport.phase === 'ambulance_transporting'
+                      ? 'LEVADA ÀS PRESSAS AO HOSPITAL'
+                      : crimeReport.phase === 'pronounced_dead'
+                        ? 'ÓBITO CONSTATADO NO LOCAL'
+                        : crimeReport.phase === 'iml_arriving'
+                          ? 'IML E PERÍCIA CHEGAM AO LOCAL'
+                          : crimeReport.phase === 'iml_bagging'
+                            ? 'IML RECOLHE O CORPO NA MACA'
+                            : crimeReport.phase === 'iml_leaving'
+                              ? 'IML DEIXA O LOCAL'
+                              : crimeReport.phase === 'cleanup_arriving'
+                                ? 'LIMPEZA URBANA CHEGA AO LOCAL'
+                                : crimeReport.phase === 'cleanup_washing'
+                                  ? 'EQUIPE HIGIENIZA O ASFALTO'
+                                  : count >= 2
+                                    ? crimeReport.headline
+                                    : crimeReport.victimWounded
+                                      ? 'TENTATIVA DE HOMICÍDIO • VÍTIMA RESPIRA'
+                                      : titleMap[crimeReport.type] ?? 'PLANTÃO MNC NOTÍCIAS';
 
   const crimesList = crimeReport.crimesList?.length
     ? crimeReport.crimesList

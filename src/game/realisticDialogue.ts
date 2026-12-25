@@ -32,6 +32,7 @@ export interface GeneratedNewsDialogue {
   victimBackground: 'trabalhador' | 'envolvido' | 'ambiguo';
   victimInterviewLines?: string[];
   delegadoName: string;
+  delegadoGender: 'm' | 'f';
   delegadoInterviewLines: string[];
   samuDoctorName: string;
   samuGender: 'm' | 'f';
@@ -509,13 +510,13 @@ const FAMILY_ROLES: Array<{ label: FamilyRelationLabel; names: string[]; gender:
   { label: 'Vizinho de anos', names: ['Seu Sérgio', 'Seu Moacir', 'Seu Walter', 'Seu Jaime'], gender: 'm' },
 ];
 
-const DELEGADO_NAMES = [
-  'Dr. Ricardo Mendes',
-  'Dr. Marcelo Nogueira',
-  'Dr. Cláudio Ferreira',
-  'Dr. Eduardo Paiva',
-  'Dr. Henrique Batista',
-  'Dr. Sandro Almeida',
+const DELEGADO_PROFILES: Array<{ name: string; gender: 'm' | 'f'; unit: string }> = [
+  { name: 'Dr. Ricardo Mendes', gender: 'm', unit: 'Divisão de Homicídios da Polícia Civil' },
+  { name: 'Dra. Fernanda Alencar', gender: 'f', unit: '14ª Delegacia de Polícia Civil' },
+  { name: 'Dr. Marcelo Nogueira', gender: 'm', unit: 'Plantão Central da Polícia Civil' },
+  { name: 'Dra. Patrícia Azevedo', gender: 'f', unit: 'Delegacia de Investigação Geral' },
+  { name: 'Dr. Cláudio Ferreira', gender: 'm', unit: 'DHPP de Nova Serra' },
+  { name: 'Dra. Renata Oliveira', gender: 'f', unit: '14ª Delegacia de Polícia Civil' },
 ];
 
 const SAMU_NAMES: Array<{ name: string; gender: 'm' | 'f' }> = [
@@ -693,7 +694,10 @@ export function generateNewsScript(opts: {
   const fam = pick(FAMILY_ROLES, 'fam_role');
   const famName = pick(fam.names, 'fam_name');
   const job = pick(VICTIM_JOBS, 'vic_job');
-  const delegadoName = pick(DELEGADO_NAMES, 'del_name');
+  const delegadoPick = pick(DELEGADO_PROFILES, 'del_name');
+  const delegadoName = delegadoPick.name;
+  const delegadoGender = delegadoPick.gender;
+  const delegadoUnit = delegadoPick.unit;
   const samuPick = pick(SAMU_NAMES, 'samu_name');
   const imlPick = pick(IML_NAMES, 'iml_name');
 
@@ -742,24 +746,30 @@ export function generateNewsScript(opts: {
     }
   }
 
-  // Delegado interview lines (police chief speaking about investigation & catching the culprit)
+  // Grounded, realistic Brazilian Polícia Civil press statement (strictly confirmed facts vs unknown)
   const delegadoInterviewLines: string[] = [
     pickFresh(() =>
       isMulti
-        ? `A situação aqui na ${streetName} é extremamente grave. Estamos tratando como ${
-            victimCount === 2 ? 'duplo homicídio' : `${victimCount} vítimas de execução`
-          } e acionamos todas as equipes de investigação da região.`
-        : witnessed && wantedClothes
-          ? `Já colhemos relatos de testemunhas aqui na ${streetName}. As características da roupa — ${wantedClothes} — já foram repassadas para todas as viaturas em cerco.`
-          : `Nossa equipe da Delegacia do 7º BPM já assumiu o caso na ${streetName}. Vamos puxar imagens de câmeras de segurança e ouvir moradores sob sigilo.`
+        ? `Boa noite. A ${delegadoUnit} já instaurou inquérito sobre essa ocorrência grave na ${streetName}. Temos ${victimCount} vítimas confirmadas até o momento, e o local foi totalmente isolado para o trabalho da Polícia Científica.`
+        : type === 'assalto'
+          ? witnessed && wantedClothes
+            ? `Aqui na ${delegadoUnit}, registramos o boletim de ocorrência e já ouvimos a vítima. A descrição da vestimenta, ${wantedClothes}, foi repassada às equipes em patrulhamento, mas a identidade do suspeito ainda não foi confirmada.`
+            : `Já abrimos investigação sobre o roubo ocorrido na ${streetName}. A vítima está segura e vamos requisitar imagens de câmeras da região para identificar o autor.`
+          : victimWounded
+            ? witnessed && wantedClothes
+              ? `O caso na ${streetName} está sendo apurado pela ${delegadoUnit} como tentativa de homicídio. Temos relato preliminar de um suspeito com ${wantedClothes}, mas ainda não confirmamos identidade nem motivação.`
+              : `A ${delegadoUnit} já está no local da tentativa de homicídio na ${streetName}. A prioridade agora é o atendimento médico da vítima; em paralelo, solicitamos câmeras próximas e ouviremos testemunhas.`
+            : witnessed && wantedClothes
+              ? `A ${delegadoUnit} assumiu o inquérito deste caso na ${streetName}. Uma testemunha relatou ter visto um indivíduo com ${wantedClothes}, informação que já está sob checagem. Por enquanto, não vamos adiantar autoria.`
+              : `Neste primeiro momento, trabalhamos com os fatos confirmados aqui na ${streetName}. Ainda não temos identificação confirmada do autor dos disparos e nenhuma linha de investigação está descartada antes do laudo pericial.`
     ),
     pickFresh(() =>
       pick(
         [
-          'Não vamos descansar enquanto esse criminoso não estiver algemado respondendo à Justiça.',
-          'Verificamos também a hipótese de acerto de contas entre facções, mas nenhuma linha está descartada.',
-          'Quem tiver qualquer vídeo ou foto do momento dos disparos pode mandar de forma anônima pro 190.',
-          'Esse tipo de barbaridade não vai ficar sem resposta. O cerco está sendo fechado nos acessos do bairro.',
+          'A perícia técnica já está recolhendo vestígios e cápsulas para o laudo balístico. Também vamos solicitar imagens de câmeras comerciais e residenciais do entorno.',
+          'Qualquer pessoa que tenha presenciado a movimentação pode colaborar de forma anônima pelo telefone 190 ou diretamente na delegacia. O sigilo é garantido por lei.',
+          'Por respeito à família e para não atrapalhar as diligências em andamento, outras informações sobre suspeitos só serão divulgadas após confirmação técnica.',
+          'Vamos ouvir familiares e moradores próximos para entender a rotina da vítima antes do crime. Só depois dos laudos poderemos confirmar se há ligação com conflitos anteriores.',
         ],
         'del_l2'
       )
@@ -920,6 +930,7 @@ export function generateNewsScript(opts: {
     victimBackground,
     victimInterviewLines,
     delegadoName,
+    delegadoGender,
     delegadoInterviewLines,
     samuDoctorName: samuPick.name,
     samuGender: samuPick.gender,
@@ -942,7 +953,7 @@ export function generateExtraBroadcastCommentary(streetName: string, victimName:
       return pick([
         `Moradores da ${streetName} que preferiram não mostrar o rosto disseram à produção que ouviram os disparos e se esconderam debaixo da cama.`,
         `A movimentação de curiosos continua grande atrás da fita amarela enquanto a equipe policial tenta preservar cada detalhe da cena.`,
-        `Nossa redação entrou em contato com o Hospital Municipal e com a Delegacia do 7º BPM cobrando respostas rápidas pra esse crime.`,
+        `Nossa redação entrou em contato com o Hospital Municipal e com a 14ª Delegacia de Polícia Civil cobrando atualização oficial sobre o caso.`,
         victimCount >= 2
           ? `O clima é de pânico total após ${victimCount} mortes seguidas na mesma região. Vários comércios fecharam as portas mais cedo.`
           : `O caso envolvendo ${victimName} já está repercutindo nas redes sociais de todo o bairro com pedidos de justiça e mais ronda.`,
