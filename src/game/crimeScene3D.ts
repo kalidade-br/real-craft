@@ -35,6 +35,7 @@ export type CrimeScenePhase =
   | 'iml_leaving'
   | 'cleanup_arriving'
   | 'cleanup_washing'
+  | 'scene_clearing'
   | 'broadcast';
 
 export interface CrimeSceneReport {
@@ -48,6 +49,8 @@ export interface CrimeSceneReport {
   victimCount?: number;
   victimAlive?: boolean;
   victimWounded?: boolean;
+  victimIsPolice?: boolean;
+  policeRankLabel?: string;
   victimGender?: 'm' | 'f';
   victimInterviewLines?: string[];
   hasFamilyOnScene?: boolean;
@@ -124,6 +127,7 @@ interface TechRef {
   armR: TransformNode;
   legL: TransformNode;
   legR: TransformNode;
+  head?: TransformNode;
   x: number;
   z: number;
   yaw: number;
@@ -327,6 +331,28 @@ export class CrimeScene3D {
   private cleanupFoamDisc: Mesh | null = null;
   private cleanupFoamMat: StandardMaterial | null = null;
   private cleanupTimer = 0;
+
+  // Gradual actor arrival & departure (NO instant popping in, NO stuck crying/washing NPCs!)
+  private pendingDelTimer = 0;
+  private pendingDelMeta: { x: number; z: number; roleLabel: string } | null = null;
+  private delTech: TechRef | null = null;
+  private delArrived = false;
+  private pendingFamTimer = 0;
+  private pendingFamMeta: { x: number; z: number; gender: 'm' | 'f'; roleLabel: string } | null = null;
+  private famTech: TechRef | null = null;
+  private famArrived = false;
+  private clearingTimer = 0;
+  private clearingWorkersLoaded = false;
+
+  // Fallen police officer military honor guard & memorial shrine
+  private pendingHonorTimer = 0;
+  private pendingHonorMeta: { x: number; z: number; rankLabel: string } | null = null;
+  private honorGuardA: TechRef | null = null;
+  private honorGuardB: TechRef | null = null;
+  private honorArrived = false;
+  private honorShrineNode: TransformNode | null = null;
+  private honorCandleMats: StandardMaterial[] = [];
+  private honorFlagMesh: Mesh | null = null;
 
   private animTime = 0;
   private nextSpawnTimer = 28;
@@ -1092,6 +1118,113 @@ export class CrimeScene3D {
     return bag;
   }
 
+  private buildPoliceHonorShrine(parent: TransformNode, x: number, z: number): TransformNode {
+    const shrine = new TransformNode('pm-honor-shrine', this.scene);
+    shrine.position.set(x, ROAD_Y, z);
+    shrine.parent = parent;
+
+    const woodMat = this.mkMat('hs-wood', '#4a321f', 0.1);
+    const leafMat = this.mkMat('hs-leaf', '#14532d', 0.15);
+    const whiteFlMat = this.mkMat('hs-flw', '#f8fafc', 0.12);
+    const blueFlMat = this.mkMat('hs-flb', '#2563eb', 0.18, '#1d4ed8');
+    const sashMat = this.mkMat('hs-sash', '#09090b', 0.15);
+    const goldMat = this.mkMat('hs-gold', '#facc15', 0.4, '#b45309');
+    const poleMat = this.mkMat('hs-pole', '#94a3b8', 0.55);
+    const waxMat = this.mkMat('hs-wax', '#f1f5f9', 0.15);
+
+    // 1. Coroa de flores (wooden tripod easel + Minecraft blocky green wreath + white/blue flowers + black LUTO sash)
+    const easel = new TransformNode('hs-easel', this.scene);
+    easel.rotation.y = -0.35;
+    easel.parent = shrine;
+    for (const ex of [-0.36, 0.36]) {
+      const leg = MeshBuilder.CreateBox(`hs-leg-${ex}`, { width: 0.06, height: 1.5, depth: 0.06 }, this.scene);
+      leg.position.set(ex, 0.72, 0);
+      leg.rotation.z = ex < 0 ? -0.14 : 0.14;
+      leg.material = woodMat;
+      leg.parent = easel;
+    }
+    const backLeg = MeshBuilder.CreateBox('hs-leg-bk', { width: 0.06, height: 1.48, depth: 0.06 }, this.scene);
+    backLeg.position.set(0, 0.68, -0.34);
+    backLeg.rotation.x = 0.44;
+    backLeg.material = woodMat;
+    backLeg.parent = easel;
+
+    const ringOffsets = [
+      [0, 0.44], [0.3, 0.3], [0.42, 0], [0.3, -0.3],
+      [0, -0.44], [-0.3, -0.3], [-0.42, 0], [-0.3, 0.3],
+    ];
+    ringOffsets.forEach(([ox, oy], idx) => {
+      const block = MeshBuilder.CreateBox(`hs-wr-${idx}`, { width: 0.24, height: 0.24, depth: 0.14 }, this.scene);
+      block.position.set(ox, 1.05 + oy, 0.09);
+      block.material = leafMat;
+      block.parent = easel;
+      const fl = MeshBuilder.CreateBox(`hs-fl-${idx}`, { width: 0.12, height: 0.12, depth: 0.08 }, this.scene);
+      fl.position.set(ox, 1.05 + oy, 0.17);
+      fl.material = idx % 2 === 0 ? whiteFlMat : blueFlMat;
+      fl.parent = easel;
+    });
+    const sash = MeshBuilder.CreateBox('hs-sash', { width: 0.16, height: 0.92, depth: 0.04 }, this.scene);
+    sash.position.set(0, 1.05, 0.2);
+    sash.rotation.z = 0.55;
+    sash.material = sashMat;
+    sash.parent = easel;
+    const emblem = MeshBuilder.CreateBox('hs-emb', { width: 0.14, height: 0.14, depth: 0.05 }, this.scene);
+    emblem.position.set(0, 1.05, 0.22);
+    emblem.material = goldMat;
+    emblem.parent = easel;
+
+    // 2. 4 glowing vigil candles (velas) at the base of the wreath
+    this.honorCandleMats = [];
+    const candleOffsets = [
+      [-0.56, 0.38], [-0.26, 0.48], [0.24, 0.46], [0.54, 0.36],
+    ];
+    candleOffsets.forEach(([cx, cz], idx) => {
+      const wax = MeshBuilder.CreateBox(`hs-wax-${idx}`, { width: 0.1, height: 0.24 + (idx % 2) * 0.06, depth: 0.1 }, this.scene);
+      wax.position.set(cx, 0.12 + (idx % 2) * 0.03, cz);
+      wax.material = waxMat;
+      wax.parent = shrine;
+      const flameMat = this.mkMat(`hs-flame-${idx}`, '#fde047', 0.1, '#f97316');
+      this.honorCandleMats.push(flameMat);
+      const flame = MeshBuilder.CreateBox(`hs-flm-${idx}`, { width: 0.06, height: 0.1, depth: 0.06 }, this.scene);
+      flame.position.set(cx, 0.28 + (idx % 2) * 0.06, cz);
+      flame.material = flameMat;
+      flame.parent = shrine;
+    });
+
+    // 3. Flagpole with Brazilian/PM tribute flag at HALF-MAST (meio-mastro)
+    const pole = MeshBuilder.CreateBox('hs-pole', { width: 0.07, height: 3.1, depth: 0.07 }, this.scene);
+    pole.position.set(-0.95, 1.55, -0.2);
+    pole.material = poleMat;
+    pole.parent = shrine;
+    const finial = MeshBuilder.CreateBox('hs-fin', { width: 0.14, height: 0.14, depth: 0.14 }, this.scene);
+    finial.position.set(-0.95, 3.14, -0.2);
+    finial.material = goldMat;
+    finial.parent = shrine;
+    const base = MeshBuilder.CreateBox('hs-fbase', { width: 0.38, height: 0.1, depth: 0.38 }, this.scene);
+    base.position.set(-0.95, 0.05, -0.2);
+    base.material = sashMat;
+    base.parent = shrine;
+
+    const flag = MeshBuilder.CreateBox('hs-flag', { width: 0.92, height: 0.56, depth: 0.04 }, this.scene);
+    flag.position.set(-0.46, 2.05, -0.2);
+    flag.material = this.mkMat('hs-flag-m', '#15803d', 0.15, '#052e16');
+    flag.parent = shrine;
+    const flagDiamond = MeshBuilder.CreateBox('hs-flag-d', { width: 0.38, height: 0.38, depth: 0.05 }, this.scene);
+    flagDiamond.rotation.z = Math.PI / 4;
+    flagDiamond.material = goldMat;
+    flagDiamond.parent = flag;
+    const flagCircle = MeshBuilder.CreateBox('hs-flag-c', { width: 0.2, height: 0.2, depth: 0.06 }, this.scene);
+    flagCircle.material = blueFlMat;
+    flagCircle.parent = flag;
+    const mournRibbon = MeshBuilder.CreateBox('hs-mrib', { width: 0.08, height: 0.42, depth: 0.05 }, this.scene);
+    mournRibbon.position.set(-0.42, -0.45, 0);
+    mournRibbon.material = sashMat;
+    mournRibbon.parent = flag;
+    this.honorFlagMesh = flag;
+
+    return shrine;
+  }
+
   private buildStretcher(parent: TransformNode, x: number, z: number, kind: 'samu' | 'iml'): TransformNode {
     const st = new TransformNode(`stretcher-${kind}`, this.scene);
     st.position.set(x, ROAD_Y, z);
@@ -1572,17 +1705,31 @@ export class CrimeScene3D {
     const anyStillWounded = this.victimWounded || this.extraVictims.some((v) => v.wounded);
     const vName = victimName || this.report.victimName;
     const count = this.report.victimCount ?? (1 + this.extraVictims.length);
-    const lines = generatePhaseReporterLines('finished_off', this.currentSpot.streetName, vName, count);
+    const isPol = Boolean(this.report.victimIsPolice);
+    const lines = generatePhaseReporterLines('finished_off', this.currentSpot.streetName, vName, count, isPol);
     this.report = {
       ...this.report,
       victimWounded: anyStillWounded,
       victimAlive: false,
-      headline: count >= 2 ? `VÍTIMAS EXECUTADAS • ${count} MORTES` : 'VÍTIMA EXECUTADA COM NOVOS DISPAROS',
+      headline: isPol
+        ? 'LUTO • POLICIAL MILITAR EXECUTADO EM SERVIÇO'
+        : count >= 2
+          ? `VÍTIMAS EXECUTADAS • ${count} MORTES`
+          : 'VÍTIMA EXECUTADA COM NOVOS DISPAROS',
       reporterLines: lines,
       reporterLine: lines[0],
     };
     this.reporterLineIdx = 0;
     this.reporterLineTimer = 5.5;
+    if (isPol && !anyStillWounded && !this.pendingHonorMeta && !this.honorGuardA) {
+      this.pendingHonorTimer = 4.5;
+      this.pendingHonorMeta = {
+        x: this.currentSpot.x,
+        z: this.currentSpot.z,
+        rankLabel: this.report.policeRankLabel || 'PM • 7º BPM',
+      };
+      this.honorArrived = false;
+    }
     if (this.report.phase === 'ambulance_treating' && !anyStillWounded) {
       this.report = { ...this.report, phase: 'pronounced_dead' };
       this.ambPhaseTimer = 0;
@@ -1599,10 +1746,11 @@ export class CrimeScene3D {
     witnessed: boolean;
     clothesDesc?: string;
     victimWounded?: boolean;
+    victimIsPolice?: boolean;
     incidentId?: string;
     realWitnesses?: RealWitnessRecord[];
   }): void {
-    const { type, x, z, streetName, witnessed, clothesDesc, victimWounded } = opts;
+    const { type, x, z, streetName, witnessed, clothesDesc, victimWounded, victimIsPolice = false } = opts;
     const hasBody = type === 'homicidio' || type === 'tiroteio';
     if (opts.incidentId) this.activeIncidentId = opts.incidentId;
 
@@ -1640,7 +1788,7 @@ export class CrimeScene3D {
       vic.parent = grp;
 
       const vTorso = MeshBuilder.CreateBox(`vic-tex-${vIdx}`, { width: 0.46, height: 0.62, depth: 0.22 }, this.scene);
-      vTorso.material = this.mkMat(`vic-shex-${vIdx}`, '#cbd5e1');
+      vTorso.material = this.mkMat(`vic-shex-${vIdx}`, victimIsPolice ? '#1e3a8a' : '#cbd5e1');
       vTorso.parent = vic;
       const vStain = MeshBuilder.CreateBox(`vic-stex-${vIdx}`, { width: 0.34, height: 0.38, depth: 0.24 }, this.scene);
       vStain.position.set(0.03, 0.05, 0);
@@ -1764,7 +1912,7 @@ export class CrimeScene3D {
       this.victimNode = vic;
 
       const vTorso = MeshBuilder.CreateBox('vic-tp', { width: 0.46, height: 0.62, depth: 0.22 }, this.scene);
-      vTorso.material = this.mkMat('vic-shp', '#e2e8f0');
+      vTorso.material = this.mkMat('vic-shp', victimIsPolice ? '#1e3a8a' : '#e2e8f0');
       vTorso.parent = vic;
       const vStain = MeshBuilder.CreateBox('vic-stp', { width: 0.34, height: 0.38, depth: 0.24 }, this.scene);
       vStain.position.set(0.03, 0.05, 0);
@@ -1784,52 +1932,60 @@ export class CrimeScene3D {
       streetName,
       victimName: opts.victimName,
       victimWounded: Boolean(victimWounded),
+      victimIsPolice,
       witnessed,
       wantedClothes: clothesDesc,
     });
 
-    // Family member crying beside scene (~86% of cases; rarely nobody arrived yet -> formal ID at IML!)
-    if (hasBody && script.hasFamilyOnScene) {
-      const famNpc = this.buildSimplePerson('crime-fam-p', grp, x - 3.0, z + 1.4, Math.atan2(3.0, -1.4), {
-        shirtHex: script.familyGender === 'f' ? '#db2777' : '#2563eb',
-        pantsHex: '#1e293b',
-        skinHex: '#d4a373',
-        hairHex: '#27272a',
-        crying: true,
-      });
-      this.addBubble(
-        famNpc.root,
-        'cfam-p',
-        2.25,
-        [script.familyRoleLabel, 'Meu Deus, que barbaridade!', 'Chama o SAMU!'],
-        '#38bdf8'
-      );
-    }
-
-    // Delegado / investigator arriving near scene
+    // NO instant popping in! Delegado and family arrive walking from down the street!
     if (hasBody) {
-      const delNpc = this.buildSimplePerson('crime-del-p', grp, x + 2.9, z - 2.6, Math.atan2(-2.9, 2.6), {
-        shirtHex: '#0f172a',
-        pantsHex: '#1e293b',
-        skinHex: '#c68642',
-        hairHex: '#18181b',
-        reporter: false,
-      });
-      this.addBubble(
-        delNpc.root,
-        'cdel-p',
-        2.25,
-        ['Delegado no local', 'Vamos prender o autor!'],
-        '#f59e0b'
-      );
+      this.pendingDelTimer = 7.5;
+      this.pendingDelMeta = {
+        x,
+        z,
+        roleLabel: script.delegadoGender === 'f' ? 'Delegada da Polícia Civil' : 'Delegado da Polícia Civil',
+      };
+      this.delTech = null;
+      this.delArrived = false;
+    }
+    if (hasBody && script.hasFamilyOnScene) {
+      this.pendingFamTimer = 13.5;
+      this.pendingFamMeta = {
+        x,
+        z,
+        gender: script.familyGender,
+        roleLabel: script.familyRoleLabel,
+      };
+      this.famTech = null;
+      this.famArrived = false;
     }
 
     const reporterName = REPORTER_NAMES[Math.floor(Math.random() * REPORTER_NAMES.length)];
     const timeLabel = this.getTimeLabel?.() ?? 'Agora';
     const knownText = witnessed && clothesDesc ? `Suspeito: ${clothesDesc}` : 'Autor desconhecido';
 
-    const headline =
-      type === 'assalto'
+    const POLICE_RANKS = ['Sd. PM', 'Cb. PM', '3º Sgt. PM', '2º Sgt. PM', 'Ten. PM'];
+    const policeRankLabel = victimIsPolice
+      ? `${POLICE_RANKS[Math.floor(Math.random() * POLICE_RANKS.length)]} • 7º BPM`
+      : undefined;
+
+    if (hasBody && victimIsPolice && !victimWounded) {
+      this.pendingHonorTimer = 9.5;
+      this.pendingHonorMeta = {
+        x,
+        z,
+        rankLabel: policeRankLabel || 'PM • 7º BPM',
+      };
+      this.honorGuardA = null;
+      this.honorGuardB = null;
+      this.honorArrived = false;
+    }
+
+    const headline = victimIsPolice
+      ? victimWounded
+        ? 'POLICIAL MILITAR BALEADO EM SERVIÇO'
+        : 'LUTO • POLICIAL MILITAR MORTO EM SERVIÇO'
+      : type === 'assalto'
         ? 'ASSALTO À MÃO ARMADA'
         : victimWounded
           ? 'TENTATIVA DE HOMICÍDIO • VÍTIMA RESPIRA'
@@ -1839,8 +1995,8 @@ export class CrimeScene3D {
 
     const detail = script.reporterLines[0];
 
-    // Police delay happens in npcCity3D; ambulance arrives after ~18s!
-    this.activeTimeLeft = hasBody ? 18 : 50;
+    // Give time for delegado + family to walk in naturally before SAMU arrives!
+    this.activeTimeLeft = hasBody ? 32 : 55;
     this.reporterLineIdx = 0;
     this.reporterLineTimer = 6.5;
 
@@ -1863,6 +2019,8 @@ export class CrimeScene3D {
       victimCount: 1,
       victimAlive: isAliveVictim,
       victimWounded: Boolean(victimWounded),
+      victimIsPolice,
+      policeRankLabel,
       victimGender,
       victimInterviewLines: script.victimInterviewLines,
       hasFamilyOnScene: hasBody ? script.hasFamilyOnScene : false,
@@ -2334,7 +2492,7 @@ export class CrimeScene3D {
     const spot = this.currentSpot;
     this.ambPos = { x: spot.imlApproachX, z: spot.imlApproachZ, yaw: spot.imlYaw };
     this.ambVanNode = this.buildAmbulance(this.activeNode, this.ambPos.x, this.ambPos.z, this.ambPos.yaw);
-    const lines = generatePhaseReporterLines('ambulance_arriving', spot.streetName, this.report.victimName);
+    const lines = generatePhaseReporterLines('ambulance_arriving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, Boolean(this.report.victimIsPolice));
     this.report = {
       ...this.report,
       phase: 'ambulance_arriving',
@@ -2386,7 +2544,7 @@ export class CrimeScene3D {
     this.imlPos = { x: spot.imlApproachX, z: spot.imlApproachZ, yaw: spot.imlYaw };
     this.imlVanNode = this.buildImlVan(this.activeNode, this.imlPos.x, this.imlPos.z, this.imlPos.yaw);
     this.forensicConesNode = this.buildForensicCones(this.activeNode, spot.x, spot.z);
-    const lines = generatePhaseReporterLines('iml_arriving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
+    const lines = generatePhaseReporterLines('iml_arriving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, Boolean(this.report.victimIsPolice));
     this.report = {
       ...this.report,
       phase: 'iml_arriving',
@@ -2494,7 +2652,7 @@ export class CrimeScene3D {
     this.onToast?.(`🧹 IML saiu. Equipe de Limpeza Urbana a caminho da ${spot.streetName}!`);
 
     if (this.report) {
-      const lines = generatePhaseReporterLines('cleanup_arriving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
+      const lines = generatePhaseReporterLines('cleanup_arriving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, Boolean(this.report.victimIsPolice));
       this.report = { ...this.report, phase: 'cleanup_arriving', reporterLines: lines, reporterLine: lines[0] };
       this.reporterLineIdx = 0;
       this.reporterLineTimer = 5.5;
@@ -2599,6 +2757,24 @@ export class CrimeScene3D {
     this.cleanupFoamDisc = null;
     this.cleanupFoamMat = null;
     this.cleanupTimer = 0;
+    this.pendingDelTimer = 0;
+    this.pendingDelMeta = null;
+    this.delTech = null;
+    this.delArrived = false;
+    this.pendingFamTimer = 0;
+    this.pendingFamMeta = null;
+    this.famTech = null;
+    this.famArrived = false;
+    this.clearingTimer = 0;
+    this.clearingWorkersLoaded = false;
+    this.pendingHonorTimer = 0;
+    this.pendingHonorMeta = null;
+    this.honorGuardA = null;
+    this.honorGuardB = null;
+    this.honorArrived = false;
+    this.honorShrineNode = null;
+    this.honorCandleMats = [];
+    this.honorFlagMesh = null;
     this.broadcastStageNode = null;
     this.victimWounded = false;
     this.currentSpot = null;
@@ -2967,7 +3143,7 @@ export class CrimeScene3D {
       } else {
         this.spawnAmbulanceMedics();
         this.ambPhaseTimer = 0;
-        const lines = generatePhaseReporterLines('ambulance_treating', spot.streetName, this.report.victimName);
+        const lines = generatePhaseReporterLines('ambulance_treating', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, Boolean(this.report.victimIsPolice));
         this.report = { ...this.report, phase: 'ambulance_treating', reporterLines: lines, reporterLine: lines[0] };
         this.reporterLineIdx = 0;
         this.reporterLineTimer = 5.5;
@@ -3025,7 +3201,7 @@ export class CrimeScene3D {
             `samu_hosp_${this.report.id}`
           );
           if (radio) this.onToast?.(`📻 Rádio SAMU [${radio.code}]: ${radio.message}`);
-          const lines = generatePhaseReporterLines('ambulance_transporting', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
+          const lines = generatePhaseReporterLines('ambulance_transporting', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, Boolean(this.report.victimIsPolice));
           this.report = {
             ...this.report,
             phase: 'ambulance_transporting',
@@ -3042,7 +3218,7 @@ export class CrimeScene3D {
         // Already dead -> SAMU pronounces death & calls IML!
         worldSim.updateVictimStatus(this.activeIncidentId, this.report.victimName, 'dead');
         worldSim.updateIncidentStages(this.activeIncidentId, { samuStatus: 'pronounced_dead', imlStatus: 'called' });
-        const lines = generatePhaseReporterLines('pronounced_dead', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
+        const lines = generatePhaseReporterLines('pronounced_dead', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, Boolean(this.report.victimIsPolice));
         this.report = { ...this.report, phase: 'pronounced_dead', reporterLines: lines, reporterLine: lines[0] };
         this.ambPhaseTimer = 0;
         this.reporterLineIdx = 0;
@@ -3111,7 +3287,7 @@ export class CrimeScene3D {
       } else {
         this.spawnImlTechs();
         this.imlPhaseTimer = 0;
-        const lines = generatePhaseReporterLines('iml_bagging', spot.streetName, this.report.victimName);
+        const lines = generatePhaseReporterLines('iml_bagging', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, Boolean(this.report.victimIsPolice));
         this.report = { ...this.report, phase: 'iml_bagging', reporterLines: lines, reporterLine: lines[0] };
         this.reporterLineIdx = 0;
         this.reporterLineTimer = 5.5;
@@ -3191,7 +3367,17 @@ export class CrimeScene3D {
           `iml_done_${this.report.id}`
         );
         if (radio) this.onToast?.(`📻 Rádio IML [${radio.code}]: ${radio.message}`);
-        const lines = generatePhaseReporterLines('iml_leaving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
+        const isPol = Boolean(this.report.victimIsPolice);
+        const lines = generatePhaseReporterLines('iml_leaving', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, isPol);
+        if (isPol) {
+          const honRadio = worldSim.pushRadio(
+            'PM',
+            'QAP',
+            `Continência prestada ao irmão de farda ${this.report.victimName}. Cortejo do 7º BPM em deslocamento. Descanse em paz.`,
+            `pm_hon_${this.report.id}`
+          );
+          if (honRadio) this.onToast?.(`🫡 Rádio PM [${honRadio.code}]: ${honRadio.message}`);
+        }
         this.report = {
           ...this.report,
           phase: 'iml_leaving',
@@ -3252,7 +3438,7 @@ export class CrimeScene3D {
         this.spawnCleanupWorkers(this.activeNode!, spot);
         this.cleanupTimer = 0;
         worldSim.updateIncidentStages(this.activeIncidentId, { cleanupStatus: 'washing' });
-        const lines = generatePhaseReporterLines('cleanup_washing', spot.streetName, this.report.victimName, this.report.victimCount ?? 1);
+        const lines = generatePhaseReporterLines('cleanup_washing', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, Boolean(this.report.victimIsPolice));
         this.report = { ...this.report, phase: 'cleanup_washing', reporterLines: lines, reporterLine: lines[0] };
         this.reporterLineIdx = 0;
         this.reporterLineTimer = 5.5;
@@ -3291,11 +3477,252 @@ export class CrimeScene3D {
 
       if (progress >= 1) {
         worldSim.updateIncidentStages(this.activeIncidentId, { cleanupStatus: 'clean' });
-        this.onToast?.(`✨ Limpeza urbana concluída! A ${spot.streetName} voltou ao normal.`);
+        if (this.cleanupFoamDisc) this.cleanupFoamDisc.setEnabled(false);
+        for (const bd of this.bloodDiscs) bd.setEnabled(false);
+        // Stop crying so family turns and walks away calmly!
+        this.cryingRefs = [];
+        if (this.famTech) {
+          this.famTech.armL.rotation.set(0, 0, 0);
+          this.famTech.armR.rotation.set(0, 0, 0);
+          this.famTech.head?.rotation.set(0, 0, 0);
+        }
+        this.bubbles = [];
+        this.clearingTimer = 0;
+        this.clearingWorkersLoaded = false;
+        const lines = generatePhaseReporterLines('scene_clearing', spot.streetName, this.report.victimName, this.report.victimCount ?? 1, Boolean(this.report.victimIsPolice));
+        this.report = { ...this.report, phase: 'scene_clearing', reporterLines: lines, reporterLine: lines[0] };
+        this.onReportChange?.(this.report);
+        this.onToast?.(`✨ Limpeza concluída! Equipes e familiares deixam a ${spot.streetName}.`);
+      }
+    } else if (this.report?.phase === 'scene_clearing' && this.currentSpot) {
+      const spot = this.currentSpot;
+      this.clearingTimer += dt;
+
+      // 1. Both cleanup workers walk back to the rear of the cleanup truck
+      if (!this.clearingWorkersLoaded && this.cleanupTechA && this.cleanupTechB && this.cleanupVanNode) {
+        const rearX = this.cleanupPos.x - Math.sin(this.cleanupPos.yaw) * 2.8;
+        const rearZ = this.cleanupPos.z - Math.cos(this.cleanupPos.yaw) * 2.8;
+        const okA = this.moveTech(this.cleanupTechA, rearX - 0.5, rearZ, 2.5, dt);
+        const okB = this.moveTech(this.cleanupTechB, rearX + 0.5, rearZ, 2.5, dt);
+        if ((okA && okB) || this.clearingTimer >= 3.0) {
+          this.cleanupTechA.root.setEnabled(false);
+          this.cleanupTechB.root.setEnabled(false);
+          this.clearingWorkersLoaded = true;
+        }
+      } else if (this.cleanupVanNode) {
+        // 2. Cleanup truck drives smoothly away down the street
+        const tx = spot.imlApproachX;
+        const tz = spot.imlApproachZ + 12;
+        const dx = tx - this.cleanupPos.x;
+        const dz = tz - this.cleanupPos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.8) {
+          const speed = 6.4;
+          const step = Math.min(dist, speed * dt);
+          this.cleanupPos.x += (dx / dist) * step;
+          this.cleanupPos.z += (dz / dist) * step;
+          this.cleanupPos.yaw = Math.atan2(dx, dz);
+          this.cleanupVanNode.position.set(this.cleanupPos.x, ROAD_Y, this.cleanupPos.z);
+          this.cleanupVanNode.rotation.y = this.cleanupPos.yaw;
+          for (const w of this.cleanupWheels) w.rotation.x += speed * dt * 2.8;
+        } else {
+          this.cleanupVanNode.dispose(false, true);
+          this.cleanupVanNode = null;
+        }
+      }
+
+      // 3. Delegado walks smoothly away
+      if (this.delTech) {
+        const gone = this.moveTech(this.delTech, spot.x + 22, spot.z - 14, 2.4, dt);
+        if (gone) this.delTech.root.setEnabled(false);
+      }
+
+      // 4. Family member walks slowly away down the sidewalk (no longer crying!)
+      if (this.famTech) {
+        const gone = this.moveTech(this.famTech, spot.x - 22, spot.z + 12, 1.9, dt);
+        if (gone) this.famTech.root.setEnabled(false);
+      }
+
+      // 5. Honor guard lowers salute and marches away gracefully
+      if (this.honorGuardA) {
+        this.honorGuardA.armR.rotation.set(0, 0, 0);
+        const goneA = this.moveTech(this.honorGuardA, spot.x - 20, spot.z - 14, 2.2, dt);
+        if (goneA) this.honorGuardA.root.setEnabled(false);
+      }
+      if (this.honorGuardB) {
+        this.honorGuardB.armR.rotation.set(0, 0, 0);
+        const goneB = this.moveTech(this.honorGuardB, spot.x + 20, spot.z - 14, 2.2, dt);
+        if (goneB) this.honorGuardB.root.setEnabled(false);
+      }
+
+      // Once everyone is off-scene, cleanly dispose everything!
+      const vanDone = !this.cleanupVanNode;
+      if (vanDone || this.clearingTimer >= 9.0) {
         this.clearActiveScene(false);
         this.nextSpawnTimer = 65 + Math.random() * 45;
         return;
       }
+    }
+
+    // Gradual walking arrival of Delegado & Family (NEVER popping in at t=0!)
+    if (this.activeNode && this.report?.phase !== 'scene_clearing') {
+      if (this.pendingDelMeta && !this.delTech) {
+        this.pendingDelTimer -= dt;
+        if (this.pendingDelTimer <= 0) {
+          const sx = this.pendingDelMeta.x + 18;
+          const sz = this.pendingDelMeta.z - 10;
+          const delNpc = this.buildSimplePerson('crime-del-p', this.activeNode, sx, sz, Math.atan2(-18, 10), {
+            shirtHex: '#0f172a',
+            pantsHex: '#1e293b',
+            skinHex: '#c68642',
+            hairHex: '#18181b',
+            reporter: false,
+          });
+          this.addBubble(delNpc.root, 'cdel-p', 2.25, [this.pendingDelMeta.roleLabel, 'Inquérito em andamento'], '#f59e0b');
+          this.delTech = { ...delNpc, x: sx, z: sz, yaw: Math.atan2(-18, 10), walkPhase: 0 };
+        }
+      }
+      if (this.delTech && this.pendingDelMeta && !this.delArrived) {
+        const arrived = this.moveTech(this.delTech, this.pendingDelMeta.x + 2.9, this.pendingDelMeta.z - 2.6, 2.5, dt);
+        if (arrived) {
+          this.delArrived = true;
+          this.delTech.legL.rotation.x = 0;
+          this.delTech.legR.rotation.x = 0;
+          this.delTech.root.rotation.y = Math.atan2(-2.9, 2.6);
+        }
+      }
+
+      if (this.pendingFamMeta && !this.famTech) {
+        this.pendingFamTimer -= dt;
+        if (this.pendingFamTimer <= 0) {
+          const sx = this.pendingFamMeta.x - 19;
+          const sz = this.pendingFamMeta.z + 10;
+          const famNpc = this.buildSimplePerson('crime-fam-p', this.activeNode, sx, sz, Math.atan2(19, -10), {
+            shirtHex: this.pendingFamMeta.gender === 'f' ? '#db2777' : '#2563eb',
+            pantsHex: '#1e293b',
+            skinHex: '#d4a373',
+            hairHex: '#27272a',
+            crying: false,
+          });
+          this.addBubble(
+            famNpc.root,
+            'cfam-p',
+            2.25,
+            [this.pendingFamMeta.roleLabel, 'Meu Deus, não acredito...', 'Pede ajuda!'],
+            '#38bdf8'
+          );
+          this.famTech = { ...famNpc, x: sx, z: sz, yaw: Math.atan2(19, -10), walkPhase: 0 };
+        }
+      }
+      if (this.famTech && this.pendingFamMeta && !this.famArrived) {
+        const arrived = this.moveTech(this.famTech, this.pendingFamMeta.x - 3.0, this.pendingFamMeta.z + 1.4, 2.3, dt);
+        if (arrived) {
+          this.famArrived = true;
+          this.famTech.legL.rotation.x = 0;
+          this.famTech.legR.rotation.x = 0;
+          this.famTech.root.rotation.y = Math.atan2(3.0, -1.4);
+          // Start crying animation ONLY after arriving beside the body!
+          if (this.famTech.head) {
+            const tearMat = this.mkMat('fam_tear_arr', '#38bdf8', 0.3, '#0284c7');
+            const tearL = MeshBuilder.CreateBox('fam_tl_arr', { width: 0.04, height: 0.07, depth: 0.03 }, this.scene);
+            tearL.position.set(-0.08, 0.13, 0.2);
+            tearL.material = tearMat;
+            tearL.parent = this.famTech.head;
+            const tearR = MeshBuilder.CreateBox('fam_tr_arr', { width: 0.04, height: 0.07, depth: 0.03 }, this.scene);
+            tearR.position.set(0.08, 0.13, 0.2);
+            tearR.material = tearMat;
+            tearR.parent = this.famTech.head;
+            this.cryingRefs.push({
+              armL: this.famTech.armL,
+              armR: this.famTech.armR,
+              head: this.famTech.head,
+              tearL,
+              tearR,
+              phase: Math.random() * Math.PI * 2,
+            });
+          }
+        }
+      }
+
+      // 3. Fallen Police Officer Honor Guard (2 uniformed PM officers walk in, place floral wreath + candles + half-mast flag, and salute!)
+      if (this.pendingHonorMeta && !this.honorGuardA && !this.honorGuardB) {
+        this.pendingHonorTimer -= dt;
+        if (this.pendingHonorTimer <= 0) {
+          const sxA = this.pendingHonorMeta.x - 16;
+          const szA = this.pendingHonorMeta.z - 11;
+          const sxB = this.pendingHonorMeta.x + 16;
+          const szB = this.pendingHonorMeta.z - 11;
+          const gA = this.buildSimplePerson('pm-hon-a', this.activeNode, sxA, szA, Math.atan2(16, 11), {
+            shirtHex: '#1e3a8a',
+            pantsHex: '#0f172a',
+            skinHex: '#e0ac69',
+            hairHex: '#1c1917',
+            police: true,
+          });
+          const gB = this.buildSimplePerson('pm-hon-b', this.activeNode, sxB, szB, Math.atan2(-16, 11), {
+            shirtHex: '#1e3a8a',
+            pantsHex: '#0f172a',
+            skinHex: '#c68642',
+            hairHex: '#09090b',
+            police: true,
+          });
+          // Ceremonial white gloves on saluting arms
+          const gloveMat = this.mkMat('hon-glv', '#f8fafc', 0.15);
+          for (const g of [gA, gB]) {
+            const glR = MeshBuilder.CreateBox('hon-gl-r', { width: 0.19, height: 0.14, depth: 0.19 }, this.scene);
+            glR.position.set(0, -0.5, 0);
+            glR.material = gloveMat;
+            glR.parent = g.armR;
+            const glL = MeshBuilder.CreateBox('hon-gl-l', { width: 0.19, height: 0.14, depth: 0.19 }, this.scene);
+            glL.position.set(0, -0.5, 0);
+            glL.material = gloveMat;
+            glL.parent = g.armL;
+          }
+          this.addBubble(gA.root, 'pmh-ba', 2.28, ['🫡 Guarda de Honra', 'Luto • 7º BPM'], '#93c5fd');
+          this.addBubble(gB.root, 'pmh-bb', 2.28, ['Continência ao irmão', 'Descanse em paz'], '#93c5fd');
+          this.honorGuardA = { ...gA, x: sxA, z: szA, yaw: Math.atan2(16, 11), walkPhase: 0 };
+          this.honorGuardB = { ...gB, x: sxB, z: szB, yaw: Math.atan2(-16, 11), walkPhase: 0 };
+          this.onToast?.('🫡 Guarda de Honra do 7º BPM chegou para prestar homenagem ao policial!');
+        }
+      }
+      if (this.honorGuardA && this.honorGuardB && this.pendingHonorMeta && !this.honorArrived) {
+        const txA = this.pendingHonorMeta.x - 2.15;
+        const tzA = this.pendingHonorMeta.z - 1.55;
+        const txB = this.pendingHonorMeta.x + 2.15;
+        const tzB = this.pendingHonorMeta.z - 1.55;
+        const okA = this.moveTech(this.honorGuardA, txA, tzA, 2.35, dt);
+        const okB = this.moveTech(this.honorGuardB, txB, tzB, 2.35, dt);
+        if (okA && okB) {
+          this.honorArrived = true;
+          this.honorGuardA.legL.rotation.x = 0;
+          this.honorGuardA.legR.rotation.x = 0;
+          this.honorGuardB.legL.rotation.x = 0;
+          this.honorGuardB.legR.rotation.x = 0;
+          this.honorGuardA.root.rotation.y = Math.atan2(2.15, 1.55);
+          this.honorGuardB.root.rotation.y = Math.atan2(-2.15, 1.55);
+          // Crisp military salute (continência militar)!
+          this.honorGuardA.armR.rotation.set(-2.18, 0.25, -0.35);
+          this.honorGuardB.armR.rotation.set(-2.18, 0.25, -0.35);
+          if (!this.honorShrineNode) {
+            this.honorShrineNode = this.buildPoliceHonorShrine(
+              this.activeNode,
+              this.pendingHonorMeta.x + 1.9,
+              this.pendingHonorMeta.z + 1.35
+            );
+          }
+        }
+      }
+    }
+
+    // Subtle candle flicker & half-mast flag breeze on police memorial shrine
+    if (this.honorCandleMats.length > 0) {
+      for (let ci = 0; ci < this.honorCandleMats.length; ci++) {
+        const flk = 0.72 + Math.sin(this.animTime * 9.5 + ci * 2.1) * 0.28;
+        this.honorCandleMats[ci].emissiveColor = new Color3(1.0 * flk, 0.48 * flk, 0.08 * flk);
+      }
+    }
+    if (this.honorFlagMesh) {
+      this.honorFlagMesh.rotation.y = Math.sin(this.animTime * 2.4) * 0.14;
     }
 
     // Flash parked crime car giroflex + IML blue beacon + camera REC LED

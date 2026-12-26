@@ -669,6 +669,7 @@ export function generateNewsScript(opts: {
   victimNames?: string[];
   victimCount?: number;
   victimWounded?: boolean;
+  victimIsPolice?: boolean;
   witnessed?: boolean;
   wantedClothes?: string;
   suspectDesc?: string;
@@ -680,6 +681,7 @@ export function generateNewsScript(opts: {
     victimNames,
     victimCount = 1,
     victimWounded,
+    victimIsPolice = false,
     witnessed,
     wantedClothes,
     suspectDesc,
@@ -702,23 +704,41 @@ export function generateNewsScript(opts: {
   const imlPick = pick(IML_NAMES, 'iml_name');
 
   const hasBody = type === 'homicidio' || type === 'tiroteio';
-  // Family ALWAYS appears (~86% of the time); rarely (~14%) nobody arrived yet -> formal recognition at IML
-  const hasFamilyOnScene = hasBody && Math.random() > 0.14;
+  // Family ALWAYS appears (~86% of the time; 100% for fallen police officers!)
+  const hasFamilyOnScene = hasBody && (victimIsPolice ? true : Math.random() > 0.14);
 
   const r = Math.random();
   const victimBackground: 'trabalhador' | 'envolvido' | 'ambiguo' =
-    type === 'trafico' || type === 'armas'
-      ? 'envolvido'
-      : r < 0.44
-        ? 'trabalhador'
-        : r < 0.78
-          ? 'envolvido'
-          : 'ambiguo';
+    victimIsPolice
+      ? 'trabalhador'
+      : type === 'trafico' || type === 'armas'
+        ? 'envolvido'
+        : r < 0.44
+          ? 'trabalhador'
+          : r < 0.78
+            ? 'envolvido'
+            : 'ambiguo';
 
   // Family interview lines
   let familyInterviewLines: string[] = [];
   if (hasFamilyOnScene) {
-    if (victimBackground === 'trabalhador') {
+    if (victimIsPolice) {
+      familyInterviewLines = [
+        pickFresh(() =>
+          pick([
+            `Ele saiu de casa cedo fardado, deu um beijo na nossa família e disse que ia voltar pro jantar. Ele amava proteger essa cidade.`,
+            `A gente sempre rezava toda vez que ele vestia essa farda. ${victimName} era um homem honrado, dedicou a vida pra defender pessoas que nem conhecia.`,
+            `É uma dor que não cabe no peito. Ele nunca fugiu do dever, sempre dizia que a farda era a promessa dele com a população.`,
+          ], 'pm_fam_1')
+        ),
+        pickFresh(() =>
+          pick([
+            `Só pedimos respeito e justiça. Que o responsável por tirar a vida de um servidor público seja identificado e responda perante a lei.`,
+            `Agora resta a saudade e o orgulho do homem que ele foi. Que a corporação e a sociedade nunca esqueçam quem caiu protegendo as ruas.`,
+          ], 'pm_fam_2')
+        ),
+      ];
+    } else if (victimBackground === 'trabalhador') {
       familyInterviewLines = [
         pickFresh(() => `${pick(WORKER_OPENERS, 'wk_o')} ${pick(WORKER_FACTS(victimName, job), 'wk_f')}.`),
         pickFresh(() => pick(WORKER_ENDINGS, 'wk_e')),
@@ -747,7 +767,21 @@ export function generateNewsScript(opts: {
   }
 
   // Grounded, realistic Brazilian Polícia Civil press statement (strictly confirmed facts vs unknown)
-  const delegadoInterviewLines: string[] = [
+  const delegadoInterviewLines: string[] = victimIsPolice
+    ? [
+        pickFresh(() =>
+          witnessed && wantedClothes
+            ? `É um momento de profundo luto para todas as forças de segurança. A ${delegadoUnit} já instaurou inquérito prioritário sobre o ataque contra o policial militar ${victimName} na ${streetName}. Há relato preliminar de um suspeito com ${wantedClothes}, mas ainda sem identificação civil confirmada.`
+            : `Falo com muito pesar neste momento. A ${delegadoUnit} assumiu com prioridade absoluta a apuração da morte do policial militar na ${streetName}. Atacar um agente em serviço é um atentado contra toda a sociedade.`
+        ),
+        pickFresh(() =>
+          pick([
+            'Estamos trabalhando de forma integrada com o comando da Polícia Militar, perícia científica e monitoramento por câmeras para identificar e responsabilizar o autor nos termos da lei.',
+            'Nossos sentimentos à família e aos colegas de farda. O inquérito segue em sigilo para preservar as diligências, e qualquer denúncia anônima pode ser feita pelo 190.',
+          ], 'del_pm_2')
+        ),
+      ]
+    : [
     pickFresh(() =>
       isMulti
         ? `Boa noite. A ${delegadoUnit} já instaurou inquérito sobre essa ocorrência grave na ${streetName}. Temos ${victimCount} vítimas confirmadas até o momento, e o local foi totalmente isolado para o trabalho da Polícia Científica.`
@@ -867,6 +901,27 @@ export function generateNewsScript(opts: {
           `Fuzis, pistolas e munição foram retirados de circulação na ${streetName}. Segundo o delegado, o material pode ter relação com disputas de facção.`
       ),
       pickFresh(() => pick(ANCHOR_RAW_OPINIONS, 'anc_op')),
+    ];
+  } else if (victimIsPolice) {
+    reporterLines = [
+      pickFresh(() =>
+        victimWounded
+          ? `Plantão extraordinário de luto na ${streetName}. Um policial militar em serviço foi baleado e ainda respira. Equipes do SAMU 192 e da Polícia Civil seguem mobilizadas.`
+          : `Nota de pesar e luto oficial em Nova Serra. Um policial militar foi morto em serviço agora pouco na ${streetName}. ${
+              witnessed && wantedClothes
+                ? `Testemunhas informaram um suspeito com ${wantedClothes}.`
+                : 'A identidade do autor ainda não foi confirmada pelas autoridades.'
+            }`
+      ),
+      pickFresh(() =>
+        pick([
+          'A farda que representa a proteção da população hoje está em luto. Colegas de batalhão prestam homenagens enquanto a perícia trabalha no local.',
+          'É uma perda irreparável para a segurança pública e para uma família inteira que esperava esse profissional voltar para casa ao fim do turno.',
+        ], 'pm_anc_2')
+      ),
+      pickFresh(() =>
+        'Prestamos toda nossa solidariedade à família, aos amigos e a toda a Polícia Militar neste momento difícil.'
+      ),
     ];
   } else {
     // homicidio or tiroteio (single or MULTIPLE victims!)
@@ -1019,11 +1074,103 @@ export function generatePhaseReporterLines(
     | 'iml_bagging'
     | 'iml_leaving'
     | 'cleanup_arriving'
-    | 'cleanup_washing',
+    | 'cleanup_washing'
+    | 'scene_clearing',
   streetName: string,
   victimName: string,
-  victimCount = 1
+  victimCount = 1,
+  victimIsPolice = false
 ): string[] {
+  if (victimIsPolice) {
+    switch (phase) {
+      case 'ambulance_arriving':
+        return [
+          pickFresh(
+            () =>
+              `Atenção ao vivo na ${streetName}: o SAMU 192 chega às pressas enquanto policiais do 7º BPM se aproximam para prestar apoio e homenagem ao colega fardado ${victimName}.`
+          ),
+        ];
+      case 'ambulance_treating':
+        return [
+          pickFresh(
+            () =>
+              `Esforço total dos socorristas na ${streetName} para salvar a vida do policial militar ${victimName}. Colegas de farda formam cordão de isolamento e acompanham emocionados.`
+          ),
+        ];
+      case 'ambulance_transporting':
+        return [
+          pickFresh(
+            () =>
+              `O policial militar ${victimName} é levado às pressas ao Hospital Municipal sob escolta da própria corporação. Torcemos pela recuperação do servidor.`
+          ),
+        ];
+      case 'pronounced_dead':
+        return [
+          pickFresh(
+            () =>
+              `Momento de profundo luto na ${streetName}: a equipe do SAMU confirma oficialmente a morte do policial militar ${victimName}. Colegas de batalhão iniciam as honras fúnebres.`
+          ),
+          pickFresh(
+            () =>
+              `Uma guarda de honra fardada do 7º BPM se aproxima em silêncio para prestar continência, depositar uma coroa de flores e acender velas em memória do militar.`
+          ),
+        ];
+      case 'finished_off':
+        return [
+          pickFresh(
+            () =>
+              `ATENTADO COVARDE! O policial militar ${victimName}, já ferido no chão, foi executado com novos disparos na ${streetName}. A corporação inteira decreta luto oficial e mobiliza todas as equipes.`
+          ),
+          pickFresh(
+            () =>
+              `Tristeza e revolta: colegas fardados prestam continência e homenagem ao militar caído em serviço enquanto a Polícia Civil caça o autor do crime.`
+          ),
+        ];
+      case 'iml_arriving':
+        return [
+          pickFresh(
+            () =>
+              `Sob silêncio absoluto na ${streetName}, a viatura do IML chega escoltada pela Polícia Militar. Dois policiais da guarda de honra prestam continência ao lado da coroa de flores, velas e da bandeira a meio-mastro.`
+          ),
+        ];
+      case 'iml_bagging':
+        return [
+          pickFresh(
+            () =>
+              `Cena emocionante: a guarda de honra do 7º BPM mantém continência firme enquanto o corpo do policial ${victimName} é conduzido com todo respeito até a maca do IML.`
+          ),
+        ];
+      case 'iml_leaving':
+        return [
+          pickFresh(
+            () =>
+              `As sirenes tocam em respeito: o cortejo do IML deixa a ${streetName} com o adeus emocionado da tropa e da família. As homenagens com flores e velas permanecem no local.`
+          ),
+        ];
+      case 'cleanup_arriving':
+        return [
+          pickFresh(
+            () =>
+              `Após a saída do cortejo fúnebre, a equipe de limpeza urbana chega à ${streetName} para higienizar a via preservando o memorial com coroa de flores e velas do policial ${victimName}.`
+          ),
+        ];
+      case 'cleanup_washing':
+        return [
+          pickFresh(
+            () =>
+              `Enquanto a pista é lavada com cuidado, os policiais da guarda de honra permanecem em continência ao lado da bandeira a meio-mastro na ${streetName}.`
+          ),
+        ];
+      case 'scene_clearing':
+        return [
+          pickFresh(
+            () =>
+              `Cerimônia de homenagem encerrada na ${streetName}. A guarda de honra baixa a continência, a família deixa o local acompanhada pelo comando e as equipes liberam a via. Descanse em paz, guerreiro.`
+          ),
+        ];
+    }
+  }
+
   switch (phase) {
     case 'ambulance_arriving':
       return [
@@ -1115,7 +1262,14 @@ export function generatePhaseReporterLines(
       return [
         pickFresh(
           () =>
-            `Trabalhadores fazem a lavagem completa do asfalto na ${streetName}. Assim que a pista for liberada, o trânsito e a rotina retornam ao normal. Encerramos nossa cobertura por aqui.`
+            `Trabalhadores fazem a lavagem completa do asfalto na ${streetName}. Assim que a pista for liberada, todas as equipes deixam o local.`
+        ),
+      ];
+    case 'scene_clearing':
+      return [
+        pickFresh(
+          () =>
+            `A higienização na ${streetName} foi concluída. As equipes de limpeza, polícia e familiares deixam o local neste momento e a via é liberada ao trânsito. Encerramos nossa cobertura por aqui.`
         ),
       ];
   }

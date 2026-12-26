@@ -4242,6 +4242,7 @@ export class VoxelEngine {
           witnessed: witness.witnessed,
           clothesDesc: witness.clothesDesc,
           victimWounded: Boolean(killedInfo.wounded),
+          victimIsPolice: Boolean(killedInfo.isPolice),
           incidentId: inc.id,
           realWitnesses: witness.witnessList,
         });

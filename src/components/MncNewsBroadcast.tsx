@@ -506,6 +506,203 @@ function drawPlayerMugshot(
   ctx.strokeRect(hx, hy, headSize, headSize);
 }
 
+function drawFallenPolicePortrait(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  seed: number,
+  officerName: string,
+  rankLabel: string,
+  t: number
+): void {
+  ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = false;
+
+  // Somber dark navy memorial backdrop with subtle glow
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, '#040a18');
+  bg.addColorStop(0.5, '#0b1e42');
+  bg.addColorStop(1, '#02060f');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  const pulse = 0.14 + Math.sin(t * 1.4) * 0.05;
+  const halo = ctx.createRadialGradient(w * 0.5, h * 0.36, 12, w * 0.5, h * 0.36, w * 0.52);
+  halo.addColorStop(0, `rgba(147,197,253,${pulse.toFixed(3)})`);
+  halo.addColorStop(0.55, `rgba(30,58,138,${(pulse * 0.65).toFixed(3)})`);
+  halo.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle horizontal scanlines / dignified frame border
+  ctx.fillStyle = 'rgba(255,255,255,0.03)';
+  for (let y = 0; y < h; y += 6) {
+    ctx.fillRect(0, y, w, 1);
+  }
+
+  // Officer deterministic look
+  const skinTones = ['#f0c6a4', '#dfad86', '#c68a61', '#9c6340'];
+  const hairColors = ['#1c1917', '#2f1b10', '#09090b', '#3f3f46'];
+  const skin = skinTones[seed % skinTones.length];
+  const hair = hairColors[(seed >> 3) % hairColors.length];
+  const hasMustache = (seed % 3) === 0;
+
+  const cx = Math.round(w * 0.5);
+  const headSize = Math.round(Math.min(w * 0.31, h * 0.38));
+  const headY = Math.round(h * 0.21);
+  const hx = Math.round(cx - headSize / 2);
+
+  // === UNIFORMED PM TORSO & TACTICAL VEST ===
+  const ty = headY + headSize + 2;
+  const tw = Math.round(headSize * 1.56);
+  const tx = Math.round(cx - tw / 2);
+  const th = Math.max(40, h - ty - 28);
+
+  // Uniform base shirt (dark blue PM)
+  ctx.fillStyle = '#1e3a8a';
+  ctx.fillRect(tx, ty, tw, th);
+  ctx.fillStyle = '#172554';
+  ctx.fillRect(tx, ty, Math.round(tw * 0.16), th);
+  ctx.fillRect(tx + Math.round(tw * 0.84), ty, Math.round(tw * 0.16), th);
+
+  // White undershirt collar V
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(cx - 10, ty, 20, 10);
+  ctx.fillRect(cx - 6, ty + 10, 12, 8);
+
+  // Shoulder epaulettes (divisa)
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(tx + 6, ty - 2, 26, 7);
+  ctx.fillRect(tx + tw - 32, ty - 2, 26, 7);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(tx + 12, ty, 4, 3);
+  ctx.fillRect(tx + 20, ty, 4, 3);
+  ctx.fillRect(tx + tw - 26, ty, 4, 3);
+  ctx.fillRect(tx + tw - 18, ty, 4, 3);
+
+  // Tactical black vest over uniform
+  const vx = tx + Math.round(tw * 0.18);
+  const vw = Math.round(tw * 0.64);
+  ctx.fillStyle = '#18181b';
+  ctx.fillRect(vx, ty + 10, vw, th);
+  ctx.fillRect(vx + 2, ty, 12, 12);
+  ctx.fillRect(vx + vw - 14, ty, 12, 12);
+  ctx.fillStyle = '#27272a';
+  ctx.fillRect(vx + 6, ty + 28, Math.round(vw * 0.4), 16);
+  ctx.fillRect(vx + vw - Math.round(vw * 0.4) - 6, ty + 28, Math.round(vw * 0.4), 16);
+
+  // Golden PM badge + red-white-blue service bar
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(vx + vw - 22, ty + 14, 12, 12);
+  ctx.fillStyle = '#b45309';
+  ctx.fillRect(vx + vw - 19, ty + 17, 6, 6);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(vx + 8, ty + 16, 6, 4);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(vx + 14, ty + 16, 6, 4);
+  ctx.fillStyle = '#3b82f6';
+  ctx.fillRect(vx + 20, ty + 16, 6, 4);
+
+  // Radio shoulder antenna/mic
+  ctx.fillStyle = '#3f3f46';
+  ctx.fillRect(vx - 1, ty + 8, 8, 12);
+  ctx.fillStyle = '#22c55e';
+  ctx.fillRect(vx + 2, ty + 10, 2, 2);
+
+  // Neck
+  ctx.fillStyle = skin;
+  ctx.fillRect(cx - 12, headY + headSize - 2, 24, 6);
+
+  // === HEAD ===
+  ctx.fillStyle = skin;
+  ctx.fillRect(hx, headY, headSize, headSize);
+  // Subtle lower face shade
+  ctx.fillStyle = 'rgba(0,0,0,0.08)';
+  ctx.fillRect(hx, headY + headSize - 8, headSize, 8);
+
+  // Hair on sides
+  ctx.fillStyle = hair;
+  ctx.fillRect(hx - 2, headY + 4, 6, Math.round(headSize * 0.48));
+  ctx.fillRect(hx + headSize - 4, headY + 4, 6, Math.round(headSize * 0.48));
+
+  // Dignified eyebrows & calm eyes
+  ctx.fillStyle = hair;
+  ctx.fillRect(hx + Math.round(headSize * 0.16), headY + Math.round(headSize * 0.38), Math.round(headSize * 0.22), 4);
+  ctx.fillRect(hx + Math.round(headSize * 0.62), headY + Math.round(headSize * 0.38), Math.round(headSize * 0.22), 4);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(hx + Math.round(headSize * 0.18), headY + Math.round(headSize * 0.47), Math.round(headSize * 0.2), Math.round(headSize * 0.17));
+  ctx.fillRect(hx + Math.round(headSize * 0.62), headY + Math.round(headSize * 0.47), Math.round(headSize * 0.2), Math.round(headSize * 0.17));
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(hx + Math.round(headSize * 0.24), headY + Math.round(headSize * 0.47), Math.round(headSize * 0.11), Math.round(headSize * 0.17));
+  ctx.fillRect(hx + Math.round(headSize * 0.66), headY + Math.round(headSize * 0.47), Math.round(headSize * 0.11), Math.round(headSize * 0.17));
+
+  if (hasMustache) {
+    ctx.fillStyle = hair;
+    ctx.fillRect(cx - 12, headY + Math.round(headSize * 0.72), 24, 5);
+  }
+  ctx.fillStyle = '#7f3f36';
+  ctx.fillRect(cx - 8, headY + Math.round(headSize * 0.8), 16, 3);
+
+  // === POLICE CAP (Quepe / Boina PM) ===
+  const capW = headSize + 14;
+  const capX = cx - Math.round(capW / 2);
+  ctx.fillStyle = '#0b193d';
+  ctx.fillRect(capX, headY - 16, capW, 24);
+  ctx.fillStyle = '#1e3a8a';
+  ctx.fillRect(capX + 4, headY - 14, capW - 8, 8);
+  // Cap gold band & emblem
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(capX + 4, headY + 4, capW - 8, 3);
+  ctx.fillRect(cx - 5, headY - 9, 10, 10);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(cx - 2, headY - 6, 4, 4);
+  // Visor
+  ctx.fillStyle = '#09090b';
+  ctx.fillRect(hx - 2, headY + 7, headSize + 4, 7);
+
+  // === DIAGONAL BLACK MOURNING RIBBON ("LUTO") ===
+  ctx.save();
+  ctx.translate(w - 22, 24);
+  ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = '#020617';
+  ctx.fillRect(-52, -10, 104, 20);
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-52, -10, 104, 20);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 9px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('LUTO', 0, 0.5);
+  ctx.restore();
+
+  // === BOTTOM MEMORIAL NAMEPLATE ===
+  ctx.fillStyle = 'rgba(2,6,23,0.94)';
+  ctx.fillRect(0, h - 46, w, 46);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(0, h - 46, w, 2);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 7px sans-serif';
+  ctx.fillText('EM MEMÓRIA • HONRAS MILITARES', cx, h - 36);
+
+  ctx.fillStyle = '#93c5fd';
+  ctx.font = 'bold 8px sans-serif';
+  ctx.fillText((rankLabel || 'POLICIAL MILITAR • 7º BPM').toUpperCase().slice(0, 34), cx, h - 24);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText((officerName || 'POLICIAL MILITAR').toUpperCase().slice(0, 22), cx, h - 10);
+
+  // Subtle gold inner border
+  ctx.strokeStyle = 'rgba(250,204,21,0.35)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(2, 2, w - 4, h - 4);
+}
+
 export function MncNewsBroadcast({
   crimeReport,
   clock,
@@ -519,6 +716,8 @@ export function MncNewsBroadcast({
   const anchorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const victimCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mugshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const policePortraitCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const tributeIframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const [activeSpeaker, setActiveSpeaker] = useState<SpeakerRole>('anchor');
   const [activeSpeakerName, setActiveSpeakerName] = useState<string>(crimeReport.reporterName || 'Repórter MNC');
@@ -553,6 +752,15 @@ export function MncNewsBroadcast({
   const mountedRef = useRef(true);
 
   const isWanted = crimeReport.type === 'procurado';
+  const isPoliceTribute = Boolean(!isWanted && crimeReport.victimIsPolice && !crimeReport.victimWounded);
+  const policeMetaRef = useRef({
+    name: crimeReport.victimName,
+    rank: crimeReport.policeRankLabel || 'PM • 7º BPM',
+  });
+  policeMetaRef.current = {
+    name: crimeReport.victimName,
+    rank: crimeReport.policeRankLabel || 'PM • 7º BPM',
+  };
   const hasAliveInterview = Boolean(
     !isWanted &&
       crimeReport.victimAlive &&
@@ -716,6 +924,29 @@ export function MncNewsBroadcast({
       }
     }
   }, [muted, effectiveAudioVolume]);
+
+  // Soft background tribute music volume sync for fallen police officer broadcast
+  const sendTributeYtCommand = (func: string, args: (string | number)[] = []) => {
+    const win = tributeIframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
+    } catch {
+      // Ignore cross-origin frame timing issues
+    }
+  };
+
+  useEffect(() => {
+    if (!isPoliceTribute) return;
+    const targetVol = muted ? 0 : Math.max(8, Math.min(24, Math.round(effectiveAudioVolume * 0.25)));
+    if (muted || effectiveAudioVolume <= 2) {
+      sendTributeYtCommand('mute');
+    } else {
+      sendTributeYtCommand('unMute');
+      sendTributeYtCommand('setVolume', [targetVol]);
+      sendTributeYtCommand('playVideo');
+    }
+  }, [isPoliceTribute, muted, effectiveAudioVolume]);
 
   // Enqueue helper with strict key + normalized-text deduplication
   const enqueueTurn = (turn: BroadcastTurn, front = false) => {
@@ -883,7 +1114,8 @@ export function MncNewsBroadcast({
       phase === 'iml_bagging' ||
       phase === 'iml_leaving' ||
       phase === 'cleanup_arriving' ||
-      phase === 'cleanup_washing'
+      phase === 'cleanup_washing' ||
+      phase === 'scene_clearing'
     ) {
       if (!enqueuedKeysRef.current.has(phaseKey)) {
         enqueuedKeysRef.current.add(phaseKey);
@@ -1024,6 +1256,23 @@ export function MncNewsBroadcast({
         }
       }
 
+      const policeCanvas = policePortraitCanvasRef.current;
+      if (policeCanvas) {
+        const pctx = policeCanvas.getContext('2d');
+        if (pctx) {
+          const pSeed = hashString(policeMetaRef.current.name || 'policial');
+          drawFallenPolicePortrait(
+            pctx,
+            policeCanvas.width,
+            policeCanvas.height,
+            pSeed,
+            policeMetaRef.current.name,
+            policeMetaRef.current.rank,
+            t
+          );
+        }
+      }
+
       raf = requestAnimationFrame(loop);
     };
 
@@ -1078,11 +1327,17 @@ export function MncNewsBroadcast({
                                 ? 'LIMPEZA URBANA CHEGA AO LOCAL'
                                 : crimeReport.phase === 'cleanup_washing'
                                   ? 'EQUIPE HIGIENIZA O ASFALTO'
-                                  : count >= 2
-                                    ? crimeReport.headline
-                                    : crimeReport.victimWounded
-                                      ? 'TENTATIVA DE HOMICÍDIO • VÍTIMA RESPIRA'
-                                      : titleMap[crimeReport.type] ?? 'PLANTÃO MNC NOTÍCIAS';
+                                  : crimeReport.phase === 'scene_clearing'
+                                    ? 'EQUIPES LIBERAM A VIA'
+                                    : isPoliceTribute
+                                      ? 'NOTA DE PESAR • POLICIAL MORTO EM SERVIÇO'
+                                      : crimeReport.victimIsPolice && crimeReport.victimWounded
+                                        ? 'POLICIAL MILITAR BALEADO EM SERVIÇO'
+                                        : count >= 2
+                                          ? crimeReport.headline
+                                          : crimeReport.victimWounded
+                                            ? 'TENTATIVA DE HOMICÍDIO • VÍTIMA RESPIRA'
+                                            : titleMap[crimeReport.type] ?? 'PLANTÃO MNC NOTÍCIAS';
 
   const crimesList = crimeReport.crimesList?.length
     ? crimeReport.crimesList
@@ -1102,6 +1357,24 @@ export function MncNewsBroadcast({
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#061229] select-none font-sans">
+      {/* Hidden soft background tribute song when a police officer dies in service */}
+      {isPoliceTribute && !muted && effectiveAudioVolume > 2 && (
+        <iframe
+          ref={tributeIframeRef}
+          title="Homenagem ao Policial Militar"
+          src="https://www.youtube.com/embed/kcoKg2cbouU?autoplay=1&loop=1&playlist=kcoKg2cbouU&controls=0&modestbranding=1&rel=0&enablejsapi=1"
+          allow="autoplay; encrypted-media"
+          onLoad={() => {
+            const targetVol = mutedRef.current
+              ? 0
+              : Math.max(8, Math.min(24, Math.round(effectiveVolRef.current * 0.25)));
+            sendTributeYtCommand('unMute');
+            sendTributeYtCommand('setVolume', [targetVol]);
+            sendTributeYtCommand('playVideo');
+          }}
+          className="pointer-events-none absolute w-px h-px opacity-0 -left-full -top-full border-0"
+        />
+      )}
       {/* Studio World Map Glowing Backdrop (matching MNC Notícias screenshot) */}
       <div
         className="absolute inset-0"
@@ -1226,6 +1499,18 @@ export function MncNewsBroadcast({
                 }`}
               />
 
+              {/* Fallen Uniformed Police Officer Portrait (when a PM officer dies in service) */}
+              {isPoliceTribute && (
+                <canvas
+                  ref={policePortraitCanvasRef}
+                  width={260}
+                  height={200}
+                  className={`absolute inset-0 w-full h-full object-cover [image-rendering:pixelated] transition-opacity duration-300 ${
+                    showVictimPanel ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                  }`}
+                />
+              )}
+
               {/* Live Victim / Family Interview Closeup */}
               {hasAnyInterview && (
                 <canvas
@@ -1240,14 +1525,28 @@ export function MncNewsBroadcast({
 
               {/* Monitor corner label */}
               <div className="pointer-events-none absolute top-1.5 left-1.5 flex items-center gap-1 bg-black/75 px-1.5 py-0.5 text-[8px] sm:text-[9px] font-black text-white uppercase tracking-wider">
-                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                <span>{showVictimPanel ? `ENTREVISTA • ${intervieweeName}` : 'CAM 14 HD'}</span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                    isPoliceTribute && !showVictimPanel ? 'bg-blue-400' : 'bg-red-500'
+                  }`}
+                />
+                <span>
+                  {showVictimPanel
+                    ? `ENTREVISTA • ${intervieweeName}`
+                    : isPoliceTribute
+                      ? 'LUTO • POLÍCIA MILITAR'
+                      : 'CAM 14 HD'}
+                </span>
               </div>
-              {crimeReport.caseCodes && crimeReport.caseCodes.length > 0 && (
+              {isPoliceTribute && !showVictimPanel ? (
+                <div className="pointer-events-none absolute top-1.5 right-1.5 bg-blue-950/90 border border-yellow-400/70 px-1.5 py-0.5 text-[7px] sm:text-[8px] font-black text-yellow-200 uppercase tracking-wider">
+                  HONRAS • 7º BPM
+                </div>
+              ) : crimeReport.caseCodes && crimeReport.caseCodes.length > 0 ? (
                 <div className="pointer-events-none absolute top-1.5 right-1.5 bg-blue-950/90 border border-blue-400/60 px-1.5 py-0.5 text-[7px] sm:text-[8px] font-black text-blue-100 uppercase tracking-wider">
                   {crimeReport.caseCodes[0]}
                 </div>
-              )}
+              ) : null}
             </div>
           )}
         </div>
@@ -1269,10 +1568,18 @@ export function MncNewsBroadcast({
         <div className="flex">
           <div
             className={`px-3 py-0.5 text-[10px] sm:text-xs font-black uppercase tracking-wider text-white ${
-              showVictimPanel ? 'bg-[#d97706]' : 'bg-[#b91c1c]'
+              showVictimPanel
+                ? 'bg-[#d97706]'
+                : isPoliceTribute
+                  ? 'bg-[#1e3a8a]'
+                  : 'bg-[#b91c1c]'
             }`}
           >
-            {showVictimPanel ? 'ENTREVISTA EXCLUSIVA' : 'ÚLTIMAS NOTÍCIAS'}
+            {showVictimPanel
+              ? 'ENTREVISTA EXCLUSIVA'
+              : isPoliceTribute
+                ? 'LUTO OFICIAL • POLÍCIA MILITAR'
+                : 'ÚLTIMAS NOTÍCIAS'}
           </div>
         </div>
 
@@ -1297,11 +1604,17 @@ export function MncNewsBroadcast({
 
         {/* Bottom Red MNC + Scrolling Ticker Strip */}
         <div className="flex items-center h-[19px] bg-[#0f172a] border-t border-white/15 overflow-hidden">
-          <div className="h-full px-2.5 bg-[#991b1b] flex items-center justify-center text-[9px] font-black tracking-wider text-white shrink-0">
-            MNC
+          <div
+            className={`h-full px-2.5 flex items-center justify-center text-[9px] font-black tracking-wider text-white shrink-0 ${
+              isPoliceTribute ? 'bg-[#1e3a8a]' : 'bg-[#991b1b]'
+            }`}
+          >
+            {isPoliceTribute ? 'LUTO' : 'MNC'}
           </div>
           <div className="flex-1 overflow-hidden px-2.5 text-[9px] sm:text-[9.5px] font-semibold text-white/90 whitespace-nowrap truncate">
-            Autoridades pedem ajuda da população para localizar o suspeito &nbsp;|&nbsp; Qualquer informação ligue: 190 &nbsp;|&nbsp; Local: {crimeReport.streetName}
+            {isPoliceTribute
+              ? `NOTA DE PESAR • Homenagem e continência ao policial militar ${crimeReport.victimName} (${crimeReport.policeRankLabel || '7º BPM'}) • Coroa de flores, velas e bandeira a meio-mastro em ${crimeReport.streetName}`
+              : `Autoridades pedem ajuda da população para localizar o suspeito | Qualquer informação ligue: 190 | Local: ${crimeReport.streetName}`}
           </div>
         </div>
       </div>
