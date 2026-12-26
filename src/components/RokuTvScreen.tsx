@@ -312,6 +312,13 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
   const currentChannel = channelList[liveChIdx] ?? channelList[0];
   const isShowingCanal14 = Boolean(tvOn && page === 'antenna' && !activeVideoId && currentChannel?.isCityNews);
   const isShowingPlantao = Boolean(isShowingCanal14 && crimeReport?.active);
+  const isPoliceTribute = Boolean(
+    isShowingPlantao &&
+      crimeReport &&
+      crimeReport.type !== 'procurado' &&
+      crimeReport.victimIsPolice &&
+      !crimeReport.victimWounded
+  );
   const isShowingRealAds = Boolean(isShowingCanal14 && !crimeReport?.active && canal14IdleMode === 'ads');
   const isLive3DFeedActive = Boolean(isShowingPlantao && crimeReport && crimeReport.type !== 'procurado');
 
@@ -369,24 +376,24 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
         lastPlantaoIdRef.current = crimeReport.id;
         jnAudioReadyRef.current = false;
         setJnAudioPhase('theme');
-        if (vol > 0) soundManager.playNewsPlantaoSting(vol);
+        if (vol > 0 && !isPoliceTribute) soundManager.playNewsPlantaoSting(vol);
       }
       soundManager.setNewsSuspense(false, 0);
       return undefined;
     }
     soundManager.setNewsSuspense(false, 0);
     return undefined;
-  }, [isShowingPlantao, crimeReport?.id, effectiveAudioVolume, muted]);
+  }, [isShowingPlantao, isPoliceTribute, crimeReport?.id, effectiveAudioVolume, muted]);
 
   // Fallback timer: after ~22s (when the single JN opening theme finishes), transition to low-volume suspense loop
   useEffect(() => {
-    if (!isShowingPlantao || jnAudioPhase !== 'theme') return;
+    if (!isShowingPlantao || isPoliceTribute || jnAudioPhase !== 'theme') return;
     const t = window.setTimeout(() => {
       jnAudioReadyRef.current = false;
       setJnAudioPhase('suspense');
     }, 22000);
     return () => window.clearTimeout(t);
-  }, [isShowingPlantao, jnAudioPhase, crimeReport?.id]);
+  }, [isShowingPlantao, isPoliceTribute, jnAudioPhase, crimeReport?.id]);
 
   // Listen for YouTube IFrame postMessage events (theme ended -> suspense; ad ended/error -> skip to next ad)
   useEffect(() => {
@@ -452,7 +459,7 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
 
   // Apply spatial distance volume to Jornal Nacional theme (full) / suspense bed (very low, ducks further during voice)
   useEffect(() => {
-    if (!isShowingPlantao || !jnAudioReadyRef.current) return;
+    if (!isShowingPlantao || isPoliceTribute || !jnAudioReadyRef.current) return;
     const win = jnAudioIframeRef.current?.contentWindow;
     if (!win) return;
     const factor = jnAudioPhase === 'theme' ? (voiceSpeaking ? 0.35 : 0.72) : voiceSpeaking ? 0.08 : 0.18;
@@ -467,7 +474,7 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
     } catch {
       // ignore cross-origin restrictions
     }
-  }, [isShowingPlantao, jnAudioPhase, voiceSpeaking, effectiveAudioVolume, muted]);
+  }, [isShowingPlantao, isPoliceTribute, jnAudioPhase, voiceSpeaking, effectiveAudioVolume, muted]);
 
   // Boot splash animation when TV wakes up
   useEffect(() => {
@@ -1618,37 +1625,40 @@ export const RokuTvScreen = forwardRef<RokuTvScreenHandle, RokuTvScreenProps>(fu
 
           return (
             <div className="absolute inset-0 z-10 overflow-hidden bg-[#061229]">
-              {/* Hidden JN theme (plays ONCE) -> low-volume looping suspense soundtrack (obeys TV spatial volume/mute & ducks under voice) */}
-              <iframe
-                ref={jnAudioIframeRef}
-                key={`jn-audio-${crimeReport.id}-${jnAudioPhase}`}
-                src={jnAudioSrc}
-                title="JN Audio"
-                className="pointer-events-none absolute w-px h-px opacity-0 -left-10 -top-10 border-0"
-                allow="autoplay; encrypted-media"
-                referrerPolicy="strict-origin-when-cross-origin"
-                onLoad={() => {
-                  jnAudioReadyRef.current = true;
-                  window.setTimeout(() => {
-                    const win = jnAudioIframeRef.current?.contentWindow;
-                    if (!win) return;
-                    const vol = muted ? 0 : Math.max(0, Math.min(100, Math.round(effectiveAudioVolume * jnVolFactor)));
-                    try {
-                      win.postMessage(JSON.stringify({ event: 'listening', id: 'jn-audio' }), 'https://www.youtube-nocookie.com');
-                      win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }), 'https://www.youtube-nocookie.com');
-                      win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onError'] }), 'https://www.youtube-nocookie.com');
-                      if (vol === 0) {
-                        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [0] }), 'https://www.youtube-nocookie.com');
-                      } else {
-                        win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), 'https://www.youtube-nocookie.com');
-                        win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [vol] }), 'https://www.youtube-nocookie.com');
+              {/* Hidden JN theme (plays ONCE) -> low-volume looping suspense soundtrack.
+                  Disabled during fallen police officer tributes so ONLY the police tribute song plays! */}
+              {!isPoliceTribute && (
+                <iframe
+                  ref={jnAudioIframeRef}
+                  key={`jn-audio-${crimeReport.id}-${jnAudioPhase}`}
+                  src={jnAudioSrc}
+                  title="JN Audio"
+                  className="pointer-events-none absolute w-px h-px opacity-0 -left-10 -top-10 border-0"
+                  allow="autoplay; encrypted-media"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  onLoad={() => {
+                    jnAudioReadyRef.current = true;
+                    window.setTimeout(() => {
+                      const win = jnAudioIframeRef.current?.contentWindow;
+                      if (!win) return;
+                      const vol = muted ? 0 : Math.max(0, Math.min(100, Math.round(effectiveAudioVolume * jnVolFactor)));
+                      try {
+                        win.postMessage(JSON.stringify({ event: 'listening', id: 'jn-audio' }), 'https://www.youtube-nocookie.com');
+                        win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }), 'https://www.youtube-nocookie.com');
+                        win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onError'] }), 'https://www.youtube-nocookie.com');
+                        if (vol === 0) {
+                          win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [0] }), 'https://www.youtube-nocookie.com');
+                        } else {
+                          win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), 'https://www.youtube-nocookie.com');
+                          win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [vol] }), 'https://www.youtube-nocookie.com');
+                        }
+                      } catch {
+                        // ignore
                       }
-                    } catch {
-                      // ignore
-                    }
-                  }, 350);
-                }}
-              />
+                    }, 350);
+                  }}
+                />
+              )}
 
               {/* MNC Notícias Broadcast Studio: Animated anchor, real player skin wanted poster, live victim interview & lip-synced pt-BR voice! */}
               <MncNewsBroadcast
